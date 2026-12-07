@@ -4735,7 +4735,7 @@ function holdHeight(pitching){
   s.hold.rise = rise = Math.max(rise, (s.hold.rise === undefined ? -1e9 : s.hold.rise) - 0.12 * Math.max(sp, 1));
   const climb = clamp(Math.max(1.6 * (under + h - s.falt), rise), -0.35 * sp, 0.62 * sp);   // the rate of climb wanted
   const slope = Math.asin(clamp(climb / sp, -0.5, 0.75)), nose = Math.asin(clamp(dot(s.ax[2], up), -1, 1)), level = Math.max(dot(s.ax[1], up), 0.35);
-  turn[0] = clamp((slope - nose) * 4.0 / (TURN[0] * level), -1, 1);             // (banked, its pitch lifts the nose by less: more of it)
+  turn[0] = clamp((slope - nose) * 4.0 / (TURN[0] * level), -1, 1) * clamp(dot(s.ax[1], up) / 0.02, -1, 1);   // (banked, its pitch lifts the nose by less: more of it. Rolled past vertical its pitch lifts the other way, so it is turned over there: the pull that should raise the ship drew it into the ground)
   if (s.on) s.holdA = clamp(3.0 * (h - over), 0, 1.5);                          // (on the ground or the sea, at flying speed: its wings lift it off)
 }
 
