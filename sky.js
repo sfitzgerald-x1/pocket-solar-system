@@ -832,6 +832,7 @@ const cldKnobs = [
 // the window (overflow cropped, never letterboxed).
 // The homepage's canvas is the fixed full-window backdrop; elsewhere it is
 // absolute, so it scrolls away with the page.
+let dotStep = -1, dotMelt = 0, dotWas = 0, dotRate = 0;   // the clouds' dots from high up: how many steps finer than on the ground they are drawn (-1: not yet settled), how far through a melt they are (0 to 1; melted at a half), and the height's passage through the steps (where it was, and how fast): see dots
 let dotScale = 1;                                   // the clouds' dots in a short window (a phone held sideways): see resize() and dots
 let horizonPx = 0;                                  // horizon's distance from the page top, CSS px
 const view = { cy: 0.5, visH: 1 };                  // the window's centre and height within the frame
@@ -1178,14 +1179,30 @@ function frame(ts){
       const tw = sstep(0.06, 0.36, tH) * (1 - sstep(0.60, 0.98, tH)), m3 = (a, b, k) => a.map((v, i) => v + (b[i] - v) * k), au = [1.0, 0.88, 0.58];
       gl.uniform3fv(U.discH, m3(m3([1.0, 0.99, 0.95], [1.0, 0.82, 0.52], 0.8 * tw), au, 0.5 * g));
       gl.uniform3fv(U.discL, m3(m3([1.0, 0.90, 0.62], [1.0, 0.50, 0.25], tw), au, 0.5 * g)); }
-    // From high up the world is small in the frame: the clouds' dots are made finer to match.
-    dots = SKY.cldDot * dotScale * (1 + 1.7 * sstep(12, 200, cam.alt - sky.sea));
+    // From high up the world is small in the frame: the clouds' dots are made finer to match, up to 2.7 times. They are
+    // made finer in three steps, each about two fifths finer than the last, and a step once taken is held until the height
+    // has moved a good way back past it (a tenth of a step either side of half way, so a ship that hovers at a step
+    // does not flick between two sizes). The dots stand on a lattice counted from the frame's corner: were they made
+    // finer little by little, every dot would slide toward that corner for as long as the ship climbed.
+    // A step is not shown: over a quarter of a second the dots melt into even cloud (u_cldMelt in /sky-flight.js), the
+    // size is changed while none of them shows, and they form again. While more steps are coming (the height will be
+    // past the next within a second, at the rate it is going) the cloud stays melted, and forms once when they are not:
+    // a fast climb is one soft passage, not a flicker.
+    const finer = Math.log(1 + 1.7 * sstep(12, 200, cam.alt - sky.sea)) / Math.log(2.7) * 3, due = () => Math.abs(finer - dotStep) > 0.6;
+    if (dotStep < 0) { dotStep = Math.round(finer); dotWas = finer; }        // (the first frame: the size for where the ship is, at once)
+    dotRate += ((finer - dotWas) / dt - dotRate) * Math.min(1, dt / 0.3); dotWas = finer;
+    if (dotMelt === 0 && due()) dotMelt = 1e-6;
+    else if (dotMelt > 0.5 && due()) dotMelt = 1 - dotMelt;                 // (forming, and another step falls due: it melts again from where it is)
+    if (dotMelt > 0 && dotMelt < 0.5) dotMelt = Math.min(0.5, dotMelt + dt / 0.5);
+    else if (dotMelt === 0.5) { if (due()) dotStep = Math.round(finer); if (Math.abs(finer + dotRate * 1.0 - dotStep) <= 0.6) dotMelt += dt / 0.5; }
+    else if (dotMelt > 0.5) { dotMelt += dt / 0.5; if (dotMelt >= 1) dotMelt = 0; }
+    dots = SKY.cldDot * dotScale * Math.pow(2.7, dotStep / 3);
   }
   const space = cam ? sstep(sky.layer.peak + 1.5, sky.layer.peak + 13, cam.alt) : 0;
   gl.uniform1f(U.space, space);
   gl.uniform1f(U.seaY, sky.sea);
   gl.uniform1f(U.fine, dots / SKY.cldDot);
-  gl.uniform1f(U.cldDot, dots); sky.dotCell = Math.max(cv.height / Math.max(dots, 1), 2);   // (sky.dotCell: a cell of the clouds' lattice of dots, in canvas pixels, for whoever draws on the same lattice: the aurora)
+  gl.uniform1f(U.cldDot, dots); if (U.cldMelt) { const m = cam && dotMelt > 0 ? 1 - Math.abs(2 * dotMelt - 1) : 0; gl.uniform1f(U.cldMelt, m * m * (3 - 2 * m)); } sky.dotCell = Math.max(cv.height / Math.max(dots, 1), 2);   // (sky.dotCell: a cell of the clouds' lattice of dots, in canvas pixels, for whoever draws on the same lattice: the aurora)
   // From under the cloud base all the cloud is behind the world: one fill of the buffer. From in or above the clouds
   // there are two: what each look meets beyond its passing under the cloud base (the far deck under the horizon, seen
   // from below: drawn with the sky, behind the world, as from under the base, until the air is left behind, where the

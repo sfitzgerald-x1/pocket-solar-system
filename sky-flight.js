@@ -26,6 +26,7 @@ uniform float u_cldGap;     // fade clouds out this far above the horizon
 uniform float u_cldSteps;   // PERF: max march iterations (early-break budget)
 uniform float u_cldStep;    // PERF: step-size multiplier (bigger = coarser/faster)
 uniform float u_cldDot;     // halftone dot density (0 = smooth; >0 = dotted cloud)
+uniform float u_cldMelt;   // while the dots are being made a step finer or coarser: how far they have melted into even cloud (0: dots; 1: even cloud, and there the lattice is changed, unseen)
 uniform float u_cldDotMin;  // dotted cloud: minimum radius in cell units
 uniform float u_cldDotMax;  // dotted cloud: maximum radius in cell units
 uniform float u_cldDotCurve;// dotted cloud: radius contrast/response curve
@@ -925,6 +926,13 @@ void main(){
     float aa = max(u_cldDotSoft, 0.001);
     float dotc = step(u_cldDotThresh, cloudDotBase) * smoothstep(rad + aa, rad - aa, length(Cp));
     vec3  cloudCol = cl.rgb * 2.0 / max(cl.a, 1e-3);     // un-premultiply → lit colour
+    if (u_cldMelt > 0.0) {                               // a step of the dots' size is under way: the dots melt into even cloud that covers as much as they did (a dot of radius r covers pi r r of its cell)
+      vec4  clP = texture2D(u_cld, P / cell * u_cldSize.z / u_cldSize.xy);
+      float bP = clamp(clP.a, 0.0, 1.0);
+      float radP = mix(u_cldDotMin, u_cldDotMax, pow(smoothstep(0.025, 0.50, bP), max(u_cldDotCurve, 0.001)));
+      dotc = mix(dotc, step(u_cldDotThresh, bP) * 3.1416 * radP * radP, u_cldMelt);
+      cloudCol = mix(cloudCol, clP.rgb * 2.0 / max(clP.a, 1e-3), u_cldMelt);
+    }
     float vS = 0.0;                                      // how opaque the cloud is drawn here, smoothly from cell to cell (not its dots)
     bool  even = u_pass > 1.5 ? open > 0.0 : u_pass > 0.1;   // (the passes that hide a light beyond the cloud evenly; the plain pass does it for the sun's disc alone)
     if (even || discS > 0.0) vS = clamp(texture2D(u_cld, P / cell * u_cldSize.z / u_cldSize.xy).a, 0.0, 1.0);
