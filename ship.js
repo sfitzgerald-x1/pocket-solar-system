@@ -2154,8 +2154,22 @@ float sunThrough(vec3 P){
   return 1.0 - u_shade * smoothstep(0.44, 0.60, n) * smoothstep(0.03, 0.24, sy);
 }
 `;
-const SHADOWS_FS = SHADE_AT + `uniform sampler2D u_clouds;
-float sunThrough(vec3 P){
+// The clouds' shadow, as it is seen from height. From the ground a cloud's shadow is wide and soft, and there that
+// is right. From far above the deck it left the clouds lying flat on the world: a smudge under each, and dark water
+// showing between a cloud's own dots. So from SHADOW_FROM units up, coming in by twice that, the shadow has an edge
+// (the deck's picture read through a narrow step, from where a cloud begins to be drawn to where it is drawn whole);
+// a cloud keeps more of the sun off; and where the eye's own line to a place goes through cloud, the shadow there is
+// lifted — which is drawing, not light: the cloud stays white, and its shadow lies beside it, down-sun of it by as
+// much as the deck is high. That is what shows the deck standing over the world.
+// It is a second pair of programs, the sea's and the ground's, used only from that height (a test made while
+// drawing is paid for at every point, whichever way it falls: so the work is not put into the pair that draws the
+// low frames, and below that height a frame costs what it did). The pair is asked for once the page has been up a
+// while (SHADOW_WAIT) and made off to one side (see later) — or, where the browser cannot do that, with the first
+// frame, before anything is seen to move. Until both are made the plain pair draws everything; and a pair that
+// arrives when the eye is already high brings its shadow in over a second (u_deep), not in one frame.
+// ?shadow=0 in the page's address: none of it.
+const SHADOW_DEEP = new URLSearchParams(location.search).get("shadow") !== "0", SHADOW_FROM = 15, SHADOW_WAIT = 12000;
+const SUN_THROUGH = `float sunThrough(vec3 P){
   float sy = dot(normalize(P), u_sun);
   if (u_shade <= 0.0 || sy < 0.03) return 1.0;
   vec3 d = deckOver(P), a = abs(d); float f; vec2 t;                            // which face of the picture, and where on it
@@ -2165,7 +2179,27 @@ float sunThrough(vec3 P){
   float deck = texture2D(u_clouds, vec2((f * 193.0 + 0.5 + (t.x * 0.5 + 0.5) * 192.0) / 1158.0, (0.5 + (t.y * 0.5 + 0.5) * 192.0) / 772.0)).r;   // (the top quarter of that picture)
   return 1.0 - u_shade * smoothstep(0.04, 0.55, deck) * smoothstep(0.03, 0.24, sy);
 }
-// Under the clouds in that picture, three more of the same size, laid out as /terrain.js's pictures are but half as
+`;
+const SUN_THROUGH_DEEP = `uniform float u_deep;                                  // how far that shadow has come in since its programs were made, 0 to 1
+float deckAt(vec3 d){
+  vec3 a = abs(d); float f; vec2 t;                                              // which face of the picture, and where on it
+  if (a.x >= a.y && a.x >= a.z) { f = d.x > 0.0 ? 0.0 : 1.0; t = d.yz / a.x; }
+  else if (a.y >= a.z)          { f = d.y > 0.0 ? 2.0 : 3.0; t = d.zx / a.y; }
+  else                          { f = d.z > 0.0 ? 4.0 : 5.0; t = d.xy / a.z; }
+  return texture2D(u_clouds, vec2((f * 193.0 + 0.5 + (t.x * 0.5 + 0.5) * 192.0) / 1158.0, (0.5 + (t.y * 0.5 + 0.5) * 192.0) / 772.0)).r;   // (the top quarter of that picture)
+}
+float sunThrough(vec3 P){
+  float sy = dot(normalize(P), u_sun);
+  if (u_shade <= 0.0 || sy < 0.03) return 1.0;
+  float high = u_deep * smoothstep(${SHADOW_FROM.toFixed(1)}, ${(2 * SHADOW_FROM).toFixed(1)}, length(u_eye) - u_R);
+  float sh = smoothstep(mix(0.04, 0.02, high), mix(0.55, 0.12, high), deckAt(deckOver(P)));
+  vec3 v = normalize(u_eye - P); float b = dot(P, v), rc = u_R + ${(BASE - SEA + 0.65).toFixed(2)};
+  sh *= 1.0 - 0.85 * high * smoothstep(0.02, 0.12, deckAt(u_wind * (P + v * (sqrt(max(b * b - dot(P, P) + rc * rc, 0.0)) - b))));   // (the deck where the eye's line to the place goes through it)
+  return 1.0 - (u_shade + 0.16 * high) * sh * smoothstep(0.03, 0.24, sy);
+}
+`;
+const SHADOWS_FS = SHADE_AT + `uniform sampler2D u_clouds;
+` + SUN_THROUGH + `// Under the clouds in that picture, three more of the same size, laid out as /terrain.js's pictures are but half as
 // fine (see /earth-life.js): what the mountains do to the light. Where a place (d: its direction from the planet's
 // centre) is in the one numbered band: found as /terrain.js finds a place (the true Earth's z is this world's -z).
 vec2 ridgeUv(vec3 d, float band){
@@ -3524,6 +3558,24 @@ void main(){
 const shipProg = program(SHIP_VS, SHIP_FS, ["a_p", "a_n", "a_c"]);
 const seaProg = program(SEA_VS, SEA_FS, ["a_p"]);
 const landProg = program(LAND_VS, LAND_FS, ["a_p", "a_n", "a_d", "a_k"]);
+// The sea's and the ground's programs with the clouds' shadow as it is seen from height (see SHADOW_DEEP), when this
+// frame is to be drawn by them; else null. deepIn: how far that shadow has come in since they were made.
+let deepAsked = null, deepSince = -1, deepLast = 0, deepIn = 0;
+const deepProg = [undefined, undefined];
+function deepPair(){
+  if (!SHADOW_DEEP) return null;
+  const now = performance.now();
+  if (deepSince < 0) deepSince = now;
+  if (!deepAsked) {
+    if (PARALLEL && now - deepSince < SHADOW_WAIT) return null;
+    deepAsked = [later(SEA_VS, SEA_FS.replace(SUN_THROUGH, () => SUN_THROUGH_DEEP), ["a_p"]), later(LAND_VS, LAND_FS.replace(SUN_THROUGH, () => SUN_THROUGH_DEEP), ["a_p", "a_n", "a_d", "a_k"])];
+  }
+  for (let k = 0; k < 2; k++) if (deepProg[k] === undefined) deepProg[k] = deepAsked[k].done();
+  if (!deepProg[0] || !deepProg[1]) return null;      // (not made yet; or one cannot be made, and the plain pair draws for good)
+  deepIn = Math.min(1, deepIn + (deepLast ? Math.min(0.1, (now - deepLast) / 1000) : 0)); deepLast = now;
+  const deep = cam.alt - SEA > SHADOW_FROM ? deepProg : null;
+  return deep;
+}
 let moonProg = program(MOON_VS, MOON_FS, ["a_p", "a_n", "a_d", "a_k"]);   // (let: the real Moon's close-up program, with its craters, takes its place when the Moon comes near — see tendMoon)
 const plantProg = program(PLANT_VS, PLANT_FS, ["a_p", "a_n", "a_c", "a_b", "a_a", "a_i", "a_j", "a_n0", "a_c0", "a_e"]);
 const grassProg = program(GRASS_VS, FLAT_FS, ["a_b", "a_c", "a_o", "a_h", "a_n", "a_k"]);
@@ -5577,22 +5629,25 @@ function drawPlanet(){
   gl.activeTexture(gl.TEXTURE1); gl.bindTexture(gl.TEXTURE_2D, turfTex);
   gl.activeTexture(gl.TEXTURE2); gl.bindTexture(gl.TEXTURE_2D, mapTex);
   gl.activeTexture(gl.TEXTURE0);
+  const deep = deepPair(), seaP = deep ? deep[0] : seaProg, landP = deep ? deep[1] : landProg;   // (from height, the pair with the clouds' shadow as it is seen from there)
   // the sea first: it curves away, and hides whatever has gone over the horizon
-  scene(seaProg, planet); alive(seaProg);
-  gl.uniform1i(seaProg.u.map, 2);
-  gl.uniform3f(seaProg.u.capE, e1[0], e1[1], e1[2]);
-  gl.uniform3f(seaProg.u.capN, e2[0], e2[1], e2[2]);
-  gl.uniform1f(seaProg.u.cap, Math.min(Math.PI, Math.acos(Math.min(1, PLANET_R / re)) * 1.03 + 0.03));
+  scene(seaP, planet); alive(seaP);
+  if (deep) gl.uniform1f(seaP.u.deep, deepIn);
+  gl.uniform1i(seaP.u.map, 2);
+  gl.uniform3f(seaP.u.capE, e1[0], e1[1], e1[2]);
+  gl.uniform3f(seaP.u.capN, e2[0], e2[1], e2[2]);
+  gl.uniform1f(seaP.u.cap, Math.min(Math.PI, Math.acos(Math.min(1, PLANET_R / re)) * 1.03 + 0.03));
   gl.bindBuffer(gl.ARRAY_BUFFER, seaBuf);
   gl.enableVertexAttribArray(0);
   gl.vertexAttribPointer(0, 2, gl.FLOAT, false, 0, 0);
   gl.drawArrays(gl.TRIANGLES, 0, seaN);
   gather(planet);
   // the islands' ground and their own shallows, which lie in the sea's surface and are drawn over it
-  scene(landProg, planet); alive(landProg);
-  gl.uniform1f(landProg.u.reach, real === 1 ? FAR_REACH : 0);   // (the made-up planet's ground is built all over it)
+  scene(landP, planet); alive(landP);
+  if (deep) gl.uniform1f(landP.u.deep, deepIn);
+  gl.uniform1f(landP.u.reach, real === 1 ? FAR_REACH : 0);   // (the made-up planet's ground is built all over it)
   gl.enable(gl.POLYGON_OFFSET_FILL); gl.polygonOffset(-1, -3);
-  grounds(landProg);
+  grounds(landP);
   gl.disable(gl.POLYGON_OFFSET_FILL);
   // (whether a ball of plants or grass, so far from the eye and so big, is in the frame at all: what is not is not drawn)
   const fw = into(planet, camView[2]), rt = into(planet, camView[0]), tp = into(planet, camView[1]), lensY = 2 * cam.focal * sky.view.visH, lensX = lensY * sky.cv.height / sky.cv.width, tilt = Math.abs(1 - 2 * sky.view.cy), edgeX = Math.hypot(1, lensX), edgeY = Math.hypot(1 + tilt, lensY);
