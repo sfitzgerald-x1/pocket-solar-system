@@ -215,6 +215,7 @@ uniform vec3 u_above;      // …and how much of that for ground over its datum;
 uniform vec4 u_v;          // veil; the planet's radius in pixels; time; the side wanted (1 the near, -1 the far: from inside its cloud)
 uniform vec2 u_px;         // the size of a halftone cell, pixels; and 1 where Venus's ground is to be shown bare, in the sun, with no cloud (a test: ?bare=venus)
 uniform float u_R;         // the ball's radius, units
+uniform float u_fine;      // Venus: how much of its cloud's halftone is drawn (see DOTS)
 uniform float u_ash;       // Venus: how much of a volcano's ash is in the air about the eye, 0..1 (see /planets-ground.js)
 uniform vec4 u_vair;        // Venus: the top of its cloud, and its base, in radii of the ball drawn (the top of its air); the haze's scale height, the same; and the eye's height over its ground, units
 float hash(vec2 p){ p = fract(p * vec2(0.1031, 0.1030)); p += dot(p, p.yx + 33.33); return fract((p.x + p.y) * p.x); }
@@ -351,7 +352,7 @@ void main(){
         float glow = smoothstep(-0.26, 0.22, dot(pc, L)) * (0.20 + 0.80 * pow(max(dot(pc, L), 0.0), 0.75));
         vec2 cell = gl_FragCoord.xy / u_px.x, cp = fract(cell) - 0.5;
         float rad = mix(0.28, mix(0.84, 0.66, smoothstep(0.01, 0.10, t1)), cover * cover) + 0.06 * (hash(floor(cell)) - 0.5), dots = smoothstep(rad + 0.10, rad - 0.10, length(cp));   // (thick cloud: the dots run together; thinner: they stand apart)
-        dots = mix(dots, cover * 0.85 + 0.10, smoothstep(5.0, 2.2, u_px.x));          // (cells too small to be dots: their average)
+        dots = mix(cover * 0.85 + 0.10, dots, u_fine * smoothstep(2.2, 5.0, u_px.x));   // (from afar, or with cells too small for dots: their average)
         cloud = mix(vec3(0.88, 0.71, 0.40), vec3(1.00, 0.95, 0.78), dots) * min(glow * 1.12, 1.0);
         for (int i = 0; i < 3; i++) if (u_fire[i].w < 0.0) cloud -= vec3(0.40, 0.06, 0.015) * u_fire[i].w * exp((dot(pc, normalize(u_fire[i].xyz)) - 1.0) * 700.0) * (1.0 - smoothstep(-0.2, 0.1, dot(pc, L)));
       }
@@ -424,7 +425,7 @@ function init(gl, t){
   const p = gl.createProgram(); gl.attachShader(p, vs); gl.attachShader(p, fs); gl.bindAttribLocation(p, 0, "a_p"); gl.linkProgram(p);
   if (!gl.getProgramParameter(p, gl.LINK_STATUS)) { console.warn("planets.js: " + gl.getProgramInfoLog(p)); return false; }
   P = { p, u: {} };
-  for (const n of ["above", "proj", "depth", "ax", "cam", "c", "R", "tex", "sun", "eye", "sunFrom", "shSun", "shBy", "shRed", "k", "m", "v", "px", "vair", "ash", "fire"]) P.u[n] = gl.getUniformLocation(p, "u_" + n);
+  for (const n of ["above", "proj", "depth", "ax", "cam", "c", "R", "tex", "sun", "eye", "sunFrom", "shSun", "shBy", "shRed", "k", "m", "v", "px", "vair", "ash", "fire", "fine"]) P.u[n] = gl.getUniformLocation(p, "u_" + n);
   // the ball: a cube blown out to a sphere, each face an even grid of angles — the cube the pictures are laid on
   const n = 48, M = n + 1, v = new Float32Array(6 * M * M * 3), idx = new Uint16Array(6 * n * n * 6);
   const FACES = [[[0, 0, -1], [0, 1, 0], [1, 0, 0]], [[0, 0, 1], [0, 1, 0], [-1, 0, 0]], [[1, 0, 0], [0, 0, -1], [0, 1, 0]], [[1, 0, 0], [0, 0, 1], [0, -1, 0]], [[1, 0, 0], [0, 1, 0], [0, 0, 1]], [[-1, 0, 0], [0, 1, 0], [0, 0, -1]]];
@@ -471,6 +472,11 @@ function realTex(gl, b){
   b.tex = t; b.texN = [g.n, g.w, g.h];
   return t;
 }
+// Venus's cloud is in halftone dots whose cells are a set size on the screen: on a small disc only a few cross it,
+// and they read as a grid. So from afar it is a smooth banded globe, and the dots come in as it is approached: none
+// while its radius is under the first of these shares of the picture's height, all from the second (by its size in
+// the picture, not its distance: so at any lens).
+const DOTS = [0.22, 0.46];
 const order = [], BARE = typeof location !== "undefined" && /[?&]bare=venus\b/.test(location.search);   // (?bare=venus: Venus without its cloud, its real ground in the sun — to see that its map lies the right way round)
 // What a planet's program is told for an eclipse of the planet (ship.js says whether there is one: o.shadeOf), and
 // of where the sun is from the eye: all in the axes its pictures are in.
@@ -527,6 +533,7 @@ function draw(gl, o){
       if (inside && ground && b.terra && !b.vents) ground.findVents(b, SPEC.find(q => q.name === b.name));   // (its volcanoes: found once, when its heights are there and the eye is in its air)
       const ash = inside && ground && ground.ashAt ? ground.ashAt(b, [-eB[0], -eB[1], -eB[2]]) : 0;
       gl.uniform1f(P.u.ash, ash);
+      gl.uniform1f(P.u.fine, sstep(DOTS[0], DOTS[1], Rpx / o.size[1]));
       if (ground && ground.fires) gl.uniform4fv(P.u.fire, ground.fires(b, [-eB[0], -eB[1], -eB[2]], o.time, sB, sd));
       const floor = bare => {
         gl.uniform4f(P.u.vair, b.cloud[1], b.cloud[0], 0, high);
