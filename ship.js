@@ -2738,7 +2738,10 @@ ${FINE ? `  { float pr = 0.5 * (a1 - 0.004), wq = u_life * (1.0 - ramp(0.009, 0.
   // Fresh water: the rivers, the real lakes (the third of u_lights' pictures: how far it is to a lake's shore),
   // and the lakes the land cover tells of. It lies level whatever the ground under it does, dark, and gives back the
   // sky's colour — so that at dusk a river is a bright thread — and where the country is under snow it is frozen
-  // over, and white. A river thinner than a pixel fades out; none is drawn on a steep face.
+  // over: ice, a plate lying dead level, a pale blue-grey that is bluer and darker than the snow round it. (It was
+  // all but the snow's own white, and under the sun as white as the screen goes: a frozen lake was a level field
+  // with no shore, and from far above it was not there at all.) A river thinner than a pixel fades out; none is
+  // drawn on a steep face.
   // The sea's edge on the sand: the swash runs up it and back, white, its edge wandering — and, with the sea's own
   // line of foam beyond it, hides the straight line where the ground's facets meet the water.
   if (beach > 0.0 && K_run < 0.012) {
@@ -2762,7 +2765,7 @@ ${FINE ? `  { float pr = 0.5 * (a1 - 0.004), wq = u_life * (1.0 - ramp(0.009, 0.
     // and at sunset, seen from inside the air, it gives back more of the sky near the horizon, as the sea beside it does.)
     bool lk = rvk > 8.0 || lakeWet > 0.25; float twL = TWI * (1.0 - u_out), more = twL;
     vec3 water = show(mix(vec3(0.150, 0.230, 0.190), lk ? mix(vec3(0.055, 0.250, 0.290), vec3(0.030, 0.150, 0.245), deepL) : vec3(0.030, 0.120, 0.200), lk ? 1.0 : ramp(0.004, 0.040, -rvk)) * (AMBC + 0.45 * SUNC)) * (0.62 - 0.14 * more) + mix(HAZE, ZEN, 0.35 - 0.20 * more) * (0.40 + 0.14 * more);
-    vec3 frozen = show(vec3(0.80, 0.87, 0.93) * (AMBC * 0.95 + SUNC * (0.22 + 0.9 * max(dot(upv, LDIR), 0.0))));
+    vec3 frozen = show(vec3(0.365, 0.467, 0.582) * (AMBC * 0.95 + SUNC * (0.22 + 0.9 * max(dot(upv, LDIR), 0.0))));
     col = mix(col, mix(water, frozen, smoothstep(0.45, 0.80, snow)), wet);
   }
   // By night, the lights of the towns: close to, lamps — a cell of the facets here and there lit at its middle, more
@@ -2875,11 +2878,11 @@ const LAND_FS = FS_HEAD + `varying vec3 v_P; varying vec3 v_n; varying vec3 v_w;
   // ground's own height: what lies in the sea's surface is water (shallow over the sand near the shore), and whatever
   // stands above it is land, however near the shore it is — so against a cliff the sea runs level along its foot.
   bool sea = v_d < 0.0 && v_w.y - u_sea < 0.006;
-  // (Not in a lake's shoals. Where the heights put a lake's bed a little under the sea's level — the middle of
-  // Okeechobee, whose bed the data has two metres under it — that water is all shore to the sea's shader, and all
-  // surf: a white streak in the middle of the lake. It is the lake's: fresh and still like the rest of it. Under five
-  // metres only (0.04 of the corners' number): the deep of a great lake, whose bed is far under the sea's level, is
-  // drawn as the sea is, as before.)
+  // (Not in a lake's shoals. An outlined lake whose bed the heights have at the sea's level or a little under it —
+  // the IJsselmeer; the shallows of Lake Eyre — is all shore to the sea's shader, and all surf: a white streak over
+  // the lake. Its shallow water is the lake's: fresh and still. Under five metres only (0.04 of the corners'
+  // number). Okeechobee and the great lakes, whose beds the heights once had under the sea's level, stand at their
+  // own surfaces in the data now (see /terrain.js) and no longer come here.)
   if (sea && v_d > -0.04 && u_lit > 0.5 && lakeShore(realUv(v_w.xz)) < 0.0) sea = false;
   vec3 lampOn = lamp(sea ? up * u_R : v_P, sea ? up : normalize(v_n)); AMBC += (sea ? LAMP_SEA : 1.0) * lampOn;   // (the ship's lamps: on the land; and on the water, as the sea's own shader has them)
   float d = max(v_d, 0.0);

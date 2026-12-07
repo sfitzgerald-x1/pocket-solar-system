@@ -13,6 +13,7 @@ Most are in the public domain or under CC0. Two publishers make citation a condi
 - **Earth: town lights at night.** NASA’s Goddard Space Flight Center, [Black Marble 2016](https://svs.gsfc.nasa.gov/30876) (Suomi NPP VIIRS), via NASA GIBS. Public domain.
 - **Earth: sea ice.** Fetterer, F., Knowles, K., Meier, W. N., Savoie, M., Windnagel, A. K. and Stafford, T. (2025). [Sea Ice Index, Version 4](https://doi.org/10.7265/a98x-0f50), March 2022. National Snow and Ice Data Center.
 - **Earth: rivers and lakes.** Made with [Natural Earth](https://www.naturalearthdata.com/), 1:50m rivers and lakes. Public domain.
+- **Earth: the great lakes' surfaces.** Surface heights of Lakes Superior (Q1066), Michigan (Q1169), Huron (Q1383), Erie (Q5492), Ontario (Q1062) and Baikal (Q5513), Baker Lake (Q1391737) and Lagoa Mirim (Q876280): [Wikidata](https://www.wikidata.org/), property P2044 (elevation above sea level), read 7 December 2026. CC0.
 - **Earth: cloud climate.** MODIS Science Team, MODIS/Terra Clouds (MOD06_L2), collection 6.1, Marches 2013 to 2022. NASA LAADS DAAC. [doi:10.5067/MODIS/MOD06_L2.061](https://doi.org/10.5067/MODIS/MOD06_L2.061)
 - **Earth: lightning.** Cecil, D. J. [LIS/OTD 0.5 Degree High Resolution Full Climatology (HRFC)](https://doi.org/10.5067/LIS/LIS-OTD/DATA302), V2.3.2015. NASA Global Hydrometeorology Resource Center DAAC, Huntsville, Alabama, U.S.A.
 - **Earth: volcanoes.** Volcano positions: [Wikidata](https://www.wikidata.org/). CC0.

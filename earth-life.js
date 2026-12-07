@@ -319,7 +319,7 @@ function snowAt(x, y, z, m){                          // (as realShade has the s
 function lake(x, y, z){
   if (!ice || !land) return 0;
   const m = land.earth.height(x, y, z);
-  if (m <= 0) return 0;                                 // (the sea, or a lake whose bed is under sea level, which is sea already)
+  if (m <= 0) return 0;                                 // (the sea, or a lake that lies at or under the sea's own level, such as the Dead Sea or the IJsselmeer, which is drawn as sea)
   land.earth.cover(x, y, z);
   if (!(seaIce(x, y, z, 2) < 0.5 || land.earth.weights[0] > 0.6)) return 0;
   return snowAt(x, y, z, m) > 0.62 ? 2 : 1;

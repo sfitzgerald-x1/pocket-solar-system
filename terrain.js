@@ -7,6 +7,11 @@
 //   Earth heights and sea depths: NOAA National Centers for Environmental Information, ETOPO 2022 Global Relief
 //     Model, v1, 60 arc-second ice-surface grid. doi:10.25921/fd45-gt74 ·
 //     https://www.ncei.noaa.gov/products/etopo-global-relief-model · CC0 1.0 (public domain dedication).
+//     ETOPO gives the beds of the largest lakes, not their water: inside the outlines of Lakes Superior, Michigan,
+//     Huron, Erie, Ontario, Baikal and Okeechobee, Baker Lake and Lagoa Mirim (Natural Earth 1:50m lakes, public
+//     domain), and at one point of Lagoa Mirim's bed just outside its outline, every height under the lake's
+//     surface is raised to it, the surfaces' heights being Wikidata's (elevation above sea level, CC0) and
+//     Okeechobee's the height of ETOPO's own shore.
 //   Earth land cover: NASA MODIS/Terra+Aqua Land Cover Type Yearly L3 Global 500 m, MCD12Q1 v061 (IGBP classes, year
 //     2022), doi:10.5067/MODIS/MCD12Q1.061; and greenness: NASA MODIS/Terra Vegetation Indices Monthly L3 Global 1 km,
 //     MOD13A3 (NDVI, the twelve months of 2022), doi:10.5067/MODIS/MOD13A3.061; both as served by NASA Global Imagery
