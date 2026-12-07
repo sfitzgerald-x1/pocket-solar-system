@@ -3493,6 +3493,32 @@ const BANK_G = 1.6;
 // against its weight as at the Earth (handAt); and they stop breathing at the same share of the world's orbital
 // speed. Nothing else is made up:
 // every world's pull is its own, and above its air a ship is in orbit or it is not, by its speed and its height.
+// THE VIEW NARROWS OUT OF THE AIR. A flat picture draws a round world that stands off its middle as an ellipse,
+// longer toward the middle, and the more so the wider the view; and the view was at its widest in space, where
+// the round worlds are: engines burning at speed, under a drive, in a wide window. (A world's disc at the side of
+// the picture was a quarter longer than it was wide, and more.) So out of the air the lens is longer (LENS_FAR,
+// where it is 1 in the air), the engines and sheer speed widen the view a third as much as they do in the air,
+// and a window wider than 1.6 sees no wider side to side than one of 1.6 does. A drive's own widening is whole:
+// its punch is the drive's. It eases in from three quarters of the way up a flying world's air to three times
+// that air's height; and beside a moon too small to pull, where the ship keeps station a ship's length off, from
+// LENS_ROCK[0] to LENS_ROCK[1] units from it. Low over any world, and at such a station, the view is what it
+// always was. The camera stands further back by as much as the lens is longer (lensK), so the ship is drawn as
+// large as ever: it is what is far that is drawn larger, and rounder.
+const LENS_FAR = 1.25, LENS_ROCK = [6, 24];
+let lensK = 1;
+function lensSet(W, H){
+  const eng = 0.13 * s.boost + 0.10 * sstep(6, 30, s.v), drv = deepFx ? deepFx.wide : 0, f0 = 1.0 - eng - drv;   // (the view in the air)
+  let out = 1;
+  for (const b of WORLDS) {
+    const h = len(sub(s.pos, b.pos)) - b.R;
+    if (FLIES(b)) out = Math.min(out, sstep(0.75, 3.0, h / (AIR_TOP * flyOf(b).air)));
+    else if (b.of && !b.mu) out = Math.min(out, sstep(LENS_ROCK[0], LENS_ROCK[1], h));
+  }
+  const f = f0 + ((LENS_FAR - eng / 3 - drv) * Math.max(1, (W / H) / 1.6) - f0) * out;
+  lensK = f / f0;
+  return f;
+}
+planet.lens = () => [cam.focal, lensK];             // (for tests: the focal length, and how much longer it is than the air's)
 let AW = planet;                                     // the world whose air the ship is in (the Earth, when it is in none)
 const FLIES = b => b === planet || b.fly === true;
 function flyOf(b){                                   // a flying world against the Earth: its air's depth, its pull, its orbital speed
@@ -4783,7 +4809,7 @@ function step(dt){
   if (stillLoading()) dt = 1e-6;
   const W = innerWidth, H = innerHeight;
   deepFx = driveNow();                                   // (the autopilot's deep-space drive, as it is seen: see driveNow)
-  dist = (0.75 + 0.14 * s.boost + (deepFx ? deepFx.back : 0)) * Math.max(1, 0.80 / (W / H));   // narrow screens: stand further back so the wings fit (and under the deep-space drive, a little further)
+  dist = (0.75 + 0.14 * s.boost + (deepFx ? deepFx.back : 0)) * Math.max(1, 0.80 / (W / H)) * lensK;   // narrow screens: stand further back so the wings fit (and under the deep-space drive, a little further; and out of the air, by as much as the lens is longer: see lensSet)
   const t0 = s.t;
   if (s.boom) {
     // Destroyed: nothing is flown. The wreck's place stays with the world it struck; the camera holds on it; and
@@ -4924,7 +4950,7 @@ function step(dt){
     if (r < b.R + b.top + 0.3) { const gr = Math.max(groundR(b, d), standR(b, d)) + 0.06; if (r < gr) camPos = add(b.pos, d, gr / r); }   // (over the ground as it is drawn, too)
   }
   const view = [vr, lookU, lookF];
-  cam.focal = 1.0 - 0.13 * s.boost - 0.10 * sstep(6, 30, s.v) - (deepFx ? deepFx.wide : 0);   // the engines, and sheer speed, widen the view (and the deep-space drive: wider as it lights, and a little wider while it burns)
+  cam.focal = lensSet(W, H);                            // the engines, and sheer speed, widen the view (and the deep-space drive: wider as it lights, and a little wider while it burns); out of the air it is narrower
   // the local frame at the camera — east, up, north — in which the sky is drawn
   const cl = len(camPos), lu = camPos.map(v => v / cl), le = norm(cross(Math.abs(lu[1]) < 0.99 ? [0, 1, 0] : [1, 0, 0], lu)), ln = cross(lu, le), L = [le, lu, ln];
   for (let a = 0; a < 3; a++) for (let i = 0; i < 3; i++) { cam.m[a * 3 + i] = dot(view[a], L[i]); cam.local[a * 3 + i] = L[a][i]; camW[a * 3 + i] = view[a][i]; }
