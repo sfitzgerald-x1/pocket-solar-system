@@ -4480,6 +4480,7 @@ function carryLift(){
   const top = dot(s.ax[1], up);                        // (tilted, the lift engines bear less of its weight along the world's up: they are asked for that much more)
   return clamp((AW.mu / (r * r) * (1 - q * q) / Math.max(top, 0.7) + 1.6 * clamp(RISE - h, -0.2, 0.6) - 1.2 * vr) / (LIFT * handAt(s.pos)), 0, 1) * sstep(0.5, 0.85, top) * (1 - sstep(RISE + 0.3, RISE + 0.9, h));
 }
+const DRIVE_LOW = 3;                                 // under this height over a world it can fly on, with the hand's drive lit, some keys are kept from putting the ship into the ground (see pilot)
 const CARRY_BANK = 32 * 0.0174532925, CARRY_NOSE = [12, 8, 0].map(d => d * 0.0174532925);   // how far a bank key banks a ship its lift engines are carrying; and how far a pitch key raises its nose, lowers it while they carry it, and lowers it once they have let it go
 const TOUCH2 = /[?&]touch=2(?:&|$)/.test(location.search);   // (read once at load. ?touch=2: flying by touch with few buttons — see where a held touch is read, in pilot)
 const bankNow = () => { const u = norm(sub(s.pos, refOf(s.pos).pos)); return Math.atan2(-dot(s.ax[0], u), dot(s.ax[1], u)); };
@@ -4561,12 +4562,19 @@ function pilot(dt){
   // holding its angle until it is let go: the ship is low and has only just its flying speed, and a key that began
   // as a gentle bank does not turn into a roll under the hand that is holding it. Pressed afresh, the keys are the
   // rates they always were. kept: 0, none; 1 or -1, that key held since the carry; 2, let go, and levelling.
+  // Low over a world with the drive lit, a nose-down key does nothing, for as long as it is held: the height
+  // hold goes on flying the ship. (At four times the push a nose put down for three seconds there was the
+  // ground every time.) Under a finger or the stick the same. A nose-up key is the rate it always was; and a
+  // ship that comes down into the low air with its nose already well down is not taken hold of.
   { const free = !s.barrel && !s.stick && !s.ptr && !s.on, u = norm(sub(s.pos, refOf(s.pos).pos));
+    const wb = refOf(s.pos), wd = sub(s.pos, wb.pos), low = !!s.warp && FLIES(wb) && len(wd) - groundR(wb, wd) < DRIVE_LOW;   // (low over a world it can fly on, with the hand's drive lit)
     const keep = (was, ask, off) => !free ? 0 : ask !== 0 ? (s.carried || was === ask ? ask : 0) : was && off > 0.035 ? 2 : 0;
     const rollAsk = (k.rr ? 1 : 0) - (k.rl ? 1 : 0), pitchAsk = (k.pu ? 1 : 0) - (k.pd ? 1 : 0), bank = bankNow(), nose = Math.asin(clamp(dot(s.ax[2], u), -1, 1));
     s.bankKept = keep(s.bankKept || 0, rollAsk, Math.abs(bank)); s.pitchKept = keep(s.pitchKept || 0, pitchAsk, Math.abs(nose));
     if (s.bankKept) turn[2] = clamp(((s.bankKept === 2 ? 0 : CARRY_BANK * rollAsk) - bank) * 2.5, -1, 1) * noseLevel();
-    if (s.pitchKept) turn[0] = clamp(((s.pitchKept === 2 ? 0 : pitchAsk > 0 ? CARRY_NOSE[0] : -CARRY_NOSE[s.carried ? 1 : 2]) - nose) * 3.0, -1, 1); }
+    if (s.pitchKept) turn[0] = clamp(((s.pitchKept === 2 ? 0 : pitchAsk > 0 ? CARRY_NOSE[0] : -CARRY_NOSE[s.carried ? 1 : 2]) - nose) * 3.0, -1, 1);
+    s.noseOff = free && !s.carried && pitchAsk < 0 && (!!s.noseOff || (low && nose > -0.05)); if (s.noseOff) turn[0] = 0;
+    s.noseOffP = !s.on && !s.barrel && !!(s.stick || s.ptr) && turn[0] < 0 && (!!s.noseOffP || (low && nose > -0.05)); if (s.noseOffP) turn[0] = 0; }
   // Match velocity: while the key is held the ship works to still itself against the locked world (or, with none
   // locked, the world it is at): it turns its nose — or its tail, whichever is nearer — to the way it is drifting,
   // and burns. Gravity is not answered: stilled over a world, it starts to fall.
