@@ -4336,6 +4336,18 @@ function flyTo(dt){
 }
 
 // How far it is banked: the angle its right wing is down from level, over the world it is at.
+// What the lift engines must add, under a hand, to carry a ship that is low over a flying world and too slow for
+// its wings (0 to 1 of their push): its weight, less the share its wings already bear at the speed it has; what
+// keeps it at the height a take-off rises to; nothing once it is banked well over, or more than a ship's length
+// or so above that height. carryLift.done: it has flying speed, or is above that — there is nothing left to carry.
+function carryLift(){
+  carryLift.done = true;
+  if (s.on || !FLIES(AW) || AW === sun || refOf(s.pos) !== AW) return 0;
+  const d0 = AW === planet ? s.pos : sub(s.pos, AW.pos), r = len(d0), up = d0.map(v => v / r), vr = dot(AW === planet ? s.vel : sub(s.vel, AW.vel), up), h = r - standR(AW, d0) - REST;
+  const q = clamp(dot(sub(s.vel, windAt(s.pos)), s.ax[2]) / stallAt(s.falt), 0, 1);
+  carryLift.done = q >= 1 || h >= RISE + 0.9;
+  return clamp((AW.mu / (r * r) * (1 - q * q) + 1.6 * clamp(RISE - h, -0.2, 0.6) - 1.2 * vr) / (LIFT * handAt(s.pos)), 0, 1) * sstep(0.5, 0.85, dot(s.ax[1], up)) * (1 - sstep(RISE + 0.3, RISE + 0.9, h));
+}
 const bankNow = () => { const u = norm(sub(s.pos, refOf(s.pos).pos)); return Math.atan2(-dot(s.ax[0], u), dot(s.ax[1], u)); };
 const noseLevel = () => 1 - sstep(0.7, 0.95, Math.abs(dot(s.ax[2], norm(sub(s.pos, refOf(s.pos).pos)))));   // (1 with its nose near level, 0 with it straight up or down, where banking means nothing)
 function pilot(dt){
@@ -4371,6 +4383,16 @@ function pilot(dt){
     if (inAir > 0 && !turn[2]) turn[2] = clamp((1.25 * ex - bankNow()) * 2.5, -1, 1) * inAir * noseLevel();
   }
   let hands = want[1] || k.fwd || k.back || turn[0] || turn[1] || turn[2] || s.barrel;   // (the engines' lock is not a hand on the ship)
+  // A hand that takes the ship with its main engines while it is still off the ground in a take-off it began by
+  // itself — hanging on its lift engines, with no speed for its wings yet — is not set down by doing so: the lift
+  // engines go on carrying what the wings cannot, for as long as the main engines are held, until it has flying
+  // speed. (It used to be let go the instant a hand took it, and the engines' key pressed in the hang put it on
+  // the ground, nose down, to run along it.) The engines' key on a standing ship is a run along the ground, as
+  // ever; the lift key is the hover it always was; a key that is not the engines lets the ship come down.
+  s.carried = false;
+  if (!hands || !(want[2] > 0) || want[1] > 0 || s.on || s.mode === "intro") s.carry = false;
+  else if (s.rising && s.t - s.rising.seen <= 0.25) s.carry = true;
+  if (s.carry) { const lift = carryLift(); if (carryLift.done) s.carry = false; else if (lift > 0) { want[1] = lift; s.carried = true; } }
   // Match velocity: while the key is held the ship works to still itself against the locked world (or, with none
   // locked, the world it is at): it turns its nose — or its tail, whichever is nearer — to the way it is drifting,
   // and burns. Gravity is not answered: stilled over a world, it starts to fall.
@@ -4510,7 +4532,7 @@ function holdHeight(pitching){
   s.holdA = 0;
   // (R with no pitch, bank or roll asked: see above. Below flying speed it hovers, with the main engines or
   // without them; at flying speed WITH the main engines the wings and this hold have it, and the lift engines rest.)
-  const lifted = want[1] > 0 && !turn[0] && !turn[2] && !s.barrel && !s.on && !s.matching && refOf(s.pos) === AW && r - groundR(AW, d0) < HOVER_ZONE;
+  const lifted = want[1] > 0 && !s.carried && !turn[0] && !turn[2] && !s.barrel && !s.on && !s.matching && refOf(s.pos) === AW && r - groundR(AW, d0) < HOVER_ZONE;
   s.winged = lifted && (want[2] !== 0 || Math.abs(s.thr) >= 0.05) && s.fair > HOLD_AIR && dot(air, s.ax[2]) >= 0.92 * stallAt(s.falt);
   s.hover = lifted && !s.winged;
   if (s.hover) { s.hold = null; s.pitched = false; s.free = false; return; }
