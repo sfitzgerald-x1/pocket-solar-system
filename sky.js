@@ -1077,6 +1077,7 @@ function fillCloudBuffer(CLD_S, dots, part){         // (part: flying, which of 
   if (U.wx) { gl.activeTexture(gl.TEXTURE0 + WX_UNIT); gl.bindTexture(gl.TEXTURE_CUBE_MAP, wxTex); gl.activeTexture(gl.TEXTURE0); }   // the weather, for the march
   gl.viewport(0, 0, w, h);
   gl.uniform3f(U.cldSize, w, h, CLD_S);
+  sky.cld = { tex: cldTex, size: [w, h], per: CLD_S, cell };   // the clouds as last marched, for whoever draws a light beyond them after the sky (a planet's disc): a cell is `cell` canvas pixels, counted from the top left, `per` texels to a cell; alpha is how opaque the cloud is drawn there
   gl.uniform1f(U.part, part || 1);
   gl.uniform1f(U.pass, 3.0);
   gl.drawArrays(gl.TRIANGLES, 0, 3);
@@ -1165,7 +1166,12 @@ function frame(ts){
       gl.uniform1f(U.dipL, dipL); sky.horizonDip = dipL;      // (sky.horizonDip: for whoever times a sunset — the sun sets, and the sky reddens, at this far under the level)
       Object.assign(sky, skyTones((1 - out) * Math.sin(Math.min(Math.asin(sy) + dipL, Math.PI / 2)) + out * sy + 0.074));
       const g = sstep(0.42, 0.20, eH) * sstep(0.03, 0.12, eH) * (1 - sstep(0.45, 0.86, sky.twi)) * (1 - out); sky.gold = g; gl.uniform1f(U.gold, g);   // the low gold before the red (gold in /sky-flight.js): the horizon's colour, for whoever hazes the far ground to it
-      sky.haze = sky.haze.map((v, i) => v + ([0.98, 0.84, 0.60][i] - v) * 0.55 * g); }
+      sky.haze = sky.haze.map((v, i) => v + ([0.98, 0.84, 0.60][i] - v) * 0.55 * g);
+      // The sun's disc in the air (see the flight sky): white at its heart and warm toward the limb, redder as it sets,
+      // and gold in the low gold: its two colours, the same over the whole frame.
+      const tw = sstep(0.06, 0.36, tH) * (1 - sstep(0.60, 0.98, tH)), m3 = (a, b, k) => a.map((v, i) => v + (b[i] - v) * k), au = [1.0, 0.88, 0.58];
+      gl.uniform3fv(U.discH, m3(m3([1.0, 0.99, 0.95], [1.0, 0.82, 0.52], 0.8 * tw), au, 0.5 * g));
+      gl.uniform3fv(U.discL, m3(m3([1.0, 0.90, 0.62], [1.0, 0.50, 0.25], tw), au, 0.5 * g)); }
     // From high up the world is small in the frame: the clouds' dots are made finer to match.
     dots = SKY.cldDot * (1 + 1.7 * sstep(12, 200, cam.alt - sky.sea));
   }

@@ -38,6 +38,8 @@ uniform mat3  u_cam;        // camera orientation in the local frame (y: straigh
 uniform float u_dipL;      // how far under the level the horizon the sun sets behind lies, from the camera, radians: the sea's edge, or the land's own skyline toward the sun where that stands higher (sunwardDip in /sky.js)
 uniform vec4  u_lightH;    // the sky's light in the air, which is one light whichever way it is looked at: the sun's height over that horizon (+0.074), and what follows from it: how much day, how much of a sunset, how much night (worked out once a frame in /sky.js: skyLight)
 uniform float u_gold;      // the low gold before the red: how much of it there is, for the whole frame (0: none, which is nearly always; see gold, and sky.gold in /sky.js)
+uniform vec3  u_discH;     // flying, the sun's disc: the colour of its heart…
+uniform vec3  u_discL;     // …and of its limb (the same over the whole frame: worked out in /sky.js)
 uniform float u_camAlt;     // camera altitude (sea level is u_seaY; the cloud layer spans u_cldBase .. u_cldBase + 1.3)
 uniform vec3  u_view;       // x: frame-v of the window's centre; y: 1 / visible fraction of frame height; z: focal length
 uniform float u_pass;       // 0 = sky and clouds (0.25: the same, alpha = how far the cloud hides a light behind it); 1 = sky only; 2 = clouds only, to be laid over the world and the sky already drawn (premultiplied: see the end of main); 3 = fill the cloud buffer; 4 = a face of the weather's map; 5 = the deck's thickness over the whole planet
@@ -839,13 +841,27 @@ void main(){
   vec3  sunCol = mix(vec3(1.0, 0.86, 0.56), vec3(1.0, 0.40, 0.22), twi);  // reddens at sunset
   if (gold > 0.0) sunCol = mix(sunCol, vec3(1.0, 0.78, 0.40), 0.6 * gold);   // (and is gold before that)
   float sunVis = smoothstep(-0.32, 0.05, fly ? u_sunDir.y + 0.074 + 0.8 * sin(dipA) : elev);          // visible as it crosses the horizon
-  // (With the moon coming before it the sun is drawn its true size, hard edged, so that what the moon's ball leaves
-  // showing is the crescent it should be; its glow goes with the share of its disc that is left.)
-  if (seenHere < 1.0) sBall = mix(smoothstep(1.03, 0.95, rr), sBall, smoothstep(0.80, 1.0, seenHere));
   // (The sun is behind the moon: its own disc is not drawn where the moon's ball is — the pilot draws the moon over
   // the sky, and by day leaves the sky showing through the part of it the sun is not on, which this must not be.)
   float mAlong = dot(u_moon.xyz, ray), mOff2 = dot(u_moon.xyz, u_moon.xyz) - mAlong * mAlong, mR2 = u_moon.w * u_moon.w;
   float pastMoon = mAlong > 0.0 ? smoothstep(mR2, mR2 * 1.04, mOff2) : 1.0;
+  vec3 discC = vec3(0.0), discB = vec3(0.0); float discS = 0.0, discW = 0.0, discT = 0.0;   // the sun's disc here: its colour, and that over the sky's; how strong it is; how much of it there is at this place; and how much is left of it by the cloud before it
+  if (fly) {
+    // Flying, the sun is its true disc (rr = 1: u_sunSize), as /sun.js draws it out of the air and as the moon and the
+    // planets cross it: crisp at its edge, so that what a world's ball leaves showing is the crescent it should be, and
+    // what the sea's edge leaves showing at sunset is the part of it that has not set; white at its heart and warm
+    // toward the limb, gold in the low gold before the red, and redder as it sets. It stands before the sky (it is not
+    // added to it); its rays and its glow, which are the air's, are added round it, and go with the share of its disc
+    // that is left.
+    float sw = (1.0 - u_sunFx) * sunVis * u_sun;
+    if (rr < 2.4) {
+      discS = min(sw, 1.0) * pastMoon;
+      discC = mix(u_discH, u_discL, 0.6 * smoothstep(0.35, 1.0, rr)); discB = discC - sky;
+      discW = discT = discS * smoothstep(1.03, 0.95, rr);
+      sky += discB * discW;                              // (laid on whole here; what dense cloud makes of it is put right where the cloud is known: see the clouds below)
+    }
+    sky += sw * (0.7 + 0.2 * twi) * sunCol * (sCore * 0.25 * pastMoon + glowRays) * seenHere;
+  } else
   sky += (1.0 - u_sunFx) * sunVis * u_sun * (0.7 + 0.2 * twi) * sunCol *
          ((sCore * 0.7 * seenHere + sBall) * pastMoon + glowRays * seenHere);
   // …and with the last of its disc gone behind the moon, its corona: a pale light close round the black disc, in streamers
@@ -909,10 +925,26 @@ void main(){
     float aa = max(u_cldDotSoft, 0.001);
     float dotc = step(u_cldDotThresh, cloudDotBase) * smoothstep(rad + aa, rad - aa, length(Cp));
     vec3  cloudCol = cl.rgb * 2.0 / max(cl.a, 1e-3);     // un-premultiply → lit colour
+    float vS = 0.0;                                      // how opaque the cloud is drawn here, smoothly from cell to cell (not its dots)
+    bool  even = u_pass > 1.5 ? open > 0.0 : u_pass > 0.1;   // (the passes that hide a light beyond the cloud evenly; the plain pass does it for the sun's disc alone)
+    if (even || discS > 0.0) vS = clamp(texture2D(u_cld, P / cell * u_cldSize.z / u_cldSize.xy).a, 0.0, 1.0);
+    // The sun's disc is beyond the cloud. Thin and middling cloud leaves it whole and blazing: the cloud before it is
+    // lit through, its dots taking most of the sun's colour. Dense cloud takes it, and its edge goes before its light:
+    // the disc spreads into a soft bright patch, melting into its own glow, and only then fades; it is never a sharp
+    // disc at part strength. Its glow and its rays are light in the air on this side of the cloud too, and stay. Not
+    // while the moon is on the sun (what the moon leaves of it shows through cloud, as it always has), and not a low
+    // sun: a setting sun is seen under the cloud and through its skirts, which stand edge-on to the eye and are opaque
+    // every one.
+    if (discS > 0.0) {
+      float m = smoothstep(0.70, 1.0, vS) * smoothstep(0.80, 1.0, seenHere) * smoothstep(0.17, 0.35, elev), e = 1.3 * m;
+      discT = discS * smoothstep(1.03 + e, 0.95 - 0.75 * e, rr) * (1.0 - smoothstep(0.55, 1.0, m));
+      if (u_pass < 0.5) sky += discB * (discT - discW);
+      cloudCol = mix(cloudCol, discC, 0.7 * (1.0 - smoothstep(0.0, 0.7, m)) * discT);
+    }
     sky = mix(sky, cloudCol, u_pass > 1.5 ? 1.0 : dotc);
     cover = dotc;
     veil = dotc;                                         // (where the dots themselves are what hides: over the world, and in the plain pass)
-    if (u_pass > 1.5 ? open > 0.0 : u_pass > 0.1) veil = clamp(texture2D(u_cld, P / cell * u_cldSize.z / u_cldSize.xy).a, 0.0, 1.0);
+    if (even) veil = vS;
   }
   if (u_pass > 1.5 && cover <= 0.0 && veil <= 0.0) discard;   // clouds-only pass: nothing here
 
@@ -1007,6 +1039,10 @@ void main(){
     bare = clamp(bare + grain, 0.0, 1.0);
     vec3  room = 1.0 - cover + cover * col / max(bare, vec3(0.004));
     float t = clamp(min(1.0 - veil, min(room.r, min(room.g, room.b))), 0.0, 1.0);
+    // (The sun's disc is laid on whole in the sky already drawn. Through this cloud it is to be what it is from under
+    // cloud — the cloud's dots over the disc, and the disc as dense cloud leaves it (discT) — so the bare sky that is
+    // laid over it carries the difference.)
+    if (discS > 0.0) { float den = 1.0 - t - cover; bare = max(bare + discB * ((abs(den) > 0.002 ? ((1.0 - cover) * discT - t * discW) / den : discW) - discW), 0.0); }
     gl_FragColor = mix(vec4(col * cover, cover), vec4(cover * col + (1.0 - t - cover) * bare, 1.0 - t), open);
     return;
   }
