@@ -1911,11 +1911,26 @@ const FS_HEAD = (FINE ? "#extension GL_OES_standard_derivatives : enable\n" : ""
 const COUNTRY_GLSL = `// What kind of country a place of the real land is, and (returned) its colour before anything is drawn on it. P: the
 // place in the map (y its height); upv: straight up there; steep: 1 less how nearly level it lies; v3: a fine number
 // of the place's own, 0..1 (the ground gives the turf picture's there; 0.5 is its mean). What it finds it leaves in K_….
-vec4 K_e; vec3 K_wood; float K_m, K_lat, K_v1, K_v2, K_g, K_warm, K_conifer, K_leafy, K_arid, K_tundra, K_savanna, K_level, K_rocky, K_beach, K_snow, K_run, K_shore = -1.0;   // (K_shore: the place's height over the sea by its corners' numbers, set by the ground's own shader near a shore; else -1)
+vec4 K_e; vec3 K_wood; float K_m, K_lat, K_v1, K_v2, K_g, K_warm, K_conifer, K_leafy, K_arid, K_tundra, K_savanna, K_level, K_rocky, K_beach, K_snow, K_run, K_shore = -1.0; vec3 K_true; vec4 K_hue;   // (K_true: the land's true colour at the place, as read; K_hue: what its colour close to is turned toward, and how far that is to be trusted: see hueOf)   // (K_shore: the place's height over the sea by its corners' numbers, set by the ground's own shader near a shore; else -1)
 vec3 K_rk = vec3(0.0); float K_close = 0.0, K_high = 0.0;   // (K_high: how much of a high plateau the place is. Rock seen close, from the ground's own shader; else nothing: the rock's face there, its tilt and its shade, and how much of the rock is such faces: see rockFace)
+// What the land's colour close to is to be turned toward, from its true colour t there: that colour's hue at a
+// brightness of 1, with a little of its darkness; and (w) how far to trust it: not where it is grey or white.
+vec4 hueOf(vec3 t){
+  float hi = max(t.r, max(t.g, t.b)), lo = min(t.r, min(t.g, t.b));
+  vec3 seen = t * t * 1.30 + 0.012;
+  float real = dot(seen, vec3(0.30, 0.59, 0.11));
+  return vec4(seen / real * mix(1.0, clamp(real / 0.40, 0.55, 1.25), 0.35), smoothstep(0.08, 0.25, (hi - lo) / max(hi, 0.02)));
+}
 vec3 countryAt(vec3 P, vec3 upv, float steep, float v3){
   vec2 uv = realUv(P.xz);
   vec4 e = texture2D(u_earth, uv), bi = mix(vec4(0.0, 0.0, 0.5, 0.0), texture2D(u_biome, vec2(uv.x, uv.y * mix(1.0, 0.6660900, u_tint))), u_life);
+  // (the land's true colour there, once it has come (u_hue is over 0 from then): it lies under the biomes in the same
+  // picture, half as fine. The built ground has K_hue already, from its corners: see LAND_VS.)
+#ifndef K_GIVEN
+  float face = floor(uv.x * 6.0);
+  K_true = u_hue > 0.0 ? texture2D(u_biome, vec2((face * 193.0 + 0.5 + (uv.x * 2310.0 - face * 385.0 - 0.5) * 0.5) / 2310.0, (385.5 + (uv.y * 385.0 - 0.5) * 0.5) / 578.0)).rgb : vec3(0.5);
+  K_hue = hueOf(K_true);
+#endif
   float m = max(P.y - u_sea, 0.0) / ${EARTH_UP.toExponential(6)}, lat = abs(upv.y);
   vec3 q = upv * u_R;
   float v1 = noise3(q * 0.9), v2 = noise3(q * 4.3 + 7.0);
@@ -2035,6 +2050,9 @@ vec3 countryDrawn(vec3 alb, float steep, float turf, vec4 f1, vec4 f2, float w1,
   }
   // savanna: tawny grass, dotted with flat-topped trees
   if (savanna > 0.0) alb = mix(alb, vec3(0.07, 0.15, 0.05), u_life * savanna * (1.0 - forest) * level * ramp(0.20, 0.40, g) * step(0.70, f1.a) * ramp(0.42, 0.42 + a1, f1.b) * w1 * painted);
+  // Close to, the country takes its hue from the land's true colour there, keeping the light and dark of all that is
+  // drawn on it: so it is the colour close to that it is from afar. Not on snow, sand or bare rock.
+  alb = mix(alb, K_hue.rgb * dot(alb, vec3(0.30, 0.59, 0.11)), 0.40 * u_hue * K_hue.a * (1.0 - snow) * (1.0 - beach) * (1.0 - 0.7 * rocky));
   K_farm = farm; K_forest = forest; K_crown = crown; K_erg = erg;
   return alb;
 }
@@ -2085,6 +2103,7 @@ uniform sampler2D u_turf;
 // The Earth's life (see /earth-life.js): the facets, what grows where, and the towns' lights by night; u_life is 1
 // once they are in.
 uniform sampler2D u_detail, u_biome, u_lights; uniform float u_life;
+uniform float u_hue;         // how far the land close to has turned to its true colour's hue: 0 to 1 over a few seconds from when that comes
 uniform float u_tint;        // 1 once the land's true colour has come: it lies under the biomes in u_biome's picture, which is then 578 rows high, not 385
 uniform float u_lit;         // 1 once the lights' picture has come (till then nothing in it is asked for: an empty picture would read as a lake everywhere)
 ${LIGHTS_GLSL}
@@ -2371,8 +2390,12 @@ ${FINE ? `  { float pr = 0.5 * (a1 - 0.004), wq = u_life * (1.0 - ramp(0.009, 0.
   // one gives way to the other. The snow as drawn, and the water, keep their own colour.
   float true_ = u_tint * ramp(18.0, 60.0, dist) * (1.0 - 0.75 * snow);
   if (true_ > 0.0) {
+#ifdef K_GIVEN
     vec3 gc = realCell(P.xz);
     vec3 seen = texture2D(u_biome, vec2((gc.z * 193.0 + 0.5 + gc.x * 0.5) / 2310.0, (385.5 + gc.y * 0.5) / 578.0)).rgb;
+#else
+    vec3 seen = K_true;                                 // (countryAt's reading of it, made at this very point)
+#endif
     alb = mix(alb, pow(seen, vec3(2.2)) * 1.30 + 0.012, 0.82 * true_);
   }
   alb *= 1.0 + 0.30 * lieOf(upv) * mix(0.35, 1.0, ramp(6.0, 30.0, dist));        // the lie of the land: most of all from above, where the ground's own shape is too small to see
@@ -2458,11 +2481,30 @@ void main(){
 }`;
 // A world's ground, built, with (on the planet) the shallows round it: a_d is how far inland (+) or offshore (−) each point lies.
 const LAND_VS = `attribute vec3 a_p; attribute vec3 a_n; attribute float a_d; attribute vec4 a_k;
-varying vec3 v_P; varying vec3 v_n; varying vec3 v_w; varying float v_d; varying vec4 v_k; varying vec3 v_m; varying float v_ec;
+varying vec3 v_P; varying vec3 v_n; varying vec3 v_w; varying float v_d; varying vec4 v_k; varying vec3 v_m; varying float v_ec; varying vec4 v_hue;
+${gl.getParameter(gl.MAX_VERTEX_TEXTURE_IMAGE_UNITS) >= 1 ? '#define CORNERS_LOOK' : ''}
+uniform sampler2D u_biome; uniform float u_hue;   // the land's true colour (under the biomes in that picture), looked at here, at the ground's corners, once it has come: see countryAt. (CORNERS_LOOK: where a vertex shader can look at a picture at all; where it cannot, the land close to keeps its colour as drawn.)
 uniform float u_tall;       // how much of its relief the ground is drawn with: all of it, but for the moon from far off, which is a true ball
 uniform float u_reach;      // the planet: how far from the eye its ground is built at all (0, as for the moon: everywhere)
-` + WORLD + HEAD + `void main(){
+` + WORLD + HEAD + `
+#ifdef CORNERS_LOOK
+vec4 hueAt(vec2 x){                            // (the place in the worlds' pictures as realCell finds it, see REAL; and hueOf, see COUNTRY_GLSL)
+  float f = clamp(floor(x.x / ${PITCH.toFixed(1)} + 3.0), 0.0, 5.0);
+  vec2 st = clamp(vec2(x.x - (f - 2.5) * ${PITCH.toFixed(1)}, x.y) / (u_R * 1.5707963) + 0.5, 0.0, 1.0);
+  if (f < 1.5) st.x = 1.0 - st.x; else if (f < 3.5) st.y = 1.0 - st.y; else { st.x = 1.0 - st.x; f = 9.0 - f; }
+  vec3 t = texture2D(u_biome, vec2((f * 193.0 + 0.5 + st.x * 192.0) / 2310.0, (385.5 + st.y * 192.0) / 578.0)).rgb;
+  float hi = max(t.r, max(t.g, t.b)), lo = min(t.r, min(t.g, t.b));
+  vec3 seen = t * t * 1.30 + 0.012;
+  float real = dot(seen, vec3(0.30, 0.59, 0.11));
+  return vec4(seen / real * mix(1.0, clamp(real / 0.40, 0.55, 1.25), 0.35), smoothstep(0.08, 0.25, (hi - lo) / max(hi, 0.02)));
+}
+#endif
+void main(){
   vec3 e, n;
+  v_hue = vec4(0.0);
+#ifdef CORNERS_LOOK
+  if (u_hue > 0.0) v_hue = hueAt(a_p.xz);
+#endif
   v_P = onGlobe(vec3(a_p.x, u_sea, a_p.z), e, n);
   // The planet's ground is built only so far from the eye (see tendLand); beyond, the land is the sea's own flat
   // picture of it. So that the built ground does not end in an edge — a slab of mountains or of ice standing over
@@ -2474,7 +2516,8 @@ uniform float u_reach;      // the planet: how far from the eye its ground is bu
   v_ec = sunLeft(v_P);                                   // (the Moon's shadow, worked out at the ground's corners: they are close set beside the shadow's edge)
   gl_Position = project((v_P - u_eye) * u_cam);
 }`;
-const LAND_FS = FS_HEAD + `varying vec3 v_P; varying vec3 v_n; varying vec3 v_w; varying float v_d; varying vec4 v_k; varying vec3 v_m; varying float v_ec;
+const LAND_FS = FS_HEAD + `varying vec3 v_P; varying vec3 v_n; varying vec3 v_w; varying float v_d; varying vec4 v_k; varying vec3 v_m; varying float v_ec; varying vec4 v_hue;
+#define K_GIVEN
 ` + WORLD + SURFACE + `void main(){
   // Beyond its own shallows the sea is the sea's to draw: what lies in the sea's surface there is left to it. But only
   // what lies in the sea's surface. A triangle that runs from a high corner of the land down to a corner in deep water
@@ -2491,6 +2534,7 @@ const LAND_FS = FS_HEAD + `varying vec3 v_P; varying vec3 v_n; varying vec3 v_w;
   bool sea = v_d < 0.0 && v_w.y - u_sea < 0.006;
   vec3 lampOn = lamp(sea ? up * u_R : v_P, sea ? up : normalize(v_n)); AMBC += (sea ? LAMP_SEA : 1.0) * lampOn;   // (the ship's lamps: on the land; and on the water, as the sea's own shader has them)
   float d = max(v_d, 0.0);
+  K_hue = v_hue;                                         // (what the land's colour is turned toward, from the ground's corners: see countryAt)
   if (!sea && v_d < 0.30) K_shore = d / 14.0;            // (near a shore: the ground's height as its corners' numbers have it, which comes to nothing at the waterline: for the beach — see countryAt)
   gl_FragColor = vec4(haze(sea ? seaShade(up * u_R, v_w.xz, rel, -v_d) + lampOn * LAMP_BACK : v_k.x < -0.5 ? realShade(v_w, normalize(v_n), up, d, v_k.y, length(rel), normalize(v_m), 0.0) : groundShade(v_w, normalize(v_n), up, d, v_k, smoothstep(14.0, 26.0, length(rel))), v_P, rel), 1.0);
 }`;
@@ -2871,7 +2915,7 @@ uniform float u_ripple;     // 1; 0 where the visitor has asked for less motion
 uniform vec4 u_front;       // how far the lift engines' bloom has spread from under the ship, and how strong its edge still is; the same for the main engines' fan
 uniform float u_slow;       // 1 about a ship standing or barely moving, when the wash that follows a ship in flight gives way to its engines' own
 varying vec3 v_c;
-` + WORLD + HEAD + REAL + SHADOWS_VS + `uniform sampler2D u_earth, u_biome, u_detail, u_lights, u_waters; uniform float u_life, u_tint, u_lit;
+` + WORLD + HEAD + REAL + SHADOWS_VS + `uniform sampler2D u_earth, u_biome, u_detail, u_lights, u_waters; uniform float u_life, u_tint, u_lit, u_hue;
 #define ramp(a, b, x) clamp(((x) - (a)) / ((b) - (a)), 0.0, 1.0)
 ` + LIGHTS_GLSL + RIVERS_GLSL + COUNTRY_GLSL + `void main(){
   float size = a_o.z, t = a_c.y;
@@ -4994,7 +5038,7 @@ function alive(P){
   gl.uniformMatrix3fv(P.u.wind, false, sky.wind || CALM);
   gl.uniform1f(P.u.shade, life && life.shade() ? 0.62 : 0);
   if (P.u.clouds) gl.uniform1i(P.u.clouds, life ? 12 : 1);
-  if (P.u.life) { gl.uniform1f(P.u.life, life && life.ready() ? 1 : 0); gl.uniform1i(P.u.detail, life ? 9 : 1); gl.uniform1i(P.u.biome, life ? 10 : 1); gl.uniform1i(P.u.lights, life ? 11 : 1); gl.uniform1i(P.u.waters, life ? 13 : 1); gl.uniform1f(P.u.lit, life && life.lit && life.lit() ? 1 : 0); gl.uniform1f(P.u.tint, life && life.tint && life.tint() ? 1 : 0); }   // (until they are made, any picture that is: none is looked at)
+  if (P.u.life) { gl.uniform1f(P.u.life, life && life.ready() ? 1 : 0); gl.uniform1i(P.u.detail, life ? 9 : 1); gl.uniform1i(P.u.biome, life ? 10 : 1); gl.uniform1i(P.u.lights, life ? 11 : 1); gl.uniform1i(P.u.waters, life ? 13 : 1); gl.uniform1f(P.u.lit, life && life.lit && life.lit() ? 1 : 0); gl.uniform1f(P.u.tint, life && life.tint && life.tint() ? 1 : 0); if (P.u.hue) gl.uniform1f(P.u.hue, life && life.hue ? life.hue() : 0); }   // (until they are made, any picture that is: none is looked at)
 }
 // The planet: its sea, its islands and what grows on them.
 function drawPlanet(){

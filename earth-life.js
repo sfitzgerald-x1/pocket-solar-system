@@ -293,7 +293,7 @@ function lake(x, y, z){
 }
 function make(gl, T, units, sky, opt){
   land = T;
-  let got = 0, shaded = false, lit = false, tinted = false;
+  let got = 0, shaded = false, lit = false, tinted = false, since = 0;
   const tex = (unit, fmt, w, h, data, mips) => {
     const t = gl.createTexture(); gl.activeTexture(gl.TEXTURE0 + unit); gl.bindTexture(gl.TEXTURE_2D, t);
     gl.pixelStorei(gl.UNPACK_ALIGNMENT, 1);
@@ -322,11 +322,35 @@ function make(gl, T, units, sky, opt){
     const w = 2310, h = 385, ch = 193, cw = 1158, all = new Uint8Array(w * (h + ch) * 4);
     all.set(bpx, 0);
     for (let j = 0; j < ch; j++) all.set(cpx.subarray(j * cw * 4, (j + 1) * cw * 4), ((h + j) * w) * 4);
-    gl.deleteTexture(biome); biome = tex(units[1], gl.RGBA, w, h + ch, all, false); tinted = true;
+    gl.deleteTexture(biome); biome = tex(units[1], gl.RGBA, w, h + ch, all, false); tinted = true; since = performance.now();
   };
   setTimeout(() => { const c = T.earth.grids.cover, px = biomes(c, T.earth); gl.deleteTexture(biome); biome = tex(units[1], gl.RGBA, c.w, c.h, px, false); bpx = px; got++; both(); }, 0);
+  // The sea in that picture is near black. Read smoothly, land by a coast would take half its colour from it: so the
+  // land's colour is first spread three points out over the sea's, each from the land points round it (never across
+  // from one face of the world to the next). The sea itself is not coloured from this picture.
+  const ashore = (px, w, h, fw, then) => {
+    const wet = new Uint8Array(w * h); let edge = [], pass = 0;
+    const round = (k, f) => { const x = k % w, y = (k - x) / w, x0 = x - x % fw; for (let dy = -1; dy <= 1; dy++) for (let dx = -1; dx <= 1; dx++) { const u = x + dx, v = y + dy; if ((dx || dy) && u >= x0 && u < x0 + fw && v >= 0 && v < h) f(v * w + u); } };
+    const step = () => {                                   // (a slice at a time, so that no frame waits long for it)
+      if (pass === 0) {
+        for (let k = 0, i = 0; k < w * h; k++, i += 4) wet[k] = px[i + 2] >= px[i] && px[i + 2] >= px[i + 1] && px[i] < 60 ? 1 : 0;
+        for (let k = 0; k < w * h; k++) if (wet[k]) { const x = k % w, x0 = x - x % fw, l = x > x0, r = x < x0 + fw - 1, u = k >= w, dn = k < w * (h - 1);   // (the sea's points that touch land)
+          if ((l && !wet[k - 1]) || (r && !wet[k + 1]) || (u && (!wet[k - w] || (l && !wet[k - w - 1]) || (r && !wet[k - w + 1]))) || (dn && (!wet[k + w] || (l && !wet[k + w - 1]) || (r && !wet[k + w + 1])))) edge.push(k); }
+        for (const k of edge) wet[k] = 2;
+      } else {
+        const next = [], got = new Float32Array(edge.length * 3);
+        edge.forEach((k, j) => { let r = 0, g = 0, b = 0, c = 0; round(k, n => { if (!wet[n]) { r += px[n * 4]; g += px[n * 4 + 1]; b += px[n * 4 + 2]; c++; } }); got[j * 3] = r / c; got[j * 3 + 1] = g / c; got[j * 3 + 2] = b / c; });
+        edge.forEach((k, j) => { px[k * 4] = got[j * 3]; px[k * 4 + 1] = got[j * 3 + 1]; px[k * 4 + 2] = got[j * 3 + 2]; });
+        for (const k of edge) wet[k] = 0;
+        for (const k of edge) round(k, n => { if (wet[n] === 1) { wet[n] = 2; next.push(n); } });
+        edge = next;
+      }
+      if (++pass > 3) then(); else setTimeout(step, 0);
+    };
+    step();
+  };
   const cm = new Image();
-  cm.onload = () => { try { if (cm.width !== 1158 || cm.height !== 193) return; const cv = document.createElement("canvas"); cv.width = cm.width; cv.height = cm.height; const c2 = cv.getContext("2d"); c2.drawImage(cm, 0, 0); cpx = c2.getImageData(0, 0, cm.width, cm.height).data; setTimeout(both, 0); } catch (e) {} };
+  cm.onload = () => { try { if (cm.width !== 1158 || cm.height !== 193) return; const cv = document.createElement("canvas"); cv.width = cm.width; cv.height = cm.height; const c2 = cv.getContext("2d"); c2.drawImage(cm, 0, 0); const px = c2.getImageData(0, 0, cm.width, cm.height).data; setTimeout(() => ashore(px, cm.width, cm.height, 193, () => { cpx = px; both(); }), 0); } catch (e) {} };
   cm.src = SCRIPT_DIR + "terrain/colour.png";
   // the night lights: a grey picture, a point of the grid to a pixel
   const im = new Image();
@@ -377,7 +401,7 @@ function make(gl, T, units, sky, opt){
   else if (sky && sky.density) clouds(sky, px => { all.set(px, 0); put(); shaded = true; });
   const adopt = () => { if (!theirs && (theirs = sees())) { gl.deleteTexture(cloud); cloud = null; put(); shaded = true; } };   // (the sky's own picture, if it comes later than this was made)
   if (opt && opt.R && T.earth && T.earth.height) horizons(T, opt.R, opt.up, px => { all.set(px, band); put(); });
-  return { ready: () => got === 2, shade: () => (adopt(), shaded), lit: () => lit, tint: () => tinted };
+  return { ready: () => got === 2, shade: () => (adopt(), shaded), lit: () => lit, tint: () => tinted, hue: () => { if (!tinted) return 0; const t = Math.min((performance.now() - since) / 2500, 1); return Math.max(t * t * (3 - 2 * t), 1e-3); } };   // (hue: how far the land close to has turned to its true colour, 0 to 1 over 2.5 s)
 }
 window.earthLife = { make, seaIce: (x, y, z) => seaIce(x, y, z, 0), lake, river, snow: (x, y, z) => seaIce(x, y, z, 4) };
 })();
