@@ -308,7 +308,8 @@ const moon = { name: "moon", R: MOON_R, g: 0.7, mu: 0.7 * MOON_R * MOON_R, pos: 
 // Its pull is Newton's, like the others'. Its surface is where it is drawn, at R (`floor`: how far above that the
 // ship is stopped, which is not at all); there is nothing there to stand on, and to touch it is to be destroyed.
 // (`hold`: how far off it the autopilot is held, should it come so low: see tick.)
-const sun = { name: "sun", R: 110, g: 1.2, mu: 1.2 * 110 * 110, pos: [0, 0, 0], vel: [0, 0, 0], far: 2400, air: 0, top: 4, floor: 0 };
+const sun = { name: "sun", R: 220, g: 0.3, mu: 14520, pos: [0, 0, 0], vel: [0, 0, 0], far: 2400, air: 0, top: 4, floor: 0 };   // (R: 10.5 degrees wide from the Earth. It is twice as wide as it was first made, and as heavy as it was: its pull, mu, is by its mass, so nothing that goes round it has moved; g is what that pull comes to at its surface)
+const SUN_CUE = 770;                 // how near the sun's centre the ship is told it is in the sun's gravity (for the other worlds, seven of their radii: for the sun that would be beyond Mercury)
 planet.label = "EARTH"; planet.the = "EARTH"; moon.label = "MOON"; moon.the = "THE MOON"; sun.label = "SUN"; sun.the = "THE SUN";   // as the readouts name them
 // The other planets — Mercury, Venus, Mars — are /planets.js's (which see): each a world like these, with its own
 // numbers and its own track round the sun (b.move(t) puts it where it is at a time, and says how it is moving and
@@ -3663,7 +3664,7 @@ const STATION = [0, 1, 2].map(i => Math.sin(RLAT) * POLE[i] + Math.cos(RLAT) * (
 // sky files everything is as it was, the sun's centre 2.2 under the level. Standing at the beginning it does not
 // come into it: there the sun's height is set outright. (?under=DEGREES in the page's address is for tests.)
 const DIP_T = 10, DIP_EYE = 0.11, dips = () => typeof sky.horizonDip === "number";   // (DIP_EYE: how far over the ship the camera rides, standing and in low flight — by what the sky's dip reads there: the sky's dip is the camera's)
-const UNDER = (() => { const v = parseFloat(new URLSearchParams(location.search).get("under")); return (isFinite(v) ? clamp(v, -4, 8) : 0.5) * 0.0174532925; })();   // (0.5: half the disc on the water — the disc is 2.6 across; at 2.2 under, where the level's hold was, it would be a sunset with no sun in it)
+const UNDER = (() => { const v = parseFloat(new URLSearchParams(location.search).get("under")); return (isFinite(v) ? clamp(v, -4, 8) : 0.5) * 0.0174532925; })();   // (0.5 under the edge: half the disc on the water)
 const SUN_NEAR = Math.asin(PLANET_R / sun.far);   // (how much lower the sun stands seen from the ground than from the Earth's centre: 2.2 degrees — which is all the old hold "under the level" ever was)
 const dipAt = h => dips() ? Math.acos(PLANET_R / (PLANET_R + Math.max(h, 0))) : 0;   // (over the sea, from a height: what the sky will say once it has drawn a frame)
 const duskAt = dip => Math.acos(clamp((Math.sin(SUNSET - (dips() ? dip + UNDER - SUN_NEAR : 0)) + Math.sin(RLAT) * Math.sin(TILT)) / (Math.cos(RLAT) * Math.cos(TILT)), -1, 1));
@@ -3843,7 +3844,7 @@ const s = {
   matching: false,                  // whether the engines are matching a world's velocity
   acc: 0, g: [0, 0, 0],             // time owed to the physics; gravity where it is
 };
-const cam = { m: new Float32Array(9), pos: [0, 0, 0], alt: 0, focal: 1.0, local: new Float32Array(9), localB: new Float32Array(9), posB: [0, 0, 0], moon: [0, 1e4, 0, 0], sun: 0.046, sunFx: 0, starFx: 0, behind: false };
+const cam = { m: new Float32Array(9), pos: [0, 0, 0], alt: 0, focal: 1.0, local: new Float32Array(9), localB: new Float32Array(9), posB: [0, 0, 0], moon: [0, 1e4, 0, 0], sun: 0.092, sunFx: 0, starFx: 0, behind: false };
 let camAx = [[1, 0, 0], [0, 1, 0], [0, 0, 1]], camPos = [0, PLANET_R + 5, 0], dist = 0.75, camYaw = null;   // camYaw: how far round the ship the camera stands (null: wherever it wants to, at once)
 let camSide = 0;                                    // (for tests: stand the camera further round the ship)
 let camView = camAx;                               // the axes it looks along: right, up, forward
@@ -7041,8 +7042,8 @@ function readout(){
   // Earth's pull is the main one from eighteen hundred units out, and "ENTERING EARTH'S GRAVITY · ELEVATION 1830" on
   // the way home from Mars read oddly. Said at the edge of a world's reach from further off than that, it is taken
   // back, and said as the ship comes within that distance.
-  if (sphere !== grav0) { grav0 = sphere; gravOwed = null; if (sphere && cueUntil > s.t + 4.9 && cue.textContent.startsWith("ENTERING ") && len(sub(s.pos, sphere.pos)) > 7 * sphere.R) { cueUntil = -1; gravOwed = sphere; } }
-  if (gravOwed && gravOwed === sphere && len(sub(s.pos, sphere.pos)) < 7 * sphere.R && s.t > cueUntil) { const w = gravOwed, d = sub(s.pos, w.pos); gravOwed = null; cue.textContent = "ENTERING " + w.the + "\u2019S GRAVITY\nELEVATION " + fig(Math.max(len(d) - (w === sun ? sun.R : groundR(w, d)) - REST, 0)); cueUntil = s.t + 5; }
+  if (sphere !== grav0) { grav0 = sphere; gravOwed = null; if (sphere && cueUntil > s.t + 4.9 && cue.textContent.startsWith("ENTERING ") && len(sub(s.pos, sphere.pos)) > (sphere === sun ? SUN_CUE : 7 * sphere.R)) { cueUntil = -1; gravOwed = sphere; } }
+  if (gravOwed && gravOwed === sphere && len(sub(s.pos, sphere.pos)) < (sphere === sun ? SUN_CUE : 7 * sphere.R) && s.t > cueUntil) { const w = gravOwed, d = sub(s.pos, w.pos); gravOwed = null; cue.textContent = "ENTERING " + w.the + "\u2019S GRAVITY\nELEVATION " + fig(Math.max(len(d) - (w === sun ? sun.R : groundR(w, d)) - REST, 0)); cueUntil = s.t + 5; }
   // The cue keeps clear of the lock's panel: sent up under the site's bar (its world straight ahead under the
   // autopilot, or flown low over) the panel stands where the cue is said, and the two were printed over each other.
   if (wide) { if (cue.where !== "foot") { cue.where = "foot"; cue.style.top = "auto"; } }   // (sideways on a phone the cue is said at the foot, between the thumbs: see layout)
