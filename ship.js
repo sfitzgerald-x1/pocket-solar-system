@@ -4798,7 +4798,12 @@ function tick(h){
   let ease1 = 1;
   if (hov) { const over = r0 - groundR(AW, pw), vr = dot(vw, pw) / r0, most = Math.min(HOVER[1], Math.sqrt(2 * (AW.mu / (r0 * r0)) * Math.max(HOVER[0] - over, 0))); ease1 = clamp((most - vr) / 0.5, 0, 1); }   // (R alone: no faster up than the world's pull can stop by the height it is carried to — as fast as ever near the ground, not at all at the top)
   if (winged()) ease1 = 0;   // (R with the main engines at flying speed: its wings carry it, and the height hold has it — the lift engines' push along the ship's own up is what looped it)
-  T[0] = 0; T[1] = want[1] * LIFT * hk * ease1; T[2] = (s.thr > 0 ? s.thr * MAIN : s.thr * RETRO) * (breath - VAC * (1 - hk));
+  // The retro engines do not take the drive's push in the air: there, with the drive lit, the brake is the brake
+  // it is without it, which slows the ship until it settles. (At four times the push it stopped the ship in the
+  // air within a few seconds and then drove it tail-first, and a ship going tail-first through the air is swung
+  // round by its fins and tumbles.) Above the air they have the drive's push as the main engines do.
+  const breathBack = breath0 + (breath - breath0) * (1 - airy(s.fair));
+  T[0] = 0; T[1] = want[1] * LIFT * hk * ease1; T[2] = s.thr > 0 ? s.thr * MAIN * (breath - VAC * (1 - hk)) : s.thr * RETRO * (breathBack - VAC * (1 - hk));
   // Its wings (see BANK_G): what level flight needs, what the hold asks, and what a bank turns it with — square to
   // its way through the air — within what they can do at this speed in this air.
   const vf0 = Math.max(dot(va, A[2]), 0), cap = s.fair > 0 ? Math.min(planet.g * s.fair * vf0 * vf0 / (WING_V * WING_V), 2.6 * planet.g) : 0;
