@@ -2366,7 +2366,12 @@ vec3 seaShade(vec3 P, vec2 x, vec3 rel, float off){
   // (the ripples, on a sea that is a globe. Seen nearly edge on, as from a ship standing on the shore, they tilt the mirror
   // less: there the same tilt swings the mirrored ray from the horizon's sky far up into the clouds, and the sea was marbled)
   vec3 n = normalize(up - 0.055 * mix(0.25, 1.0, smoothstep(0.03, 0.42, -dot(V, up))) * (sl - up * dot(sl, up)));
-  vec3 foam = show(vec3(0.915, 0.86, 0.80) * min(AMBC * 1.2 + SUNC * 0.75, vec3(1.0)));   // foam, in the day's light: white by day, warm at sunset, dim by night
+  // At a sunset seen from inside the air (tw) the light on the sea is the hour's, not the day's: the low sun glances off
+  // the water and little of it goes under, and what the sky sends down is the sky's own colour then, red and dim. Without
+  // this the shoals, looked down on from a little height, stayed a daylight turquoise under a red sky.
+  float tw = TWI * (1.0 - u_out); vec3 skyl = mix(AMBC, (HAZE + ZEN) * 0.5, tw);
+  vec3 foamL = AMBC * 1.2 + SUNC * 0.75 * (1.0 - 0.60 * tw);
+  vec3 foam = show(vec3(0.915, 0.86, 0.80) * mix(min(foamL, vec3(1.0)), foamL / max(1.0, max(foamL.r, max(foamL.g, foamL.b))), tw));   // foam, in the day's light: white by day, the sunset's colour at sunset (brought down whole, not cut off white), dim by night
   // Under the surface: how much of the bed's light comes back up. A tropical sea is clear, lets green and blue
   // through for metres, and is shoal a long way out from a beach; the open sea is shallow too, in pale patches.
   float metres = off * 60.0;
@@ -2392,12 +2397,12 @@ vec3 seaShade(vec3 P, vec2 x, vec3 rel, float off){
   }
   vec3 bed = mix(vec3(0.86, 0.80, 0.64), vec3(0.74, 0.70, 0.56), mix(0.5, smoothstep(0.38, 0.62, noise(x * 7.0)), fine));
   float net = 1.0 - smoothstep(0.0, 0.085, abs(noise(x * 11.0 + u_time * vec2(0.21, -0.13)) - noise(x * 14.0 + 3.0 - u_time * vec2(0.17, 0.19))));
-  vec3 lit = SUNC * 0.27 + AMBC * 0.9;                                          // dusk: the sun is low, and little of it goes under
+  vec3 lit = SUNC * 0.27 * (1.0 - 0.80 * tw) + skyl * 0.9;                 // the light that goes under: see tw
   // (toward the poles the sea is cold: darker, greyer, and without the pale shoals of a warm one)
   float cold = smoothstep(0.62, 0.86, abs(up.y));
   through *= 1.0 - 0.75 * cold * smoothstep(0.3, 1.2, off);
-  vec3 body = bed * (lit + SUNC * 0.5 * fine * net * net * smoothstep(0.02, 0.30, off)) * through
-            + mix(vec3(0.012, 0.30, 0.52), vec3(0.020, 0.17, 0.33), cold) * mix(vec3(1.0), vec3(0.50, 0.66, 0.80), abyss) * (SUNC * 0.30 + AMBC * 0.9) * (1.0 - through);
+  vec3 body = bed * (lit + SUNC * 0.5 * (1.0 - 0.80 * tw) * fine * net * net * smoothstep(0.02, 0.30, off)) * through
+            + mix(vec3(0.012, 0.30, 0.52), vec3(0.020, 0.17, 0.33), cold) * mix(vec3(1.0), vec3(0.50, 0.66, 0.80), abyss) * (SUNC * 0.30 * (1.0 - 0.80 * tw) + skyl * 0.9) * (1.0 - through);
   float mirror = 0.06 + 0.94 * pow(1.0 - max(dot(-V, n), 0.0), 4.0);
   vec3 seen = skyMirror(reflect(V, n), up, P, smoothstep(8.0, 60.0, dist));
   seen /= max(1.0, max(seen.r, max(seen.g, seen.b)));          // (brighter than the screen can show: brought down whole, so that the sun's glitter keeps the sun's colour and is not a slab of white)
