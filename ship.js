@@ -4720,14 +4720,19 @@ function holdHeight(pitching){
   // It is done as a pilot would do it, by the pitch: the nose is brought to the slope the path should have — up to
   // gain the height wanted or to clear what is coming, down to lose it — and its wings carry the path after its nose.
   if (s.warp && s.thr > 0.2 && vr >= 0 && over - s.hold.h > 0.5) s.hold.h = over - 0.5;   // (THE ONE SOFTENING: with the hand's drive lit and the main engines burning, a ship thrown above the height it held — while it is still going up — is held where it gets to, half a unit under at the most, and not hauled back down: at such speeds the pull-down ended in the ground — from standing on land at four times, Space alone was lost in 4.5 s every time)
-  const h = s.hold.h, fl = sub(air, up.map(v => v * dot(air, up))), fll = len(fl), p = [0, 0, 0];
+  const h = s.hold.h + (s.carried ? 0 : 0.3 * (1 - Math.max(dot(s.ax[1], up), 0.35))), fl = sub(air, up.map(v => v * dot(air, up))), fll = len(fl), p = [0, 0, 0];   // (banked, a little higher: its pitch raises its nose more slowly then. Not while its lift engines are carrying it: it has no speed to climb with yet, and they hold its height themselves)
   let under = ground, rise = -1e9;
   // (The ground is looked at from a tenth of a second ahead to three seconds ahead, closer together near than far,
   // and at slightly different places each frame, so that no ridge slips between the looks; and what a look has once
   // found is kept in mind for a moment.)
+  // (…and ALONG THE TURN IT IS FLYING. Banked, its wings turn it — a quarter of a radian a second at 50 degrees of
+  // bank and low flight's speed — and three seconds on it is 40 degrees round from where its nose points now. Looked
+  // for along the straight line ahead, ground coming in from the inside of the turn was not seen until it was under
+  // the ship: a bank held low over a shore met it. The looks follow the arc its wings' sideways push is flying.)
+  const sideways = cross(up, fl.map(v => v / (fll || 1))), om = sp > 0.3 ? clamp(s.wing[1] / sp, -0.8, 0.8) : 0;
   if (fll > 0.3) for (let k = 0, tt = 0.08 * (1 + 0.07 * (frames % 4)); k < 15; k++, tt *= 1.3) {
-    const far = tt * sp;
-    for (let i = 0; i < 3; i++) p[i] = d0[i] + fl[i] / fll * far;
+    const far = tt * sp, a = om * tt, along = Math.abs(a) > 1e-3 ? Math.sin(a) / a : 1, across = Math.abs(a) > 1e-3 ? (1 - Math.cos(a)) / a : 0;
+    for (let i = 0; i < 3; i++) p[i] = d0[i] + (fl[i] / fll * along + sideways[i] * across) * far;
     const gi = groundR(AW, p) - AW.R;
     if (tt < 0.75) under = Math.max(under, gi);        // (what is just ahead counts as what is under it: it does not dip behind a crest only to meet the next)
     rise = Math.max(rise, 1.3 * (gi + h - s.falt) / Math.max(tt - 0.15, 0.12));
