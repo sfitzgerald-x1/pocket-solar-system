@@ -99,7 +99,7 @@
 //                               R, G = height: metres = R * 256 + G - 12000 (bytes 0..255; in a shader, texel * 255.0,
 //                               at highp); B = green; A = 255 on permanent ice, else 0.
 //   terrain.moon.grids.height   { data: Float32Array, n, w, h }   metres
-//   terrain.moon.grids.albedo   { data: Uint8Array,   n, w, h }   0..255 (its n is finer than the heights')
+//   terrain.moon.grids.albedo   { data: Uint8Array,   n, w, h }   0..255 (on the heights' own grid: each has 384 cells to a face's edge, a point every 7.1 km)
 //   terrain.moon.grids.rgba     { data: Uint8Array,   n, w, h }   R, G = height as above; B = albedo; A = 255. On the
 //                               albedo's grid, the heights interpolated up to it.
 // terrain.stats, after loading: for each world the bytes fetched, the milliseconds spent, and whether a Worker decoded it.

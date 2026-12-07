@@ -354,7 +354,7 @@ function tryAt(r, x, z){
 // and distance, on the ground that is there.
 function spot(r, budget){
   if (r.put) return r.put;
-  const STEP = 0.02;
+  const STEP = 0.005;                                  // (rings this far apart, and places this far apart round each: a third of a pad's width, so that no clean place among the made-up craters is stepped over)
   for (let tries = 0; tries < budget && !r.done; ) {
     const ring = r.ring, count = ring ? Math.round(2 * Math.PI * ring) : 1;
     for (let k = r.k || 0; k < count; k++) {
@@ -410,7 +410,7 @@ function after(gl, close){
   after.drawn = 0;
   for (const r of SITES) {
     if (r.far >= NEAR + 3) continue;
-    const p = spot(r, 5);
+    const p = spot(r, 20);
     if (!p || r.far >= NEAR) { if (r.far >= NEAR) r.show = 0; continue; }
     const dt = r.last < 0 ? 0 : clamp(now - r.last, 0, 0.1); r.last = now; r.show = Math.min(1, r.show + dt * 1.6);
     r.fade = r.show * (1 - sstep(FADE, NEAR, r.far));

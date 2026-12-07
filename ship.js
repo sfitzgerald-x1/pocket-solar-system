@@ -450,7 +450,7 @@ const craters = [], rilles = [];
 }
 const MOON_TOP = 2.2;               // nothing on the moon stands higher than this over its datum
 // The real Moon's heights, read smoothly. /terrain.js reads them in straight lines from point to point (a point
-// every sixth of a unit), which from far off is all that is wanted; close to, every line between two points is a
+// every twelfth of a unit), which from far off is all that is wanted; close to, every line between two points is a
 // crease in the ground. This reads the same points as a smooth surface through them (Catmull and Rom's curve), at
 // a place in one of the Moon's own maps (f: the face; x, z: from its middle), in metres. Each of the Moon's maps is
 // one face of the data's grid, turned or mirrored: which, and how, is found once by asking where three places are
@@ -495,9 +495,10 @@ function moonLand(p, f, mx, mz, plain){
     const rough = vn3(x * 23, y * 23 + 4, z * 23) - 0.5;
     if (f !== undefined && (Math.abs(mx) > moon.half || Math.abs(mz) > moon.half)) { inMap(moon, p); f = inMap.f; mx = inMap.x - faceX(f); mz = inMap.z; }   // (a place past the edge of its map: on the map it is in)
     let h = (f !== undefined && moonMaps ? moonSmooth(f, mx, mz, moonMaps) : terra.moon.height(x, y, -z)) * MOON_UP + 0.045 * rough + (plain ? 0 : 0.02 * (vn3(x * 61 + 3, y * 61, z * 61) - 0.5)), rim = 0, floor = 0;
-    // …and the small craters the real thing's picture is too coarse to hold (it has a point every 14 km): pits 7 to
-    // 14 km across the half, as the real Moon is covered with — one to a cell of a grid, where a cell has one. Nothing
-    // made up is big enough to be taken, from orbit, for a crater that has a name.
+    // …and small craters at and under the grain of the real thing's picture (it has a point every 7 km, and holds
+    // a crater whole from some 20 km across): pits 7 to 14 km across the half, as the real Moon is covered with —
+    // one to a cell of a grid, where a cell has one. The largest of them are as large as the smallest craters the
+    // picture holds whole.
     const S = 34, gx = x * S, gy = y * S, gz = z * S, ix = Math.floor(gx), iy = Math.floor(gy), iz = Math.floor(gz);
     if (h3(ix, iy, iz) < 0.6) {
       const r0 = 0.14 + 0.13 * h3(ix + 7, iy + 3, iz + 11), room = 1 - 2 * r0;
@@ -560,7 +561,7 @@ function moonLand(p, f, mx, mz, plain){
 const moonNear = (f, x, z, p) => moonLand(p, f, x, z) + moon.fx.height(f, x, z);
 // Which way that ground faces at a place, as a chunk of the Moon's ground is told it (a chunk has a corner every
 // fifth of a unit, and joins them flat: its own corners would give it the normals of a crumpled sheet, since the
-// real points lie a sixth of a unit apart and fall between them anyhow). The smooth ground's own lie, measured
+// real points lie a twelfth of a unit apart and most of them fall between its corners). The smooth ground's own lie, measured
 // across a fifth of a unit, without the finest roughness. Leaves it in out, as a map has normals (x, up, z).
 const tiltP = [0, 0, 0];
 function moonTilt(f, x, z, out){
@@ -3016,7 +3017,7 @@ uniform sampler2D u_moonTex; uniform float u_realMoon, u_far; uniform vec3 u_tin
 // here is faceted. Only what the real data holds throws these; the small craters and the boulders throw their own.
 // (Fine ground slides its number to the coarser ground's with its shape — the coarser triangle's three corners are
 // looked from as well — so a shadow's edge does not step where fine ground meets coarse.)
-const MOON_REAL_TOP = 10200 * MOON_UP;   // the highest the Moon's real ground stands (its data's highest point is 10,128 m)
+const MOON_REAL_TOP = 10300 * MOON_UP;   // the highest the Moon's real ground stands (its data's highest point is 10,288 m)
 let landShadows = 1;                     // (a test may ask for the ground without them)
 // Light thrown back into the Moon's shadows by the sunlit ground about them (a crater's wall that faces away from the
 // sun looks at the wall the sun is full on). OFF: 0. It has not been asked for; 0.12 is the strength it was tried
@@ -7832,9 +7833,36 @@ function atApollo(tries){
   const reach = outof(moon, sub(v.flag, v.at)), along = norm(add(reach, up, -dot(reach, up)));
   let off = cross(up, along); if (dot(off, sunward) < 0) off = off.map(x => -x);
   const foot = up.map(x => x * moon.R), past = norm(add(foot, reach, 1.6)), steep = u => { const g = groundR(moon, u); return Math.hypot(groundR(moon, norm(add(u, off, 0.1 / moon.R))) - g, groundR(moon, norm(add(u, along, 0.1 / moon.R))) - g) / 0.1; };
-  let from = null, least = 1e9;                         // (…or a little nearer, further or to one side, where the ground there is steep: the first of these places that is nearly level, or else the most level of them — a ship stood on a slope leans, and the picture with it)
-  for (const dd of [0.45, 0.40, 0.50, 0.55]) for (const e of [0, 0.08, -0.08]) { const u = norm(add(add(add(foot, reach, 0.5), off, dd), along, e)), sl = steep(u); if (sl < least - (least < 0.07 ? 1 : 0)) { least = sl; from = u; } }
-  const rel = from.map(x => x * (groundR(moon, from) + REST + 0.002)), there = past.map(x => x * groundR(moon, past)), way = norm(sub(there, from.map(x => x * dot(there, from))));
+  // (…and from which the picture is a good one. The camera rides 0.75 behind the ship and a tenth of a unit over it,
+  // looking a little down. A place will not do if ground rising between hides the ship, the lander or the flag from
+  // it (clear(): how far over the ground the camera's line to a thing passes, at the least); if the lander or the
+  // flag is out at the picture's edge, the lander behind the ship, or the flag before the lander; if the sun's disc
+  // would be within twelve degrees of where the readout names the place, top middle, its glare over the words; or
+  // if the ship would lean there. The usual places first; then ones a little further round on the sun's side; then
+  // side-on to the sun, either hand, out to twice as far, the nose a little to one side of the camp or the other;
+  // and only then the far side, the sun before the camera.)
+  const there = past.map(x => x * groundR(moon, past)), M = add(foot, reach, 0.5), abeam = cross(up, sunward), noseTo = (u, aim) => norm(sub(aim, u.map(x => x * dot(aim, u))));
+  const landerTop = up.map(x => x * (len(v.at) + 0.085)), landerMid = up.map(x => x * (len(v.at) + 0.04)), flagTop = norm(outof(moon, v.flag)).map(x => x * (len(v.flag) + 0.035));
+  const faults = (u, aim) => { const g = groundR(moon, u), at = u.map(x => x * (g + REST)), nose = noseTo(u, aim), st = steep(u);
+    let eye = add(add(at, nose, -0.75), u, CAM_UP); const ge = groundR(moon, norm(eye)); if (len(eye) < ge + 0.02) eye = norm(eye).map(x => x * (ge + 0.02));
+    const clear = (to, n) => { let w = 9; for (let k = 1; k < n; k++) { const q = add(eye.map(x => x * (1 - k / n)), to, k / n); w = Math.min(w, len(q) - groundR(moon, norm(q))); } return w; };
+    const lookF = add(nose.map(x => x * Math.cos(LOOK_DOWN)), u, -Math.sin(LOOK_DOWN)), lookU = add(u.map(x => x * Math.cos(LOOK_DOWN)), nose, Math.sin(LOOK_DOWN)), right = cross(lookF, lookU);
+    const where = to => { const d = sub(to, eye), z = dot(d, lookF); return z > 0.05 ? dot(d, right) / z * 0.78 : 9; };   // across the picture: 0 its middle, 1 its edge (a picture 1.6 times as wide as high, through the lens the Moon is seen with)
+    const xl = where(landerTop), xf = where(flagTop);
+    return st + (st > 0.15 ? 1 : 0) + (clear(add(at, u, 0.02), 12) < 0.025 ? 1 : 0) + (clear(landerTop, 24) < 0.04 || clear(landerMid, 24) < 0.012 ? 1 : 0) + (clear(flagTop, 24) < 0.01 ? 1 : 0)
+      + (Math.abs(xl) > 0.85 || Math.abs(xl) < 0.12 || Math.abs(xf) > 0.85 || Math.abs(xl - xf) < 0.08 ? 1 : 0) + (dot(toS, norm(add(lookF, lookU, 0.63))) > 0.955 ? 1 : 0); };
+  const square = (sg, dds, es) => { const o = []; for (const dd of dds) for (const e of es) o.push([norm(add(add(M, off, sg * dd), along, e)), there]); return o; };   // places square off the line from lander to flag: dd from it, e along it; the nose to a point a little past the flag
+  const sideOn = [];                                   // (round from the sun's side by 60 to 120 degrees, and the camera's line as far round from the sun)
+  for (const D of [0.45, 0.55, 0.65, 0.78, 0.90]) for (const b of [1.571, -1.571, 1.309, -1.309, 1.833, -1.833, 1.047, -1.047, 2.094, -2.094]) for (const turn of [0.25, -0.25]) {
+    const u = norm(add(add(M, sunward, D * Math.cos(b)), abeam, D * Math.sin(b))), aim = add(M, cross(u, noseTo(u, M)), turn * D);
+    if (Math.abs(dot(noseTo(u, aim), sunward)) <= 0.5) sideOn.push([u, aim]);
+  }
+  let from = null, aimAt = there, least = 1e9;          // (…or a little nearer, further or to one side, where the ground there is steep: the first of these places that is nearly level, or else the most level of them — a ship stood on a slope leans, and the picture with it)
+  for (const set of [square(1, [0.45, 0.40, 0.50, 0.55], [0, 0.08, -0.08]), square(1, [0.35, 0.62, 0.70, 0.45, 0.40, 0.50, 0.55], [0.16, -0.16, 0, 0.08, -0.08]), sideOn, square(-1, [0.45, 0.40, 0.50, 0.55, 0.35, 0.62], [0, 0.08, -0.08, 0.16, -0.16])]) {
+    if (least < 1) break;                              // (a place with the picture is found: the rest are not asked)
+    for (const [u, aim] of set) { const sl = faults(u, aim); if (sl < least - (least < 0.07 ? 1 : 0)) { least = sl; from = u; aimAt = aim; } }
+  }
+  const rel = from.map(x => x * (groundR(moon, from) + REST + 0.002)), way = noseTo(from, aimAt);
   put(add(moon.pos, rel, 1), add(moon.vel, cross(moon.spin, rel), 1), way, from); s.stay = true;   // (standing, moving as the ground there moves: left there till a control is touched)
 }
 if (AT_APOLLO) atApollo();
