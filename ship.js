@@ -3152,7 +3152,7 @@ ${VTEX ? `    // the real land: its colour as the ground's own shader has it the
   float g = mix(gust(root.xz), 0.5 + 0.5 * sin(dot(root.xz, WIND) * 9.0 - u_time * 2.4 + 2.0 * sin(dot(root.xz, vec2(-WIND.y, WIND.x)) * 3.0 + u_time * 0.3)), 0.35 * rich), give = mix(0.7, 1.0, deep) * (1.0 - 0.6 * hedge), press = (0.25 + 0.75 * g) * give, calm = 1.0 - smoothstep(4.0, 9.0, dist);   // (far off a blade is too thin to be seen to rock: it only leans)
   float beat = u_time * mix(4.0, 2.8, deep) * mix(0.85 + 0.30 * turn, 1.0, rich) + 9.0 * g + 1.6 * rr.y * (1.0 - 0.8 * rich);   // (in a meadow the blades of a place rock together)
   vec2 blown = wash(root3 + fu * len, fe, fn) * (1.0 - u_slow); float crest = 0.0, lee = 0.0;                                 // the ship going by lays it flat, away from it, and thrashing
-  vec2 blast = vec2(0.0);                                                      // …and its engines, near the ground, blow it away from under them
+  vec2 blast = vec2(0.0), lay = vec2(0.0);                                     // …and its engines, near the ground, blow it away from under them; and where it stands the grass is laid outward
   if (u_blowOn > 0.5) {
     vec3 d3 = root3 - u_ship.xyz; vec2 d = vec2(dot(d3, fe), dot(d3, fn)); float r = length(d) + 1e-4;
     if (r < 1.8) {
@@ -3176,17 +3176,21 @@ ${VTEX ? `    // the real land: its colour as the ground's own shader has it the
     }
     float near = 1.0 - smoothstep(1.4, 1.8, r); blast *= near; crest *= near; lee *= near;
     }
+    // Where the ship stands, a clearing: the grass pressed short and laid outward under it and a little way past its
+    // feet, so that it is seen resting on the ground and not sunk in the sward. The grass comes back to its full
+    // height over a margin as wide again, which the tussocks make ragged and which each blade meets at a place of
+    // its own: no edge to it, and no ring.
     vec3 p3 = root3 - u_pressAt.xyz;
-    if (dot(p3, p3) < 0.03) {
-        vec2 pd = vec2(dot(p3, fe), dot(p3, fn)); float pressed = u_pressAt.w * (1.0 - smoothstep(0.05, 0.12, length(pd)));
-      len *= 1.0 - (0.45 + 0.25 * rich) * pressed; blast += normalize(pd + 1e-4) * (0.3 * pressed);   // under the standing ship: pressed short and outward
+    if (dot(p3, p3) < 0.16) {
+      vec2 pd = vec2(dot(p3, fe), dot(p3, fn)); float pressed = u_pressAt.w * (1.0 - smoothstep(0.11, 0.29, length(pd) + 0.08 * (tuft - 0.5) + 0.07 * (rr.x - 0.5)));
+      len *= 1.0 - (0.52 + 0.12 * rich) * pressed; lay = normalize(pd + 1e-4) * (0.55 * pressed);
     }
     blown += blast;
   }
   vec2 bend = droop * ((0.16 + 0.44 * rr.x) / (1.0 + press + 3.0 * length(blown)))
             + WIND * (0.52 * press + 0.13 * give * (1.0 + 0.6 * seeded) * sin(beat) * calm * (1.0 - 0.65 * rich))
             + vec2(-WIND.y, WIND.x) * (0.08 * give * cos(beat * 0.83 + 5.0 * rr.y) * calm * (1.0 - 0.65 * rich))
-            + blown * 1.6 + vec2(-(blown.y - blast.y), blown.x - blast.x) * (0.45 * sin(u_time * 23.0 + 40.0 * turn))
+            + blown * 1.6 + lay + vec2(-(blown.y - blast.y), blown.x - blast.x) * (0.45 * sin(u_time * 23.0 + 40.0 * turn))
             + vec2(-blast.y, blast.x) * (0.32 * u_ripple * sin(u_time * 11.0 + 40.0 * turn));   // (under the engines it trembles, more slowly than it thrashes in the ship's wake)
   float bl = length(bend), extra = max(bl - 0.60, 0.0), amount = min(bl, 0.60) + 0.36 * extra / (0.36 + extra);
   vec3 over = side * (a_c.x * mix(0.0011, 0.0016, deep) * (0.8 + 0.4 * rr.x) * (1.0 - 0.6 * seeded * t) * widen * grow * (1.0 + 0.12 * rich) * (1.0 - 0.40 * rich * (1.0 - smoothstep(0.25, 0.85, dist))));
@@ -5315,6 +5319,7 @@ function drawPlanet(){
     { const M = LEA; if (M.p) gl.uniform4f(grassProg.u.meadow, M.p[0], M.p[1], M.p[2], M.r); else gl.uniform4f(grassProg.u.meadow, 0, 0, 0, 0); gl.uniform1f(grassProg.u.pass, 0); }
     {                                                  // the engines' blow on it
       const B = BLOW, gap = s.t - B.t, dt = clamp(gap, 0, 0.1), q = into(planet, s.pos), r = len(q), gr = groundR(planet, s.pos), h = Math.max(r - gr, 0), under = [q[0] * gr / r, q[1] * gr / r, q[2] * gr / r];
+      const put = s.t < B.t || s.t - B.t > 1 || (!!B.q && Math.hypot(q[0] - B.q[0], q[1] - B.q[1], q[2] - B.q[2]) > 0.3);   // the game beginning, the clock put back, the page long away, or the ship set down somewhere else at a stroke
       if (s.t < B.t || s.t - B.t > 1) { B.lift = B.main = B.press = B.was = B.liftWas = B.mainWas = B.slow = 0; B.k.fill(0); B.last = B.up = B.upM = -9; B.q = null; }   // (the clock put back, or the page long away: nothing is remembered)
       B.t = s.t;
       { let over = 9; if (B.q && gap > 1e-4 && gap < 0.2) { const m = [q[0] - B.q[0], q[1] - B.q[1], q[2] - B.q[2]], rise = dot(m, q) / r; over = Math.sqrt(Math.max(dot(m, m) - rise * rise, 0)) / gap; }   // how fast it is going over the ground
@@ -5323,6 +5328,7 @@ function drawPlanet(){
       B.lift += (lift - B.lift) * Math.min(1, dt * 7); B.main += (main - B.main) * Math.min(1, dt * 7);
       const standing = !!s.on && h < 0.09 ? 1 : 0;
       B.press += (standing - B.press) * Math.min(1, dt * (standing ? 4 : 1.4)); if (standing) B.at = under;
+      if (standing && put) B.press = 1;                   // (found standing there, not seen to land: its clearing is already made, and is not watched sinking in)
       const hard = Math.max(B.lift, 0.6 * B.main);        // a gust when an engine comes up near the ground, and every third of a second while it burns there
       if (!LESS_MOTION && hard > 0.12 && (B.was <= 0.12 || s.t - B.last > 0.33)) { const i = B.next; B.next = (i + 1) % 6; B.ring[i * 4] = under[0]; B.ring[i * 4 + 1] = under[1]; B.ring[i * 4 + 2] = under[2]; B.born[i] = s.t; B.k[i] = B.was <= 0.12 ? Math.max(hard, 0.6) : 0.55 * hard; B.last = s.t; }
       if (B.lift > 0.10 && B.liftWas <= 0.10) B.up = s.t;   // (the lift engines have just come up near the ground: their bloom begins)
