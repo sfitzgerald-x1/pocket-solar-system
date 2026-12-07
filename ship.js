@@ -2769,6 +2769,12 @@ const LAND_FS = FS_HEAD + `varying vec3 v_P; varying vec3 v_n; varying vec3 v_w;
   // ground's own height: what lies in the sea's surface is water (shallow over the sand near the shore), and whatever
   // stands above it is land, however near the shore it is — so against a cliff the sea runs level along its foot.
   bool sea = v_d < 0.0 && v_w.y - u_sea < 0.006;
+  // (Not in a lake's shoals. Where the heights put a lake's bed a little under the sea's level — the middle of
+  // Okeechobee, whose bed the data has two metres under it — that water is all shore to the sea's shader, and all
+  // surf: a white streak in the middle of the lake. It is the lake's: fresh and still like the rest of it. Under five
+  // metres only (0.04 of the corners' number): the deep of a great lake, whose bed is far under the sea's level, is
+  // drawn as the sea is, as before.)
+  if (sea && v_d > -0.04 && u_lit > 0.5 && lakeShore(realUv(v_w.xz)) < 0.0) sea = false;
   vec3 lampOn = lamp(sea ? up * u_R : v_P, sea ? up : normalize(v_n)); AMBC += (sea ? LAMP_SEA : 1.0) * lampOn;   // (the ship's lamps: on the land; and on the water, as the sea's own shader has them)
   float d = max(v_d, 0.0);
   K_hue = v_hue;                                         // (what the land's colour is turned toward, from the ground's corners: see countryAt)
