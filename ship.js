@@ -2868,7 +2868,14 @@ void main(){
   if (d < 0.0) col = seaShade(P, x, rel, -d) + lampOn * LAMP_BACK;   // (…and what its own body throws back of them: see LAMP_BACK)
   else {
     float a = m.a * 255.0, stone = step(127.5, a);
-    if (m.g > 0.78 && a > 204.0 * m.g) {                 // the real land: its own colours, and its relief told by the light (a little larger than life, from so far)
+    // (Real land is marked in two channels at once, as no island is: a bar or a skerry has the whole of the first and
+    // half of the second at most, and every other kind under a fifth of the first. The chart is read blended, so along a
+    // real coast both marks fall away together toward the sea, and it is land for as long as they keep step and the
+    // first is over that fifth. Asked for nearly the whole of it, a low shelving shore failed, and was drawn as an
+    // island's ground: a thin dark line round every frozen coast of the Arctic, snow on one side of it and pack ice on
+    // the other, where the built ground has none — so that the lines came in under the eye, from the world's edge
+    // inward, as the ship rose and the built ground was let go.)
+    if (m.g > 0.21 && a > 204.0 * m.g) {                 // the real land: its own colours, and its relief told by the light (a little larger than life, from so far)
       vec3 t1 = normalize(cross(up, vec3(0.31, 0.83, 0.46))), t2 = cross(up, t1);
       float m0 = max(metresAt(x), 0.0), k = 2.2 * ${EARTH_UP.toExponential(6)} / (0.0045 * u_R);
       if (m0 <= 0.0) m0 = (d - 0.06) / (9.0 * ${(EARTH_UP * EARTH_WAS / EARTH_TALL).toExponential(6)});   // (an island of the finer ground: the Earth's own picture has sea there, and the chart tells its height — up to 440 m of it)
