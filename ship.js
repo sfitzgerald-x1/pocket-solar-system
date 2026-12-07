@@ -3688,7 +3688,6 @@ const FAR_DRIVE = 2, FAR_MOST = 120, FAR_HOLD = 520;   // the autopilot's deep-s
 // drive"): F, or WARP by touch, lights it and cuts it. While it is lit Space and S still say WHEN the engines burn;
 // the drive says how hard: WARP times their whole push, main engines and retro boosters alike (a hand's engines out
 // of the air give a quarter of their push, so at the default this is eight times what Space gave a moment before).
-// ?warp=N in the page's address tries another strength.
 // IT MAY BE LIT ANYWHERE (as it was flown in its trial: F lights it anywhere, 4 times push, nothing cuts it but the pilot; trying to
 // handle it on the Earth is the fun of it): in the air at any height, skimming the sea, standing on the ground, and out of cruise or the page's
 // own untouched flight (F takes the ship, as any flying key does). Nothing puts it out but F, a wreck, Enter (the
@@ -3697,7 +3696,7 @@ const FAR_DRIVE = 2, FAR_MOST = 120, FAR_HOLD = 520;   // the autopilot's deep-s
 // as they are: the pilot fights them. In the air a hand's engines already give their whole push, so there F is WARP times
 // that; out of the air, where they give a quarter, it is four times WARP what Space gave. It comes up over a
 // quarter of a second, so that the push and the lurch that is seen (drive.js) are one event.
-const WARP = (() => { const v = parseFloat(new URLSearchParams(location.search).get("warp")); return isFinite(v) ? clamp(v, 1.5, 6) : 4; })();   // (4: chosen by flying it, about 47 s to Mars; ?warp=N is for tests)
+const WARP = 4;                                      // (4: chosen by flying it, about 47 s to Mars)
 function warpOut(){ if (s.boom) return planet; const at = sphereOf(s.pos); return at && at.of && !at.mu ? at : null; }   // the world that forbids the drive, or null: only a small moon the ship is beside
 const FAR_TURN = 0.2;   // …and its turn guard. On that drive the ship is never asked to close on its world faster than leaves it able to turn onto its way to it: its speed across that way has to be shed before it is there, and the faster it closes the more of it there is (rounding the sun at 60 with its world not far behind it, it came out 16 a second off its way and swept past: at the old 40 it came out 9 off and turned in time). The share of its push counted on for the turning; 0: no guard
 const SLIP = [1.0, 6.0], VANE = 6.0;   // in air it flies as a plane does. Its wings: how fast its going sideways, and its going flat-on, are turned into going forward (per second); its fins: how fast its nose swings to the way it is going
@@ -3835,7 +3834,7 @@ const LAT = 22 * 0.0174532925, LON0 = 113 * 0.0174532925;   // the load flight's
 // opens; how long the ship stands before, with no hand on it, it takes off by itself; when, from the page's
 // beginning, its main engines light; and how far it leans forward as it glides until then. In the page's address
 // ?start=sky is the old beginning (the dive at the cloud tops over the south coast of China), ?start=LAT,LON tries
-// another place (for looking; nothing in the page offers it), and ?sunset=DEGREES sets the sun's height as it begins.
+// another place (for looking; nothing in the page offers it).
 const PLACES = { florida: [27.80, -82.58] };       // the place: Florida's Gulf coast (chosen of two dozen shores tried: the ship passes over the Gulf before it reaches Texas)
 // A page opened by a link that puts the ship somewhere itself (?at=…, ?eclipse=…, ?transit=…) begins as it always
 // did, at the old beginning, and is left there for the link to place: the standing start is not for it. (Without
@@ -3844,8 +3843,8 @@ const PLACES = { florida: [27.80, -82.58] };       // the place: Florida's Gulf 
 const LINKED = /[?&](?:at|eclipse|transit)=/.test(location.search);
 planet.linked = LINKED;                             // (for tests)
 const START = (() => {
-  const q = new URLSearchParams(location.search), at = (q.get("start") || "").toLowerCase(), m = /^(-?\d+(?:\.\d+)?),(-?\d+(?:\.\d+)?)$/.exec(at), sun = parseFloat(q.get("sunset")), p = PLACES[at] || (m ? [clamp(+m[1], -72, 72), +m[2]] : PLACES.florida);   // (Florida's Gulf coast: 11 s of Gulf, then Texas near Corpus Christi)
-  return at === "sky" || LINKED ? null : { lat: p[0] * 0.0174532925, lon: p[1] * 0.0174532925, turn: 0.23, sink: 4, stand: 2, go: 5, glide: 5 * 0.0174532925, sun: isFinite(sun) ? clamp(sun, -6, 30) * 0.0174532925 : null };
+  const q = new URLSearchParams(location.search), at = (q.get("start") || "").toLowerCase(), m = /^(-?\d+(?:\.\d+)?),(-?\d+(?:\.\d+)?)$/.exec(at), p = PLACES[at] || (m ? [clamp(+m[1], -72, 72), +m[2]] : PLACES.florida);   // (Florida's Gulf coast: 11 s of Gulf, then Texas near Corpus Christi)
+  return at === "sky" || LINKED ? null : { lat: p[0] * 0.0174532925, lon: p[1] * 0.0174532925, turn: 0.23, sink: 4, stand: 2, go: 5, glide: 5 * 0.0174532925 };
 })();
 // The untouched ship's route is the START'S OWN LATITUDE, due west (from a start in Florida it passes over
 // the Gulf before it reaches Texas): it keeps the sunset by flying west at just the pace the ground turns east under
@@ -3864,7 +3863,7 @@ const RISE = 0.6, RISE_BEAT = 0.6;
 const RLAT = START ? clamp(START.lat, -ROUTE_MOST, ROUTE_MOST) : LAT;
 const PACE = EARTH_W * PLANET_R * Math.cos(RLAT);   // how fast the ground goes east there — and so how fast that ship flies west over it
 // Where that ship keeps station: at that latitude, on the evening side, where the sun stands SUNSET high.
-const SUNSET = (() => { const q = new URLSearchParams(location.search).get("sunset"), d = q === null ? NaN : parseFloat(q); return (isFinite(d) ? clamp(d, -6, 20) : 0.0) * 0.0174532925; })();   // (degrees over the level; ?sunset=… in the page's address tries another)
+const SUNSET = 0;                                    // (radians over the level: on it)
 const DUSK = Math.acos(clamp((Math.sin(SUNSET) + Math.sin(RLAT) * Math.sin(TILT)) / (Math.cos(RLAT) * Math.cos(TILT)), -1, 1));   // how far round from noon that is
 const STATION = [0, 1, 2].map(i => Math.sin(RLAT) * POLE[i] + Math.cos(RLAT) * (Math.cos(DUSK) * NOON1[i] + Math.sin(DUSK) * NOON2[i]));
 // THE HORIZON IT KEEPS THE SUN BY IS THE WORLD'S OWN EDGE, which from any height stands below the level by the
@@ -3877,9 +3876,9 @@ const STATION = [0, 1, 2].map(i => Math.sin(RLAT) * POLE[i] + Math.cos(RLAT) * (
 // only as fast as it can fly faster or slower than the ground turns; it drifts and catches up, it does not chase.
 // Only where the sky says it draws its horizon so (sky.horizonDip a number: 0 from the moment such a sky loads): with older
 // sky files everything is as it was, the sun's centre 2.2 under the level. Standing at the beginning it does not
-// come into it: there the sun's height is set outright. (?under=DEGREES in the page's address is for tests.)
+// come into it: there the sun's height is set outright.
 const DIP_T = 10, DIP_EYE = 0.11, dips = () => typeof sky.horizonDip === "number";   // (DIP_EYE: how far over the ship the camera rides, standing and in low flight — by what the sky's dip reads there: the sky's dip is the camera's)
-const UNDER = (() => { const v = parseFloat(new URLSearchParams(location.search).get("under")); return (isFinite(v) ? clamp(v, -4, 8) : 0.5) * 0.0174532925; })();   // (0.5 under the edge: half the disc on the water)
+const UNDER = 0.5 * 0.0174532925;                    // (0.5 degrees under the edge: half the disc on the water)
 const SUN_NEAR = Math.asin(PLANET_R / sun.far);   // (how much lower the sun stands seen from the ground than from the Earth's centre: 2.2 degrees — which is all the old hold "under the level" ever was)
 const dipAt = h => dips() ? Math.acos(PLANET_R / (PLANET_R + Math.max(h, 0))) : 0;   // (over the sea, from a height: what the sky will say once it has drawn a frame)
 const duskAt = dip => Math.acos(clamp((Math.sin(SUNSET - (dips() ? dip + UNDER - SUN_NEAR : 0)) + Math.sin(RLAT) * Math.sin(TILT)) / (Math.cos(RLAT) * Math.cos(TILT)), -1, 1));
@@ -4097,7 +4096,7 @@ function standHere(){
   let d = [Math.cos(A) * Math.cos(L), Math.sin(A), Math.cos(A) * Math.sin(L)];
   earthAt = -L - EARTH_W * s.t; turnEarth(s.t);       // (any turn will do to ask the ground's height there: it is the planet's own)
   const d0 = outof(planet, d), g0 = standR(planet, d0), dip0 = dipFrom(d0.map(v => v * (g0 + REST + DIP_EYE)), cross(POLE, d0));   // (the dip the sky will draw from its camera there, looking west)
-  const h = (START.sun !== null ? START.sun : START.sink * EARTH_W * Math.cos(A)) - dip0;   // how high the sun stands there as it begins: `sink` seconds from the horizon it will set behind (it sets more slowly the further from the equator) — which, where the sky draws the world's true edge, lies under the level by the dip
+  const h = START.sink * EARTH_W * Math.cos(A) - dip0;   // how high the sun stands there as it begins: `sink` seconds from the horizon it will set behind (it sets more slowly the further from the equator) — which, where the sky draws the world's true edge, lies under the level by the dip
   const e = h + PLANET_R / sun.far, H = Math.acos(clamp(Math.sin(e) / Math.cos(A), -1, 1));   // (seen from the ground, not from the Earth's centre: the sun is near enough for that to be two degrees)
   earthAt = H - L - EARTH_W * s.t; turnEarth(s.t);
   d = outof(planet, d); const g = standR(planet, d);   // (the ground it will stand on: as it is drawn)
@@ -4785,9 +4784,9 @@ function pilot(dt){
 // forward, level; once it has flying speed its wings carry it, the height hold takes it at no less than the hover's
 // height, and the lift engines stop pushing. (They used to go on pushing along the ship's own up as its fins swung
 // its nose into the climb: the same loop, with speed on.) A pitch, bank or roll key gives the hand the ship as ever.
-const HOVER = (h => h && h.split(",").map(Number).length === 2 ? h.split(",").map(Number) : [2.5, 3.0])((/[?&]hover=([0-9.,]+)/.exec(location.search) || [])[1]);   // R alone: how high over the ground the lift engines carry the ship, and the fastest they lift it, units/s (?hover=a,b: for the tests). So low that, let go there with no way on it, it comes down within what a landing allows
+const HOVER = [2.5, 3.0];                            // R alone: how high over the ground the lift engines carry the ship, and the fastest they lift it, units/s (sky.pilot.hover gives a film other numbers). So low that, let go there with no way on it, it comes down within what a landing allows
 const hovering = () => s.mode === "manual" && !!s.hover, winged = () => s.mode === "manual" && !!s.winged;
-const HOVER_ZONE = 3 * HOVER[0] + 2;
+let HOVER_ZONE = 3 * HOVER[0] + 2;
 planet.hoverAt = HOVER;                              // (for tests)
 function holdHeight(pitching){
   const d0 = AW === planet ? s.pos : sub(s.pos, AW.pos), r = len(d0), up = d0.map(v => v / r), air = sub(s.vel, windAt(s.pos)), sp = len(air), vr = dot(AW === planet ? s.vel : sub(s.vel, AW.vel), up);
@@ -4975,7 +4974,7 @@ function tick(h){
 
 const ZERO3 = [0, 0, 0];
 let onReset = null;                                 // what the readouts do when the page begins again
-let frames = 0;                                     // how many frames have been drawn (for the ?debug line)
+let frames = 0;                                     // how many frames have been drawn
 // The page waits for the real Earth before it begins: until its ground has come and its chart is drawn — a moment,
 // as a rule — nothing moves and nothing but the sky is drawn (the title says what it is waiting for). If the Earth
 // does not come in LOAD_WAIT seconds, or cannot be had, the page begins anyway, over the stand-in islands.
@@ -6259,11 +6258,6 @@ const fxProj = [0, 0, 0], fxDepth = [0, 0], fxSize = [0, 0];
 const starP = { cam: camW, sky: null, proj: fxProj, size: fxSize, scale: 1, time: 0, show: 0, air: 0, up: [0, 1, 0], dip: 0, sun: [0, 0, 1], glare: [0.10, 0.55] };
 const auroraP = { center: [0, 0, 0], radius: PLANET_R, earth: new Float32Array(9), sun: SUN_DIR, cam: camW, proj: fxProj, depth: fxDepth, time: 0, size: fxSize,
   base: 7.0, top: 11.5, deckTop: sky.layer.top - SEA, part: 0, noDepth: false, strength: 1, airglow: 1 };   // (its foot just over the cloud deck, and the cloud towers standing up into it. base, top: its foot and its top over the sea)
-// Its look, for trying: aurora.js's own defaults unless the page's address says otherwise — ?dots=1 (0 smooth … 1 all
-// dots), ?airglow=1, ?dance=1, ?aurora=6.4,10 (its foot and its top).
-{ const q = new URLSearchParams(location.search), num = k => q.has(k) ? parseFloat(q.get(k)) : NaN, hs = (q.get("aurora") || "").split(",").map(parseFloat);
-  for (const k of ["dots", "airglow", "dance"]) if (isFinite(num(k))) auroraP[k] = num(k);
-  if (hs.length === 2 && isFinite(hs[0]) && hs[1] > hs[0]) { auroraP.base = hs[0]; auroraP.top = hs[1]; } }
 const starsReady = () => starsOk === true && !!window.starsFx.ready, auroraReady = () => auroraOk === true;
 function starsInit(){ if (starsOk === null && window.starsFx) { try { starsOk = window.starsFx.init(gl) !== false; starP.sky = window.starsFx.frame(POLE, SUN_DIR); } catch (e) { starsOk = false; } gl.activeTexture(gl.TEXTURE0); } }
 function auroraInit(){ if (auroraOk === null && window.auroraFx) { try { auroraOk = window.auroraFx.init(gl) !== false; } catch (e) { auroraOk = false; } gl.activeTexture(gl.TEXTURE0); } }
@@ -7094,7 +7088,7 @@ let touchy = false, hintShown = -1, flown = 0, hintFoot = 0, padLocked = false;
 // And the screen's safe area — a notch at a side, the home bar at the foot — is kept out of: its insets are read
 // from a hidden element the page's own env() values pad.
 let wide = false, flat = false, dialBox = null, inL = 0, inR = 0, inB = 0, padR = 12, padB = 14, padUp = 112, warpH = 36, hintUp = 0, ringOn = false;
-const STICK = (/[?&]stick=(\w+)/.exec(location.search) || [])[1] || "bank";   // (read once at load: bank, the finger's own law under the thumb; keys, the arrow keys under it; 0, no stick: today's law everywhere)
+const STICK = "bank";                                // (bank: the finger's own law under the thumb)
 const insetEl = document.createElement("div"), ringEl = document.createElement("div"), ringDot = document.createElement("i");
 insetEl.style.cssText = "position:fixed;left:0;top:0;width:0;height:0;visibility:hidden;pointer-events:none;padding:0 env(safe-area-inset-right,0px) env(safe-area-inset-bottom,0px) env(safe-area-inset-left,0px)";
 ringEl.setAttribute("aria-hidden", "true");
@@ -7377,25 +7371,11 @@ function place(mk, b, room){
 }
 const show = (mk, on) => { if (on !== mk.on) { mk.on = on; mk.m.style.display = on ? "block" : "none"; } };
 let hailing = null;
-// With ?debug in the page's address: the ship's state and the sky's, on screen, so that a screenshot carries them.
 // The top of the page is the site's bar's (whatever bar the page has): nothing of the ship's is put in it.
 const barEl = document.querySelector(".topbar");
 let barFoot = 0;
-const measureBar = () => { barFoot = barEl && !(barEl.classList && barEl.classList.contains("shown")) ? Math.max(0, Math.round(barEl.getBoundingClientRect().bottom)) : 0;   /* (a bar the page keeps put away and lets down over the picture for a moment: no room is made for it) */ if (debugEl) debugEl.style.top = (barFoot + 6) + "px"; };
-const debugEl = /[?&]debug\b/.test(location.search) ? document.createElement("div") : null;
-if (debugEl) { debugEl.style.cssText = "position:fixed;left:14px;top:62px;z-index:3;font:500 10px/1.5 ui-monospace,SFMono-Regular,Menlo,monospace;color:#fff;background:rgba(0,0,0,.5);padding:6px 9px;border-radius:6px;white-space:pre;pointer-events:none"; document.body.appendChild(debugEl); }
+const measureBar = () => { barFoot = barEl && !(barEl.classList && barEl.classList.contains("shown")) ? Math.max(0, Math.round(barEl.getBoundingClientRect().bottom)) : 0;   /* (a bar the page keeps put away and lets down over the picture for a moment: no room is made for it) */ };
 measureBar(); addEventListener("resize", measureBar); addEventListener("load", measureBar);
-let debugN = 0, debugAt = 0, debugFps = 0;
-function debugLine(){
-  const f = v => v.toFixed(2), v3 = a => a.map(v => v.toFixed(1)).join(" "), u3 = a => a.map(v => v.toFixed(2)).join(" "), up = norm(s.pos), at = sphereOf(s.pos);
-  const now = performance.now(); if (now - debugAt > 1000) { debugFps = Math.round((frames - debugN) * 1000 / (now - debugAt)); debugN = frames; debugAt = now; }
-  debugEl.textContent = "BUILD solar   t " + s.t.toFixed(1) + "   " + debugFps + " fps   mode " + s.mode + (s.touched ? " (touched)" : "") + "   pilot " + (s.pilot ? s.pilot.name : "-") + "   lock " + (s.target ? s.target.name : "-") + "   on " + (s.on ? s.on.name : "-") + "   in " + (at ? at.name : "space")
-    + "\nPOS " + v3(s.pos) + "   from centre " + f(len(s.pos)) + "   HEIGHT over sea " + f(s.alt) + "   over ground " + f(len(s.pos) - groundR(planet, s.pos)) + "   air " + s.air.toFixed(3)
-    + "\nVEL " + u3(s.vel) + "   speed " + f(s.v) + "   climb " + f(dot(s.vel, up)) + "   throttle " + f(s.thr)
-    + "\nNOSE " + u3(s.ax[2]) + "   TOP " + u3(s.ax[1]) + "   nose up " + Math.round(Math.asin(clamp(dot(s.ax[2], up), -1, 1)) * 57.3) + "\u00b0   bank " + Math.round(bankNow() * 57.3) + "\u00b0"
-    + "\nSKY " + (sky.usingFlight && sky.usingFlight() ? "flight shader" : "CLASSIC SHADER (wrong, flying)") + "   planet centre 0 0 0   radius " + f(sky.radius) + " (ground's " + f(PLANET_R) + ")   sea " + f(sky.sea) + "   camera height " + f(cam.alt - SEA) + "   camera " + v3(camPos)
-    + "\nSUN " + u3(SUN_DIR) + "   MOON " + v3(moon.pos) + "   window " + innerWidth + "x" + innerHeight + " @" + (window.devicePixelRatio || 1) + "   buffer " + sky.cv.width + "x" + sky.cv.height + "   view " + sky.view.visH.toFixed(3) + " " + sky.view.cy.toFixed(3);
-}
 // When the ship is destroyed the screen fades for a moment, and the page begins again.
 const veilEl = document.createElement("div");
 veilEl.setAttribute("aria-hidden", "true");
@@ -7522,7 +7502,6 @@ function readout(){
   if (warn !== s.caution) { s.caution = warn; dial.style.color = warn ? AMBER : INK; }
   if (warn === 1) dial.textContent += (touchy ? "\n" : "   ") + "TOO FAST TO LAND" + (used.back < 3 && !(t2 && !brakeOn) ? "   \u00b7   " + (touchy ? "BRAKE" : "S  BRAKE") : "");
   if (warn === 3) dial.textContent += (touchy ? "\n" : "   ") + scorch;
-  if (debugEl) debugLine();
   // Taken back late in the autopilot's approach, closing on a world faster than the visitor's own engines can stop
   // (see closingOn): the readout says so and names what will help, unless a nearer caution is up (too fast to
   // land, the sun's).
@@ -7575,11 +7554,11 @@ function readout(){
   // the title: there until the controls are taken; and what the page is waiting for, while it waits
   const wait = loading ? "LOADING THE EARTH" : "";
   if (wait !== titleWait) { titleWait = wait; titleEl.lastChild.textContent = wait; }
-  const tOn = !s.touched && !debugEl;
+  const tOn = !s.touched;
   if (tOn !== titleOn) { titleOn = tOn; titleEl.style.transitionDuration = wide && !tOn ? "0s" : "1.6s"; titleEl.style.opacity = tOn ? "1" : "0"; }   // (a touch screen held sideways: the readout stands where the title does, so the title goes at once when the ship is taken, not through the readout's first row)
   if (titleOn && titleEl.top !== barFoot) { titleEl.top = barFoot; titleEl.style.top = (barFoot + 18) + "px"; titleEl.style.left = (touchy ? Math.max(14, inL) : 22) + "px"; }
   // the page's line, if it has handed one over (see noteEl)
-  { const say = debugEl || (TOUCH2 && touchy) || typeof sky.pilot.note !== "string" ? "" :   /* (not by touch with few buttons: the screen is kept for the flight) */ sky.pilot.note.replace(/\s+/g, " ").trim().slice(0, 48);
+  { const say = (TOUCH2 && touchy) || typeof sky.pilot.note !== "string" ? "" :   /* (not by touch with few buttons: the screen is kept for the flight) */ sky.pilot.note.replace(/\s+/g, " ").trim().slice(0, 48);
     if (say !== noteSaid) { noteSaid = say; noteEl.textContent = say; noteEl.style.display = say ? "block" : "none"; noteAt = -1; }
     if (say) {
       const at = Math.round(titleOn ? titleEl.getBoundingClientRect().bottom + 3 : wide && dialOn ? dial.getBoundingClientRect().bottom + 8 : barFoot + 18), left = touchy ? Math.max(14, inL) : 22;
@@ -7726,7 +7705,7 @@ if (WATCH === "sun" || WATCH === "corona") { const go = () => {
 const fetchScript = src => new Promise((done, fail) => { const el = document.createElement("script"); el.src = src; el.async = true; el.onload = done; el.onerror = fail; document.head.appendChild(el); });
 fetchScript(SCRIPT_DIR + "drive.js").then(() => setTimeout(driveInit, 0)).catch(() => {});   // (what is seen of the autopilot's deep-space drive: small)
 fetchScript(SCRIPT_DIR + "heat.js").then(() => setTimeout(heatInit, 0)).catch(() => {});   // (what the sun's heat does to the ship: small, and wanted only near the sun)
-if (!/[?&]planets=0\b/.test(location.search)) fetchScript(SCRIPT_DIR + "planets.js").then(() => setTimeout(adoptPlanets, 0)).catch(() => {});   // (the other planets: what they are, and their look from far off — a small file; their real ground is sent for only when one of them is locked on to or come to. ?planets=0 in the page's address: none of them, for tests — every flight is then, to the last digit, what it was before there were any)
+fetchScript(SCRIPT_DIR + "planets.js").then(() => setTimeout(adoptPlanets, 0)).catch(() => {});   // (the other planets: what they are, and their look from far off — a small file; their real ground is sent for only when one of them is locked on to or come to)
 fetchScript(SCRIPT_DIR + "sun.js").then(() => setTimeout(sunInit, 0)).catch(() => {});   // (its shaders and its texture are made as it arrives — some 40 ms, once — not in the middle of a frame)
 // The Earth's and the Moon's real ground, from /terrain.js and /terrain/*.bin. Data: NOAA NCEI ETOPO 2022 (CC0); NASA MODIS land cover and
 // greenness via GIBS (CC0); NASA Scientific Visualization Studio CGI Moon Kit, from LRO LOLA and LROC (public domain). terrain.js gives the full credits.
@@ -7751,9 +7730,9 @@ fetchScript(SCRIPT_DIR + "airless.js").catch(() => {});
 requestAnimationFrame(() => requestAnimationFrame(() => {
   // …and the lights of the sky: the aurora, and the real stars (which fetch their own data; until that is in, and
   // wherever the page has no star map, the sky draws its own).
-  // (The star map is asked for only where the page says it has one — its canvas marked data-stars — or is asked
-  // for it by ?stars: a page without the files is not made to look for them.)
-  if (sky.cv.hasAttribute("data-stars") || /[?&]stars\b/.test(location.search))
+  // (The star map is asked for only where the page says it has one — its canvas marked data-stars: a page without
+  // the files is not made to look for them.)
+  if (sky.cv.hasAttribute("data-stars"))
     fetchScript(SCRIPT_DIR + "stars.js").then(() => setTimeout(() => { starsInit(); if (starsOk) window.starsFx.load(); }, 0)).catch(() => {});
   fetchScript(SCRIPT_DIR + "aurora.js").then(() => setTimeout(auroraInit, 0)).catch(() => {});
   fetchScript(SCRIPT_DIR + "earth-fx.js").then(() => setTimeout(earthFxInit, 0)).catch(() => {});   // what moves in its air (see earthFxInit)
@@ -7800,7 +7779,7 @@ if (/[?&]at=sun\b/.test(location.search)) {
 // adoptPlanets) — in the orbit the autopilot would have left it in, over the planet's day side; and its real ground
 // is sent for at once.
 // …and ?at=jezero, ?at=gale: on Mars, standing beside the rover that is there (see /planets-rovers.js), in its
-// daylight (&sun=8: the sun that many degrees up, not 32), facing it — once Mars's heights have come.
+// daylight (the sun 32 degrees up), facing it — once Mars's heights have come.
 const AT_ROVER = (/[?&]at=(jezero|gale)\b/.exec(location.search) || [])[1];
 const AT_PLANET = AT_ROVER ? "mars" : (/[?&]at=(mercury|venus|mars|phobos|deimos)\b/.exec(location.search) || [])[1];
 function atRover(b, tries){
@@ -7808,7 +7787,7 @@ function atRover(b, tries){
   const v = b.rover(AT_ROVER);
   if (!v) return;
   b.solid = true;                                      // (as atVent: its real ground from now)
-  const want = Math.sin((+(/[?&]sun=([0-9.]+)/.exec(location.search) || [])[1] || 32) * Math.PI / 180);
+  const want = Math.sin(32 * Math.PI / 180);
   let best = s.t, most = -9;                           // the sun that high over it, and climbing: the nearest such time ahead, within one of its days
   for (let k = 0, was = -2; k < 180; k++) { const t = s.t + k * 2; b.move(t); const up = dot(norm(outof(b, v.at)), norm(sub(sun.pos, b.pos))), good = -Math.abs(up - want) - (up < was ? 0.5 : 0); was = up; if (k && good > most) { most = good; best = t; } }
   s.t = best; setMoon(s.t);
@@ -7821,7 +7800,7 @@ function atRover(b, tries){
 // …and with &volcano=maat (sif, idunn; or one that sleeps: ozza, sapas, gula, theia, rhea…) beside ?at=venus: low
 // beside that volcano, in its daylight (the clock is put on to when the sun is well up there), standing beside it
 // with its summit and its plume ahead — once the planet's heights have come to say where its summit is.
-const AT_VENT = (/[?&]volcano=([a-z]+)\b/.exec(location.search) || [])[1], AT_VENT_SUN = /[?&]night\b/.test(location.search) ? -0.60 : 0.80;   // (…&night: by night there — the sun well down, where without it the link opens with the sun well up)
+const VENT_ASK = /[?&]volcano=([a-z]+?)(-night)?(?![a-z-])/.exec(location.search) || [], AT_VENT = VENT_ASK[1], AT_VENT_SUN = VENT_ASK[2] ? -0.60 : 0.80;   // (volcano=maat-night: by night there — the sun well down, where the plain name opens with the sun well up)
 function atVent(b, tries){
   const v = b.vent(AT_VENT);
   if (v === undefined) { if ((tries || 0) < 400) setTimeout(() => atVent(b, (tries || 0) + 1), 50); return; }   // (its heights have not come yet)
@@ -7858,7 +7837,7 @@ function atPlanet(again){
   if (!again) { const was = onReset; onReset = () => { if (was) was(); atPlanet(true); }; }
 }
 // ?at=apollo11 (12, 14, 15, 16, 17): on the Moon, standing beside the lander that is there (see /moon-apollo.js), the
-// sun as high as it stood while its crew was out (&sun=8: that many degrees) and climbing, facing the lander with
+// sun as high as it stood while its crew was out and climbing, facing the lander with
 // its flag beside it — once the Moon's real ground, its craters and that file have come.
 const AT_APOLLO = (/[?&]at=(apollo1[124567])\b/.exec(location.search) || [])[1];
 function atApollo(tries){
@@ -7869,7 +7848,7 @@ function atApollo(tries){
   const v = moon.site ? moon.site(AT_APOLLO) : undefined;
   if (v === undefined) return again();                 // (the file has not come yet)
   if (!v) return;
-  const want = Math.sin((+(/[?&]sun=([0-9.]+)/.exec(location.search) || [])[1] || v.sun) * Math.PI / 180), round = 2 * Math.PI / MOON_W;
+  const want = Math.sin(v.sun * Math.PI / 180), round = 2 * Math.PI / MOON_W;
   const high = t => { setMoon(t); return dot(norm(outof(moon, v.at)), norm(sub(sun.pos, moon.pos))); };
   let best = s.t, most = -9;                           // the sun that high over it, and climbing: the nearest such time ahead, within one round of the Moon — found coarsely, then finely
   for (let k = 1, was = high(s.t); k <= 360; k++) { const t = s.t + k * round / 360, up = high(t), good = -Math.abs(up - want) - (up < was ? 0.5 : 0); was = up; if (good > most) { most = good; best = t; } }
@@ -7919,6 +7898,7 @@ if (AT_APOLLO) atApollo();
 sky.pilot.worlds = WORLDS; sky.pilot.planets = PLANETS; sky.pilot.planetAt = planetAt; sky.pilot.adoptPlanets = adoptPlanets;   // (for tests: every world, the other planets among them once they have come)
 sky.pilot.shadeOf = b => { const r = shadeOf(b); return r ? { red: r.red, seen: sunPast(b.pos, planet) } : null; };   // (for tests: one of the other planets in the Earth's shadow — how much of the red is seen on it, and the share of the sun seen from its centre)
 sky.pilot.lamp = { glsl: LAMP, tell: lampTell };   // (for the other files' shaders: the lamps' light as GLSL — u_lamp, u_lampTo, lamp(P, n) — and what sets its uniforms)
+sky.pilot.hover = (height, gain) => { HOVER[0] = height; HOVER[1] = gain; HOVER_ZONE = 3 * height + 2; };   // (for filming: R alone carries the ship to another height, and no faster than another pace, from now on. Nothing in the page calls it, and no key, touch or address reaches it)
 sky.pilot.lamps = (on, now) => { if (on !== undefined) s.lamps = !!on; if (now) { lampGlow = s.lamps ? 1 : 0; lampFor = -1; } return { on: s.lamps, glow: lampGlow }; };   // (for tests: the lamps put on or out — at once, with `now` — and how far up they have come)
 sky.pilot.eclipse = () => ({ on: shade.on, seen: shade.seen, moonlit: shade.moonlit, by: shade.by === moon ? "moon" : shade.by.name });   // (for tests: the Moon's shadow on the Earth now — whether it is, the share of the sun seen from the camera — and the Moon's own light)
 sky.pilot.sunLeft = p => shade.on ? sunPast(p, shade.by) : 1;   // (for whatever else is lit by the sun over the Earth: the share of its disc the Moon leaves showing at a place — in the system's axes, as the ship's place is — 1 at once when the Moon's shadow is nowhere near)

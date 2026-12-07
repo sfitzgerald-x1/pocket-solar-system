@@ -59,21 +59,13 @@
 //                                storm
 //                                volcano (which: its name, as ?at=volcano&volcano=etna; see VOLCANOES)
 //                                snow, dunes
-//   The page's address also switches each thing off: ?birds=0
-//                                                    ?bolts=0
-//                                                    ?volcano=0
-//                                                    ?drift=0
-//                         and ?fx=0 all of it.
 //   earthFx.state()       for tests and the curious
 (() => {
 "use strict";
-const Q = typeof location !== "undefined" ? new URLSearchParams(location.search) : new Map();
-const wanted = k => Q.get("fx") !== "0" && Q.get(k) !== "0";       // ?birds=0 and the like in the page's address: without that one; ?fx=0: without any
-const ON = { birds: wanted("birds") };
-ON.bolts = wanted("bolts");
+const ON = { birds: true, bolts: true };              // (each thing here: on)
 const EASY = typeof matchMedia !== "undefined" && matchMedia("(prefers-reduced-motion: reduce)").matches;   // the visitor has asked for less motion
-ON.volcano = wanted("volcano");
-ON.drift = wanted("drift");
+ON.volcano = true;
+ON.drift = true;
 const sstep = (a, b, x) => { const t = Math.max(0, Math.min(1, (x - a) / (b - a))); return t * t * (3 - 2 * t); };
 const hash = (a, b) => { let n = Math.imul(a, 374761393) + Math.imul(b, 668265263); n = Math.imul(n ^ (n >>> 13), 1274126177); return ((n ^ (n >>> 16)) >>> 0) / 4294967296; };
 

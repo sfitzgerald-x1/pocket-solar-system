@@ -379,8 +379,7 @@ function paintVents(gl, b, o){
 }
 
 // ── Venus alight ──────────────────────────────────────────────────────────────────────────────────────────────────
-// More of it, and more to see of it, by the page's address: ?venus=1 (the three with their glow and their ash, as
-// they were), 2 or 3. Three kinds of place, kept apart:
+// Three kinds of place, kept apart:
 //   3  ERUPTING — a change, or fresh lava, has been reported AT the place: Maat Mons (Herrick and Hensley, Science,
 //      2023: the vent is on its north side, the new flows downhill of it), Sif Mons (Sulcanese, Mitri and
 //      Mastrogiuseppe, Nature Astronomy, 2024: its western flank), Idunn Mons (Smrekar et al., Science, 2010;
@@ -397,8 +396,8 @@ function paintVents(gl, b, o){
 // Lava goes where the real slope sends it from the real vent: its ways down are found from the planet's heights
 // when a place comes near, and drawn into a small map of the place that the ground's shader reads (so the lava
 // lies on the ground itself). None of it touches the ship.
-const HEAT = typeof location !== "undefined" ? Math.min(3, Math.max(1, +((/[?&]venus=([123])\b/.exec(location.search) || [])[1] || 3))) : 1;
-const SPAN = 12, LN = 256, GLOW_FAR = [0, 0, 50, 66][HEAT], GLOW_SEE = [0, 0, 40, 55][HEAT], SMUDGE = HEAT > 2 && !(typeof location !== "undefined" && /[?&]smudge=0\b/.test(location.search));   // (SMUDGE: the red through the night side's cloud over each erupting place, seen from orbit: faint. With the strongest setting; ?smudge=0 is there to compare)
+const HEAT = typeof location !== "undefined" ? 3 : 1;   // (in a page: the strongest of three)
+const SPAN = 12, LN = 256, GLOW_FAR = [0, 0, 50, 66][HEAT], GLOW_SEE = [0, 0, 40, 55][HEAT], SMUDGE = HEAT > 2;   // (SMUDGE: the red through the night side's cloud over each erupting place, seen from orbit: faint. With the strongest setting)
 // (of the twelve mountains: its kind; the flank its lava leaves by, degrees east of north; and, if it was asleep, how much ash it now gives)
 const TIER = { maat: [3, 0], sif: [3, 270], idunn: [3, 90], hathor: [2, null, 0.3], innini: [2, null, 0.3] };
 // (…and the places that are not among them: name, latitude, longitude east, kind, ash, and for a rift the way it runs, degrees east of north — a rift's place is its floor, a mountain's its top)

@@ -26,7 +26,6 @@
 // half a second after it lit; a kick soon after another is a smaller one. Nothing is drawn, and step() says null,
 // when the drive is off and all of it has died away. Where the visitor asks for less motion
 // (prefers-reduced-motion) the camera and the stars are left alone: the flash and the flames remain.
-// ?drive=subtle or ?drive=bold in the page's address: how far and how fast the lurch is.
 //
 //   driveFx.init(gl)      once
 //   driveFx.step(o)       once a frame. Returns null when there is nothing of the drive to show, else `out`, below
@@ -54,7 +53,7 @@
 //                         camera's focal length. It puts back the blending and the depth test as it found them.
 (() => {
 "use strict";
-const ASK = /[?&]drive=(subtle|bold)\b/.exec(location.search), KIND = ASK ? ASK[1] : "built";
+const KIND = "built";
 // The lurch, in three strengths, as it is at TWICE the engines' push (the autopilot's drive); a hand's drive lit at
 // more is more of it (PUSH, below: at four times, nearly twice everything here).
 // far: how far the ship leaps from the camera at its most (the world's units; the camera ordinarily stands 0.75

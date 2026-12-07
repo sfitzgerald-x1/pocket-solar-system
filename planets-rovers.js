@@ -46,9 +46,7 @@
 "use strict";
 window.planetsRovers = function(A){
 const m = A.mars, T = window.terrain, RAD = Math.PI / 180;
-const ask = typeof location !== "undefined" ? new URLSearchParams(location.search) : new Map();
-if (ask.get("rovers") === "0") return null;          // (a switch, while they are being judged)
-const SIZE = Math.min(Math.max(+ask.get("rover") || 0.08, 0.02), 0.2);   // how long one is drawn, units (?rover=0.05: another size, while it is being judged)
+const SIZE = 0.08;                                    // how long one is drawn, units
 const K = SIZE / 3.0;                                 // units to a metre of the model
 const NEAR = 9, FADE = 7;                             // nothing is drawn from further off than this; all of it from nearer than that
 const EASY = typeof matchMedia !== "undefined" && matchMedia("(prefers-reduced-motion: reduce)").matches;

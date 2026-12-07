@@ -213,7 +213,7 @@ uniform vec4 u_k;          // the planet's kind; whether u_tex is its real pictu
 uniform vec4 u_m;          // its real picture's cells to a face, width, height; and its relief: how steep a metre's rise over a radian is drawn
 uniform vec3 u_above;      // …and how much of that for ground over its datum; between which heights, metres, the change is made (see landAt)
 uniform vec4 u_v;          // veil; the planet's radius in pixels; time; the side wanted (1 the near, -1 the far: from inside its cloud)
-uniform vec2 u_px;         // the size of a halftone cell, pixels; and 1 where Venus's ground is to be shown bare, in the sun, with no cloud (a test: ?bare=venus)
+uniform vec2 u_px;         // the size of a halftone cell, pixels; and 1 where Venus's ground is to be shown bare, in the sun, with no cloud (a test)
 uniform float u_R;         // the ball's radius, units
 uniform float u_fine;      // Venus: how much of its cloud's halftone is drawn (see DOTS)
 uniform float u_ash;       // Venus: how much of a volcano's ash is in the air about the eye, 0..1 (see /planets-ground.js)
@@ -477,7 +477,7 @@ function realTex(gl, b){
 // while its radius is under the first of these shares of the picture's height, all from the second (by its size in
 // the picture, not its distance: so at any lens).
 const DOTS = [0.22, 0.46];
-const order = [], BARE = typeof location !== "undefined" && /[?&]bare=venus\b/.test(location.search);   // (?bare=venus: Venus without its cloud, its real ground in the sun — to see that its map lies the right way round)
+const order = [], BARE = false;   // (true: Venus without its cloud, its real ground in the sun — to see that its map lies the right way round)
 // What a planet's program is told for an eclipse of the planet (ship.js says whether there is one: o.shadeOf), and
 // of where the sun is from the eye: all in the axes its pictures are in.
 function tellShade(gl, U, b, o, inB){

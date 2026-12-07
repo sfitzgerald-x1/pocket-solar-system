@@ -37,12 +37,10 @@
 "use strict";
 window.moonApollo = function(A){
 const m = A.moon, kit = A.kit, RAD = Math.PI / 180;
-const ask = typeof location !== "undefined" ? new URLSearchParams(location.search) : new Map();
-if (ask.get("apollo") === "0") return null;          // (a switch, while they are being judged)
 const clamp = (v, a, b) => v < a ? a : v > b ? b : v, sstep = (a, b, x) => { const t = clamp((x - a) / (b - a), 0, 1); return t * t * (3 - 2 * t); };
-const SIZE = clamp(+ask.get("lander") || 0.16, 0.05, 0.3);   // how far across its feet one is drawn, units (?lander=0.20: another size, while it is being judged)
+const SIZE = 0.16;                                    // how far across its feet one is drawn, units
 const K = SIZE / 9.4;                                 // units to a metre of the model
-const FLAG = clamp(+ask.get("flag") || 2, 0.5, 4);    // the flag: how many times its true size beside the lander — TWICE, the one thing here not to the lander's scale: at its true size (a tenth of the lander's width) it is too small to be read as a flag (?flag=1: true, while it is being judged)
+const FLAG = 2;                                       // the flag: how many times its true size beside the lander — TWICE, the one thing here not to the lander's scale: at its true size (a tenth of the lander's width) it is too small to be read as a flag
 const NEAR = 9, FADE = 7;                             // nothing is drawn from further off than this; all of it from nearer than that
 const SHADE = [3.5, 5];                               // its shadow on the ground: whole from nearer than the first, none from beyond the second
 const SAY = 3, LOW = 1.5, FAR = 0.3;                  // the cue: within this of it, and no higher over it; and how far from the true spot one may be stood
