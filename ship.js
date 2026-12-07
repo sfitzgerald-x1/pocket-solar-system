@@ -4346,8 +4346,10 @@ function carryLift(){
   const d0 = AW === planet ? s.pos : sub(s.pos, AW.pos), r = len(d0), up = d0.map(v => v / r), vr = dot(AW === planet ? s.vel : sub(s.vel, AW.vel), up), h = r - standR(AW, d0) - REST;
   const q = clamp(dot(sub(s.vel, windAt(s.pos)), s.ax[2]) / stallAt(s.falt), 0, 1);
   carryLift.done = q >= 1 || h >= RISE + 0.9;
-  return clamp((AW.mu / (r * r) * (1 - q * q) + 1.6 * clamp(RISE - h, -0.2, 0.6) - 1.2 * vr) / (LIFT * handAt(s.pos)), 0, 1) * sstep(0.5, 0.85, dot(s.ax[1], up)) * (1 - sstep(RISE + 0.3, RISE + 0.9, h));
+  const top = dot(s.ax[1], up);                        // (tilted, the lift engines bear less of its weight along the world's up: they are asked for that much more)
+  return clamp((AW.mu / (r * r) * (1 - q * q) / Math.max(top, 0.7) + 1.6 * clamp(RISE - h, -0.2, 0.6) - 1.2 * vr) / (LIFT * handAt(s.pos)), 0, 1) * sstep(0.5, 0.85, top) * (1 - sstep(RISE + 0.3, RISE + 0.9, h));
 }
+const CARRY_BANK = 32 * 0.0174532925, CARRY_NOSE = [12, 8, 0].map(d => d * 0.0174532925);   // how far a bank key banks a ship its lift engines are carrying; and how far a pitch key raises its nose, lowers it while they carry it, and lowers it once they have let it go
 const bankNow = () => { const u = norm(sub(s.pos, refOf(s.pos).pos)); return Math.atan2(-dot(s.ax[0], u), dot(s.ax[1], u)); };
 const noseLevel = () => 1 - sstep(0.7, 0.95, Math.abs(dot(s.ax[2], norm(sub(s.pos, refOf(s.pos).pos)))));   // (1 with its nose near level, 0 with it straight up or down, where banking means nothing)
 function pilot(dt){
@@ -4393,6 +4395,19 @@ function pilot(dt){
   if (!hands || !(want[2] > 0) || want[1] > 0 || s.on || s.mode === "intro") s.carry = false;
   else if (s.rising && s.t - s.rising.seen <= 0.25) s.carry = true;
   if (s.carry) { const lift = carryLift(); if (carryLift.done) s.carry = false; else if (lift > 0) { want[1] = lift; s.carried = true; } }
+  // …and while they carry it — a ship hanging on its lift engines, with no air over its wings and fins to steady
+  // it — a bank key banks it, and a pitch key pitches it, to an angle and no further, and it levels when the key
+  // is let go. (With nothing against them the keys, which are rates of turn, rolled it onto its side in the hang,
+  // or stood it on its nose or its tail, and it came down.) A key that was down when the carry ended goes on
+  // holding its angle until it is let go: the ship is low and has only just its flying speed, and a key that began
+  // as a gentle bank does not turn into a roll under the hand that is holding it. Pressed afresh, the keys are the
+  // rates they always were. kept: 0, none; 1 or -1, that key held since the carry; 2, let go, and levelling.
+  { const free = !s.barrel && !s.stick && !s.ptr && !s.on, u = norm(sub(s.pos, refOf(s.pos).pos));
+    const keep = (was, ask, off) => !free ? 0 : ask !== 0 ? (s.carried || was === ask ? ask : 0) : was && off > 0.035 ? 2 : 0;
+    const rollAsk = (k.rr ? 1 : 0) - (k.rl ? 1 : 0), pitchAsk = (k.pu ? 1 : 0) - (k.pd ? 1 : 0), bank = bankNow(), nose = Math.asin(clamp(dot(s.ax[2], u), -1, 1));
+    s.bankKept = keep(s.bankKept || 0, rollAsk, Math.abs(bank)); s.pitchKept = keep(s.pitchKept || 0, pitchAsk, Math.abs(nose));
+    if (s.bankKept) turn[2] = clamp(((s.bankKept === 2 ? 0 : CARRY_BANK * rollAsk) - bank) * 2.5, -1, 1) * noseLevel();
+    if (s.pitchKept) turn[0] = clamp(((s.pitchKept === 2 ? 0 : pitchAsk > 0 ? CARRY_NOSE[0] : -CARRY_NOSE[s.carried ? 1 : 2]) - nose) * 3.0, -1, 1); }
   // Match velocity: while the key is held the ship works to still itself against the locked world (or, with none
   // locked, the world it is at): it turns its nose — or its tail, whichever is nearer — to the way it is drifting,
   // and burns. Gravity is not answered: stilled over a world, it starts to fall.
