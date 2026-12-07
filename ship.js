@@ -2167,8 +2167,7 @@ float sunThrough(vec3 P){
 // while (SHADOW_WAIT) and made off to one side (see later) — or, where the browser cannot do that, with the first
 // frame, before anything is seen to move. Until both are made the plain pair draws everything; and a pair that
 // arrives when the eye is already high brings its shadow in over a second (u_deep), not in one frame.
-// ?shadow=0 in the page's address: none of it.
-const SHADOW_DEEP = new URLSearchParams(location.search).get("shadow") !== "0", SHADOW_FROM = 15, SHADOW_WAIT = 12000;
+const SHADOW_FROM = 15, SHADOW_WAIT = 12000;
 const SUN_THROUGH = `float sunThrough(vec3 P){
   float sy = dot(normalize(P), u_sun);
   if (u_shade <= 0.0 || sy < 0.03) return 1.0;
@@ -3558,12 +3557,11 @@ void main(){
 const shipProg = program(SHIP_VS, SHIP_FS, ["a_p", "a_n", "a_c"]);
 const seaProg = program(SEA_VS, SEA_FS, ["a_p"]);
 const landProg = program(LAND_VS, LAND_FS, ["a_p", "a_n", "a_d", "a_k"]);
-// The sea's and the ground's programs with the clouds' shadow as it is seen from height (see SHADOW_DEEP), when this
+// The sea's and the ground's programs with the clouds' shadow as it is seen from height (see SHADOW_FROM), when this
 // frame is to be drawn by them; else null. deepIn: how far that shadow has come in since they were made.
 let deepAsked = null, deepSince = -1, deepLast = 0, deepIn = 0;
 const deepProg = [undefined, undefined];
 function deepPair(){
-  if (!SHADOW_DEEP) return null;
   const now = performance.now();
   if (deepSince < 0) deepSince = now;
   if (!deepAsked) {
