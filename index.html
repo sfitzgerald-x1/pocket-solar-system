@@ -1,0 +1,124 @@
+<!doctype html>
+<!-- Pocket Solar System. Copyright 2026 Scott Fitzgerald. Licence: LICENSE.md -->
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+<title>Pocket Solar System - Inspired by Outer Wilds</title>
+<meta name="description" content="Pocket Solar System: fly a small ship over a miniature Earth, up into orbit and on to the Moon. Inspired by Outer Wilds." />
+<link rel="license" href="LICENSE.md" />
+<link rel="icon" href="data:," />
+<style>
+  html, body { margin: 0; height: 100%; background: #05070f; overflow: hidden; }
+  body { color: rgba(255, 255, 255, .72); }   /* the HUD's own colour, so a readout that drops its inline colour never falls back to black */
+  #c { display: block; width: 100vw; height: 100vh; height: 100dvh; }   /* dvh: on a phone the picture ends where the browser's own bars begin */
+  .sr-only {
+    position: absolute; width: 1px; height: 1px; margin: -1px; padding: 0;
+    overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; border: 0;
+  }
+  /* Credits: a small control in the top right corner, in the HUD's own type, and the panel it opens. */
+  .credits-open {
+    position: fixed; top: 12px; right: 22px; z-index: 4; margin: 0; padding: 6px 2px; border: 0; background: none; cursor: pointer;
+    font: 500 11px/1.6 ui-monospace, SFMono-Regular, Menlo, monospace; letter-spacing: .12em; text-transform: uppercase;
+    color: rgba(255, 255, 255, .72); text-shadow: 0 1px 2px rgba(0, 0, 0, .45);
+  }
+  .credits-open:hover { color: #fff; }
+  .credits-open:focus-visible, .credits button:focus-visible, .credits a:focus-visible { outline: 2px solid rgba(255, 176, 96, .8); outline-offset: 3px; border-radius: 2px; }
+  .credits {
+    box-sizing: border-box; width: min(540px, calc(100vw - 32px)); max-height: min(640px, calc(100vh - 48px)); overflow: auto;
+    margin: auto; padding: 26px 28px 22px; border: 1px solid rgba(255, 255, 255, .14); border-radius: 10px;
+    background: rgba(8, 11, 22, .94); color: #d6dbe3; font: 15px/1.55 Georgia, "Times New Roman", serif;
+    box-shadow: 0 18px 60px rgba(0, 0, 0, .55);
+  }
+  .credits::backdrop { background: rgba(3, 5, 11, .5); }
+  .credits h2 { margin: 0 0 14px; font: 400 22px/1.2 Georgia, "Times New Roman", serif; color: #f4f6fa; }
+  .credits dl { margin: 0; }
+  .credits dt { margin: 14px 0 2px; font: 500 11px/1.6 ui-monospace, SFMono-Regular, Menlo, monospace; letter-spacing: .12em; text-transform: uppercase; color: rgba(255, 255, 255, .6); }
+  .credits dd { margin: 0; }
+  .credits a { color: #ffb060; text-decoration: none; }
+  .credits a:hover { text-decoration: underline; }
+  .credits form { margin: 20px 0 0; text-align: right; }
+  .credits button {
+    padding: 7px 14px; border: 1px solid rgba(255, 255, 255, .28); border-radius: 6px; background: none; cursor: pointer;
+    font: 500 11px/1.6 ui-monospace, SFMono-Regular, Menlo, monospace; letter-spacing: .12em; text-transform: uppercase; color: #f4f6fa;
+  }
+  .credits button:hover { border-color: #ffb060; color: #ffb060; }
+  @media (max-width: 640px) {
+    .credits { padding: 22px 20px 18px; font-size: 14.5px; }
+  }
+  /* On a phone the Credits control is not shown: upright it crowds the readout, and held sideways there is no room for it. */
+  @media (max-width: 640px), (pointer: coarse) and (max-height: 500px) {
+    .credits-open { display: none; }
+  }
+  /* A short, wide screen (a phone held sideways). */
+  @media (max-height: 500px) and (orientation: landscape) {
+    .credits-open { top: 12px; }
+  }
+</style>
+</head>
+<body>
+<canvas id="c" data-ship data-stars></canvas>
+<h1 class="sr-only">Pocket Solar System - Inspired by Outer Wilds</h1>
+<button type="button" class="credits-open" id="credits-open" aria-haspopup="dialog">Credits</button>
+<dialog class="credits" id="credits" aria-labelledby="credits-title">
+  <h2 id="credits-title">Credits</h2>
+  <dl>
+    <dt>Earth: heights and sea depths</dt>
+    <dd>NOAA National Centers for Environmental Information, <a href="https://www.ncei.noaa.gov/products/etopo-global-relief-model" target="_blank" rel="noopener">ETOPO 2022 Global Relief Model</a>, doi:10.25921/fd45-gt74. CC0.</dd>
+    <dt>Earth: land cover and greenness</dt>
+    <dd>NASA MODIS Land Cover (MCD12Q1 v061) and Vegetation Indices (MOD13A3 v061). We acknowledge the use of imagery provided by services from NASA&rsquo;s <a href="https://gibs.earthdata.nasa.gov" target="_blank" rel="noopener">Global Imagery Browse Services</a> (GIBS), part of NASA&rsquo;s Earth Science Data and Information System (ESDIS).</dd>
+    <dt>Earth: town lights at night</dt>
+    <dd>NASA&rsquo;s Goddard Space Flight Center, <a href="https://svs.gsfc.nasa.gov/30876" target="_blank" rel="noopener">Black Marble 2016</a> (Suomi NPP VIIRS), via NASA GIBS. Public domain.</dd>
+    <dt>Earth: sea ice</dt>
+    <dd>Fetterer, F., Knowles, K., Meier, W. N., Savoie, M., Windnagel, A. K. and Stafford, T. (2025). <a href="https://doi.org/10.7265/a98x-0f50" target="_blank" rel="noopener">Sea Ice Index, Version 4</a>, March 2022. National Snow and Ice Data Center.</dd>
+    <dt>Earth: rivers and lakes</dt>
+    <dd>Made with <a href="https://www.naturalearthdata.com/" target="_blank" rel="noopener">Natural Earth</a>, 1:50m rivers and lakes. Public domain.</dd>
+    <dt>Earth: cloud climate</dt>
+    <dd>MODIS Science Team, MODIS/Terra Clouds (MOD06_L2), collection 6.1, Marches 2013 to 2022. NASA LAADS DAAC. <a href="https://doi.org/10.5067/MODIS/MOD06_L2.061" target="_blank" rel="noopener">doi:10.5067/MODIS/MOD06_L2.061</a></dd>
+    <dt>Earth: lightning</dt>
+    <dd>Cecil, D. J. <a href="https://doi.org/10.5067/LIS/LIS-OTD/DATA302" target="_blank" rel="noopener">LIS/OTD 0.5 Degree High Resolution Full Climatology (HRFC)</a>, V2.3.2015. NASA Global Hydrometeorology Resource Center DAAC, Huntsville, Alabama, U.S.A.</dd>
+    <dt>Earth: volcanoes</dt>
+    <dd>Volcano positions: <a href="https://www.wikidata.org/" target="_blank" rel="noopener">Wikidata</a>. CC0.</dd>
+    <dt>Earth: snow</dt>
+    <dd>Hall, D. K. and Riggs, G. A. (2021). MODIS/Terra Snow Cover Monthly L3 Global 0.05Deg CMG, Version 61, March 2022. NASA National Snow and Ice Data Center Distributed Active Archive Center. <a href="https://doi.org/10.5067/MODIS/MOD10CM.061" target="_blank" rel="noopener">doi:10.5067/MODIS/MOD10CM.061</a></dd>
+    <dt>Earth: colour from afar</dt>
+    <dd>NASA Earth Observatory, <a href="https://science.nasa.gov/earth/earth-observatory/blue-marble-next-generation/" target="_blank" rel="noopener">Blue Marble: Next Generation</a>, March 2004 (Reto St&ouml;ckli, NASA Goddard Space Flight Center).</dd>
+    <dt>Moon</dt>
+    <dd>NASA&rsquo;s Scientific Visualization Studio, <a href="https://svs.gsfc.nasa.gov/4720" target="_blank" rel="noopener">CGI Moon Kit</a>: heights from the Lunar Orbiter Laser Altimeter, brightness from the Lunar Reconnaissance Orbiter Camera.</dd>
+    <dt>Mars</dt>
+    <dd>Elevation: <a href="https://pds-geosciences.wustl.edu/missions/mgs/megdr.html" target="_blank" rel="noopener">Mars Orbiter Laser Altimeter (MOLA) gridded data</a>, NASA Mars Global Surveyor, MOLA Science Team, via the NASA Planetary Data System. Colour: <a href="https://astrogeology.usgs.gov/search/map/mars_viking_global_color_mosaic_925m" target="_blank" rel="noopener">Viking Orbiter global colour mosaic</a>, NASA/JPL/USGS Astrogeology Science Center.</dd>
+    <dt>Mars&rsquo;s moons</dt>
+    <dd>Phobos&rsquo;s shape: <a href="https://doi.org/10.26033/xzv5-bw95" target="_blank" rel="noopener">Gaskell Phobos Shape Model V1.0</a>, R.W. Gaskell (2020), NASA Planetary Data System, Small Bodies Node. Deimos&rsquo;s shape: <a href="https://doi.org/10.26033/g5e0-kh52" target="_blank" rel="noopener">Small Body Optical Shape Models V1.0</a>, P.C. Thomas and others (2021), NASA Planetary Data System, Small Bodies Node.</dd>
+    <dt>Apollo&rsquo;s landers</dt>
+    <dd>Landing sites: <a href="https://nssdc.gsfc.nasa.gov/planetary/lunar/lunar_sites.html" target="_blank" rel="noopener">Apollo Landing Site Coordinates</a>, NASA Space Science Data Coordinated Archive, from Lunar Reconnaissance Orbiter images (Wagner and others, 2017). Where the flags stood: <a href="https://www.nasa.gov/wp-content/uploads/static/history/alsj/a11/a11Photogrammetry.html" target="_blank" rel="noopener">Apollo Lunar Surface Journal</a>. The landers and flags are drawn for this game, far larger than life, as they stood during each mission.</dd>
+    <dt>Mars&rsquo;s rovers</dt>
+    <dd>Landing sites of Perseverance and Curiosity: <a href="https://www.giss.nasa.gov/tools/mars24/help/landers.html" target="_blank" rel="noopener">Mars24 Sunclock, &ldquo;Mars Landers&rdquo;</a>, NASA Goddard Institute for Space Studies. Place names: <a href="https://planetarynames.wr.usgs.gov/" target="_blank" rel="noopener">Gazetteer of Planetary Nomenclature</a>, USGS Astrogeology Science Center. The models are drawn for this game and are far larger than life.</dd>
+    <dt>Venus</dt>
+    <dd>Elevation: <a href="https://astrogeology.usgs.gov/search/map/venus_magellan_global_topography_4641m" target="_blank" rel="noopener">Magellan Global Topography Data Record</a>, NASA/JPL Magellan Team (P. Ford, G. Pettengill), via USGS Astrogeology Science Center. Feature names and positions: <a href="https://planetarynames.wr.usgs.gov/" target="_blank" rel="noopener">Gazetteer of Planetary Nomenclature</a>, International Astronomical Union Working Group for Planetary System Nomenclature, hosted by USGS Astrogeology Science Center.</dd>
+    <dt>Mercury</dt>
+    <dd>Elevation: <a href="https://astrogeology.usgs.gov/search/map/mercury_messenger_global_dem_665m" target="_blank" rel="noopener">MESSENGER global digital elevation model</a> (Becker et al. 2016), USGS Astrogeology Science Center, NASA, Johns Hopkins Applied Physics Laboratory, Carnegie Institution for Science, Arizona State University. Brightness: <a href="https://astrogeology.usgs.gov/search/map/mercury_messenger_mdis_basemap_md3_color_global_mosaic_665m" target="_blank" rel="noopener">MESSENGER MDIS global colour mosaic</a>, NASA, Johns Hopkins Applied Physics Laboratory, Carnegie Institution for Science, Arizona State University, via USGS Astrogeology Science Center.</dd>
+    <dt>Stars and Milky Way</dt>
+    <dd><a href="https://svs.gsfc.nasa.gov/4851" target="_blank" rel="noopener">Deep Star Maps 2020</a>, NASA/Goddard Space Flight Center Scientific Visualization Studio. Gaia DR2: ESA/Gaia/DPAC. Star brightness scale from Wikidata (CC0).</dd>
+    <dt>Inspiration</dt>
+    <dd>Outer Wilds, by Mobius Digital. Pocket Solar System is a personal project and is not affiliated with its makers.</dd>
+  </dl>
+  <p>Pocket Solar System. Copyright 2026 Scott Fitzgerald. <a href="LICENSE.md">Licence</a></p>
+  <form method="dialog"><button autofocus>Close</button></form>
+</dialog>
+<script src="sky.js"></script>
+<script src="sky-flight.js"></script>
+<script src="ship.js"></script>
+<script>
+// The credits panel. Keys pressed in it, or on its control, are its own: they must not fly the ship.
+(function () {
+  var open = document.getElementById("credits-open"), dlg = document.getElementById("credits");
+  if (!open || !dlg || !dlg.showModal) { if (open) open.hidden = true; return; }
+  function own(e) { e.stopPropagation(); }
+  ["keydown", "keyup", "keypress"].forEach(function (t) { open.addEventListener(t, own); dlg.addEventListener(t, own); });
+  open.addEventListener("click", function () { if (!dlg.open) { dlg.showModal(); dlg.scrollTop = 0; } });   // (focus goes to Close at the foot; the list still opens at its head)
+  dlg.addEventListener("click", function (e) { if (e.target === dlg) dlg.close(); });   // a click on the backdrop
+  dlg.addEventListener("close", function () { open.blur(); });
+})();
+</script>
+</body>
+</html>

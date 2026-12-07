@@ -1,0 +1,6973 @@
+// The ship — the game's page only: a page whose canvas is marked data-ship. A small craft flies through the sky
+// that /sky.js renders, in a small solar system: a small Earth with its real land and seas (from /terrain.js),
+// turning once in 330 seconds under a shell of cloud; the Moon going round it; and a sun that can be flown to. When
+// the page loads the ship dives in over land at sunset and flies on west, low, keeping pace with the sunset. Take
+// the controls (see Controls, below) and it is yours: an aircraft in the air, carried by its wings and driven by
+// its rear engines; a spacecraft above it, on orbits that are whatever its speed and height make them.
+//
+// sky.js owns the canvas and draws the sky and clouds through the camera this file hands it each frame; this file
+// draws the worlds (under and through the clouds) and the ship (in front of them).
+(() => {
+const SCRIPT_DIR = typeof document !== "undefined" && document.currentScript && document.currentScript.src ? new URL(".", document.currentScript.src).href : "";   // this file's own folder: what it asks for is asked for beside it, wherever the game is served from
+const sky = window.sky;
+if (!sky || !sky.cv.hasAttribute("data-ship")) return;
+const NEAR = 0.04;
+const gl = sky.gl, BASE = sky.layer.base, TOP = sky.layer.top;   // the cloud base, and the top of the deck
+
+// ── little vector kit ──
+const sub = (a, b) => [a[0] - b[0], a[1] - b[1], a[2] - b[2]];
+const cross = (a, b) => [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]];
+const dot = (a, b) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+const norm = a => { const l = Math.hypot(a[0], a[1], a[2]) || 1; return [a[0] / l, a[1] / l, a[2] / l]; };
+const clamp = (x, a, b) => Math.max(a, Math.min(b, x));
+const sstep = (a, b, x) => { const t = clamp((x - a) / (b - a), 0, 1); return t * t * (3 - 2 * t); };
+const centroid = pts => { const c = [0, 0, 0]; for (const p of pts) for (let i = 0; i < 3; i++) c[i] += p[i] / pts.length; return c; };
+const toLocal = (ax, v) => [dot(ax[0], v), dot(ax[1], v), dot(ax[2], v)];                  // world → that frame
+const toWorld = (ax, v) => [ax[0][0] * v[0] + ax[1][0] * v[1] + ax[2][0] * v[2],
+                            ax[0][1] * v[0] + ax[1][1] * v[1] + ax[2][1] * v[2],
+                            ax[0][2] * v[0] + ax[1][2] * v[1] + ax[2][2] * v[2]];
+// A flat polygon's normal (Newell), turned to face away from `mid`.
+function outward(pts, mid){
+  let n = [0, 0, 0];
+  for (let i = 0; i < pts.length; i++) {
+    const a = pts[i], b = pts[(i + 1) % pts.length];
+    n[0] += (a[1] - b[1]) * (a[2] + b[2]); n[1] += (a[2] - b[2]) * (a[0] + b[0]); n[2] += (a[0] - b[0]) * (a[1] + b[1]);
+  }
+  n = norm(n);
+  return dot(n, sub(centroid(pts), mid)) < 0 ? [-n[0], -n[1], -n[2]] : n;
+}
+// Skin a row of rings (each the same number of points) with quads: quad(points, ringIndex, sideIndex, middle).
+function loft(rings, quad){
+  for (let k = 0; k + 1 < rings.length; k++) {
+    const a = rings[k], b = rings[k + 1], mid = centroid(a.concat(b));
+    for (let i = 0; i < a.length; i++) { const j = (i + 1) % a.length; quad([a[i], a[j], b[j], b[i]], k, i, mid); }
+  }
+}
+
+// ── The ship ────────────────────────────────────────────────────────────────
+// Angular and faceted: +z is the nose, +y up, wingtips at x = ±1.
+// Each vertex: position, normal (zero = unlit glow), colour + alpha.
+const mesh = [];
+const HULL = [0.63, 0.60, 0.56], PLATE = [0.50, 0.48, 0.46], DARK = [0.13, 0.13, 0.15],
+      GLASS = [0.05, 0.07, 0.11], METAL = [0.36, 0.35, 0.36], RUST = [0.58, 0.30, 0.17];
+let seed = 7;
+const wear = () => { seed = (Math.imul(seed, 1103515245) + 12345) & 0x7fffffff; return 0.92 + 0.16 * seed / 0x7fffffff; };   // panel-to-panel variation
+function face(pts, col, mid, normals){
+  const n = outward(pts, mid), k = wear();
+  for (let i = 1; i + 1 < pts.length; i++) for (const j of [0, i, i + 1]) {
+    const p = pts[j], m = normals ? normals[j] : n;
+    mesh.push(p[0], p[1], p[2], m[0], m[1], m[2], col[0] * k, col[1] * k, col[2] * k, 1);
+  }
+}
+// A lofted body. col: a colour, or (ringIndex, sideIndex) => colour. smooth: round it (shade by the radial direction).
+function body(rings, col, capBack, capFront, smooth){
+  loft(rings, (pts, k, i, mid) => {
+    let normals = null;
+    if (smooth) { const ca = centroid(rings[k]), cb = centroid(rings[k + 1]); normals = pts.map((p, q) => { const c = q < 2 ? ca : cb; return norm([p[0] - c[0], p[1] - c[1], 0]); }); }
+    face(pts, typeof col === "function" ? col(k, i) : col, mid, normals);
+  });
+  const mid = centroid([].concat(...rings));
+  if (capBack) face(rings[0], capBack, mid);
+  if (capFront) face(rings[rings.length - 1], capFront, mid);
+}
+const at = (z, pts, cx = 0, cy = 0) => pts.map(p => [cx + p[0], cy + p[1], z]);
+const oct = (w, y0, y1, c) => [[-w + c, y0], [w - c, y0], [w, y0 + c], [w, y1 - c], [w - c, y1], [-w + c, y1], [-w, y1 - c], [-w, y0 + c]];
+const hex = (w, yb, h) => [[-w, yb], [w, yb], [w * 0.80, yb + h * 0.62], [w * 0.42, yb + h], [-w * 0.42, yb + h], [-w * 0.80, yb + h * 0.62]];
+const round = r => Array.from({ length: 14 }, (_, i) => [r * Math.cos(i / 14 * 6.2832), r * Math.sin(i / 14 * 6.2832)]);
+const box = (z, x0, x1, y0, y1) => [[x0, y0, z], [x1, y0, z], [x1, y1, z], [x0, y1, z]];
+const mirror = rings => rings.map(r => r.map(p => [-p[0], p[1], p[2]]));
+const pair = (rings, ...rest) => { body(rings, ...rest); body(mirror(rings), ...rest); };
+
+// fuselage: a chamfered spine tapering to a long nose
+body([at(-0.76, oct(0.080, -0.040, 0.070, 0.028)), at(-0.46, oct(0.132, -0.078, 0.112, 0.044)), at(0.10, oct(0.132, -0.078, 0.106, 0.044)),
+      at(0.56, oct(0.094, -0.058, 0.068, 0.034)), at(0.96, oct(0.044, -0.030, 0.024, 0.016)), at(1.24, oct(0.011, -0.012, 0.000, 0.004))],
+     (k, i) => i === 4 ? PLATE : HULL, DARK, HULL);
+// canopy, low and faceted, with a frame at its base
+body([at(-0.14, hex(0.030, 0.104, 0.010)), at(0.05, hex(0.080, 0.100, 0.092)), at(0.30, hex(0.076, 0.094, 0.086)), at(0.57, hex(0.034, 0.064, 0.018))], GLASS);
+body([at(-0.16, hex(0.092, 0.096, 0.012)), at(0.58, hex(0.046, 0.058, 0.010))], PLATE);
+// engines: round nacelles tucked against the hull, intake forward, nozzle aft
+for (const x of [-0.262, 0.262]) {
+  body([[-0.87, 0.072], [-0.76, 0.088], [-0.58, 0.099], [-0.10, 0.099], [0.20, 0.083], [0.27, 0.062]].map(([z, r]) => at(z, round(r), x, -0.012)),
+       k => k === 0 ? DARK : k === 1 ? METAL : HULL, DARK, DARK, true);
+  body([at(-0.60, round(0.103), x, -0.012), at(-0.555, round(0.103), x, -0.012)], RUST, null, null, true);
+}
+// wings: thin, swept, drooping slightly toward the tips
+const wing = (u, pad = 0) => {                       // the wing's section at span fraction u: [lead-bottom, lead-top, trail-top, trail-bottom]
+  const x = 0.30 + 0.67 * u, y = -0.065 * u, t = 0.024 - 0.017 * u + pad, zl = 0.25 - 0.40 * u + pad, zt = -0.50 + 0.05 * u - pad;
+  return [[x, y - t, zl], [x, y + t, zl], [x, y + t, zt], [x, y - t, zt]];
+};
+pair([wing(0), wing(1)], HULL, PLATE, PLATE);
+pair([wing(0.58, 0.003), wing(0.68, 0.003)], RUST);
+pair([box(0.26, 0.11, 0.37, 0.036, 0.058), box(0.82, 0.062, 0.082, 0.020, 0.030)], HULL);              // strakes running forward to the nose
+pair([box(-0.50, 0.958, 0.984, -0.215, 0.085), box(-0.12, 0.958, 0.984, -0.125, 0.020)], PLATE, DARK, PLATE);   // wingtip fins
+pair([[[0.250, 0.080, -0.80], [0.272, 0.080, -0.80], [0.368, 0.335, -0.74], [0.356, 0.335, -0.74]],   // tail fins, canted outward
+      [[0.250, 0.080, -0.36], [0.272, 0.080, -0.36], [0.368, 0.335, -0.60], [0.356, 0.335, -0.60]]], HULL, PLATE, PLATE);
+// retro boosters: a small pod on each side of the nose, its nozzle facing forward
+for (const x of [-0.118, 0.118]) {
+  body([[0.40, 0.012], [0.47, 0.034], [0.66, 0.036], [0.705, 0.030]].map(([z, r]) => at(z, round(r), x, -0.030)), k => k === 2 ? METAL : HULL, HULL, DARK, true);
+  body([at(0.640, round(0.039), x, -0.030), at(0.668, round(0.039), x, -0.030)], RUST, null, null, true);
+}
+// lift engines: an upright pod at each wingtip, its nozzle underneath
+const upright = (y, r, cx, cz) => Array.from({ length: 8 }, (_, i) => [cx + r * Math.cos(i / 8 * 6.2832 + 0.3927), y, cz + r * Math.sin(i / 8 * 6.2832 + 0.3927)]);
+for (const x of [-1.0, 1.0]) {
+  body([[-0.165, 0.040], [-0.120, 0.052], [0.030, 0.052], [0.062, 0.030]].map(([y, r]) => upright(y, r, x, -0.30)), k => k === 0 ? METAL : HULL, DARK, PLATE);
+  body([upright(-0.105, 0.056, x, -0.30), upright(-0.080, 0.056, x, -0.30)], RUST);
+}
+const OPAQUE = mesh.length / 10;
+
+// Engine light (unlit, drawn additively): a hot core in each nozzle and a tight halo around it.
+function disc(cx, cy, z, r, alpha, core, edge){
+  for (let i = 0; i < 16; i++) {
+    const a0 = i / 16 * 6.2832, a1 = (i + 1) / 16 * 6.2832;
+    mesh.push(cx, cy, z, 0, 0, 0, core[0], core[1], core[2], alpha,
+              cx + r * Math.cos(a0), cy + r * Math.sin(a0), z, 0, 0, 0, edge[0], edge[1], edge[2], 0,
+              cx + r * Math.cos(a1), cy + r * Math.sin(a1), z, 0, 0, 0, edge[0], edge[1], edge[2], 0);
+  }
+}
+for (const x of [-0.262, 0.262]) {
+  disc(x, -0.012, -0.872, 0.074, 1.0, [1.0, 0.90, 0.72], [1.0, 0.55, 0.20]);
+  disc(x, -0.012, -0.875, 0.175, 0.42, [1.0, 0.60, 0.24], [1.0, 0.45, 0.15]);
+}
+const GLOWS = mesh.length / 10 - OPAQUE;
+// Booster flame (unlit, additive): a cone from the nozzle at z = 0 back to z = -1, stretched to length when drawn.
+for (const [r, len, core, a] of [[0.070, 1.0, [1.0, 0.62, 0.28], 0.55], [0.040, 0.62, [0.80, 0.90, 1.0], 0.95]])
+  for (let i = 0; i < 10; i++) {
+    const a0 = i / 10 * 6.2832, a1 = (i + 1) / 10 * 6.2832;
+    mesh.push(r * Math.cos(a0), r * Math.sin(a0), 0, 0, 0, 0, core[0], core[1], core[2], a,
+              r * Math.cos(a1), r * Math.sin(a1), 0, 0, 0, 0, core[0], core[1], core[2], a,
+              0, 0, -len, 0, 0, 0, 1.0, 0.45, 0.15, 0);
+  }
+const FLAME = mesh.length / 10 - OPAQUE - GLOWS;
+
+// Vapour trails: one ribbon per engine, rebuilt every frame from where the engines have been.
+const TRAIL_N = 30, TRAIL_DT = 0.055;
+const trailPts = [new Float32Array(TRAIL_N * 3), new Float32Array(TRAIL_N * 3)];
+const trailHot = new Float32Array(TRAIL_N);        // how hard the boosters were burning when each point was laid
+const trailFar = new Float32Array(TRAIL_N);        // …and how much of the autopilot's deep-space drive was in it (see /drive.js)
+const trailVel = [new Float32Array(TRAIL_N * 3), new Float32Array(TRAIL_N * 3)];   // and which way the gas there is still going
+const trailBuf = new Float32Array(2 * (TRAIL_N - 1) * 12 * 10);
+let trailT = 0, trailLive = 0;
+
+// ── A small system ───────────────────────────────────────────────────────────
+// The planet is a globe; the moon is a smaller one that goes round it; the sun is a third, a long way off. Every
+// place is measured from the planet's centre, along axes that do not turn. The ground of a world is made as six
+// flat maps — the faces of a cube — each wrapped onto its sixth of the globe: a place in a map is (x, z) across it
+// and y its height, and the six maps lie side by side along x. Everything that makes the ground (islands, plants,
+// grass) works in a map, as on a plane, and the shaders do the wrapping.
+const PLANET_R = 288 / Math.PI;     // the planet's radius at sea level, 91.7: a quarter of the way round it is 144 units, eighteen chunks of ground; small enough to see it curve and to fly round in a minute and a half, big enough for islands with mountains and open sea between
+const MOON_R = 64 / Math.PI;        // the moon's, 20.4: a quarter of the way round it is 32 units
+const SEA = -0.60;                  // the height sea level is given in the maps: the sky's units, in which the cloud deck lies from BASE to TOP
+const PITCH = 192;                  // how far apart the six maps lie along x
+const FACES = [                     // each face's axes: the way its map's x runs, its z, and straight out of it
+  [[0, 0, -1], [0, 1, 0], [1, 0, 0]], [[0, 0, 1], [0, 1, 0], [-1, 0, 0]],
+  [[1, 0, 0], [0, 0, -1], [0, 1, 0]], [[1, 0, 0], [0, 0, 1], [0, -1, 0]],
+  [[1, 0, 0], [0, 1, 0], [0, 0, 1]], [[-1, 0, 0], [0, 1, 0], [0, 0, -1]],
+];
+const FACE_M = FACES.map(F => new Float32Array([...F[0], ...F[1], ...F[2]]));
+const faceX = f => (f - 2.5) * PITCH;                // the middle of a face's map
+// g: how hard it pulls at its surface; mu: g R²; half: half the width of one of its maps; top: how high its ground can stand
+const planet = { name: "planet", R: PLANET_R, g: 1.2, mu: 1.2 * PLANET_R * PLANET_R, pos: [0, 0, 0], vel: [0, 0, 0], half: 72, top: 5.6, air: 1 };
+const moon = { name: "moon", R: MOON_R, g: 0.7, mu: 0.7 * MOON_R * MOON_R, pos: [0, 0, 0], vel: [0, 0, 0], half: 16, top: 0.8, air: 0, far: 420 };
+// The sun: near enough to fly to, and small enough from the planet to be a sun in its sky (2.6° across the half).
+// Its pull is Newton's, like the others'. Its surface is where it is drawn, at R (`floor`: how far above that the
+// ship is stopped, which is not at all); there is nothing there to stand on, and to touch it is to be destroyed.
+// (`hold`: how far off it the autopilot is held, should it come so low: see tick.)
+const sun = { name: "sun", R: 110, g: 1.2, mu: 1.2 * 110 * 110, pos: [0, 0, 0], vel: [0, 0, 0], far: 2400, air: 0, top: 4, floor: 0 };
+planet.label = "EARTH"; planet.the = "EARTH"; moon.label = "MOON"; moon.the = "THE MOON"; sun.label = "SUN"; sun.the = "THE SUN";   // as the readouts name them
+// The other planets — Mercury, Venus, Mars — are /planets.js's (which see): each a world like these, with its own
+// numbers and its own track round the sun (b.move(t) puts it where it is at a time, and says how it is moving and
+// how its way is bending, b.acc). They come a moment after the page has begun (see adoptPlanets); until they have,
+// and if they never do, there are none, and every list here is as it always was.
+const PLANETS = [], WORLDS = [planet, moon, sun], OTHERS = [moon, sun], HAILS = [moon, planet, sun];   // the planets; every world; every world but the Earth; and the worlds in the order they are looked for on the screen
+// Each world's own axes, in the system's, which are fixed to the stars with the planet's centre at their middle.
+// The planet turns once a day about its pole (see turnEarth). The moon turns once as it goes
+// round, keeping one face to the planet (see setMoon): ax is its axes now, spin how it is turning (rad/s, as a vector).
+const WORLD_AX = [[1, 0, 0], [0, 1, 0], [0, 0, 1]];
+planet.ax = [[1, 0, 0], [0, 1, 0], [0, 0, 1]]; planet.spin = [0, 0, 0]; sun.ax = WORLD_AX; moon.ax = [[1, 0, 0], [0, 1, 0], [0, 0, 1]]; moon.spin = [0, 0, 0];
+const into = (b, v) => b.ax === WORLD_AX ? v : [dot(v, b.ax[0]), dot(v, b.ax[1]), dot(v, b.ax[2])];   // a direction in the system's axes, in a world's own
+const outof = (b, v) => b.ax === WORLD_AX ? v : [b.ax[0][0] * v[0] + b.ax[1][0] * v[1] + b.ax[2][0] * v[2], b.ax[0][1] * v[0] + b.ax[1][1] * v[1] + b.ax[2][1] * v[2], b.ax[0][2] * v[0] + b.ax[1][2] * v[1] + b.ax[2][2] * v[2]];
+// Where a place in a world's maps is, from the world's centre.
+function onGlobe(b, x, y, z, out){
+  const f = clamp(Math.floor(x / PITCH + 3), 0, 5), F = FACES[f], ta = Math.tan((x - faceX(f)) / b.R), tb = Math.tan(z / b.R), l = (b.R + y - SEA) / Math.hypot(ta, tb, 1);
+  out[0] = (F[0][0] * ta + F[1][0] * tb + F[2][0]) * l; out[1] = (F[0][1] * ta + F[1][1] * tb + F[2][1]) * l; out[2] = (F[0][2] * ta + F[1][2] * tb + F[2][2]) * l;
+  return out;
+}
+// …and back: where the place under (or over) p is in the maps. Leaves inMap.x, inMap.z and inMap.f, its face.
+function inMap(b, p){
+  const ax = Math.abs(p[0]), ay = Math.abs(p[1]), az = Math.abs(p[2]);
+  const f = ax >= ay && ax >= az ? (p[0] > 0 ? 0 : 1) : ay >= az ? (p[1] > 0 ? 2 : 3) : (p[2] > 0 ? 4 : 5), F = FACES[f], w = dot(p, F[2]);
+  inMap.f = f; inMap.x = faceX(f) + b.R * Math.atan(dot(p, F[0]) / w); inMap.z = b.R * Math.atan(dot(p, F[1]) / w);
+}
+// The real worlds. The planet is the Earth and the moon the Moon, small: their shapes come from /terrain.js (which
+// see, for where its data is from), fetched once the page is flying. `real` is 0 until it is known whether that
+// data has come (no ground is built till then), then 1 if it has, or 2 if it could not be had — when the worlds
+// are made up instead, as they were before there was any.
+let real = 0, terra = null;
+// How much taller than life the land stands: at this size an eight-kilometre mountain would be an eighth of a unit,
+// lower than the ship is wide. EARTH_UP and MOON_UP: units of height to a metre of the real thing.
+// (The Moon's was 12 until it was flown at 12, 6, 3, 2 and 1, and 3 chosen: its highest ground is 0.36 units, Tycho a
+// bowl a unit across and 0.15 deep. Only its MEASURED ground follows this number; the small craters and boulders
+// /airless.js makes are life-size whatever it is. What was judged by eye when it was 12 and should not change with
+// it — where boulders lie, the land's shadows, the far Moon's shape and shading — is written below in terms of
+// MOON_WAS / MOON_TALL, so that it means at any scale what it meant at 12.)
+const EARTH_TALL = 40, MOON_TALL = 3, MOON_WAS = 12;
+const EARTH_UP = EARTH_TALL * PLANET_R / 6371008.8, MOON_UP = MOON_TALL * MOON_R / 1737400;
+// The Earth's ground at the place under p (from its centre): how high it stands over the sea, in the world's units —
+// or, under the sea, how deep (negative). The real shape, with ridges and hills of the land's own roughness added
+// where the real thing is too coarse to have them; the coast is left where it is.
+const ISLE_SLOPE = 0.6;                                // (rise over half its width, as drawn)
+const ISLE_STEEP = 1.0;                                // (and for each island of a patch: its top over how far its innermost land is from its coast, as drawn)
+function isleEase(q, one){                             // how much of the Earth's exaggeration an island patch's land is given: 1, or less for the steep ones
+  if (q.ease === undefined) { const rise = q.top * EARTH_UP, half = 0.5 * q.wtop * PLANET_R / 6371.0088; q.ease = Math.min(1, ISLE_SLOPE * half / Math.max(rise, 1e-6)); }
+  // A patch is eased by its tallest island; a small one beside it (La Palma beside Tenerife) is as tall and a third
+  // as wide, and at the patch's share would be a wedge: so each island is eased by its own shape too, where the
+  // islands' file says what that is (terrain.js: markIsles).
+  if (one) { if (one.ease === undefined) one.ease = Math.min(q.ease, ISLE_STEEP * one.reach * PLANET_R / 6371.0088 / Math.max(one.top * EARTH_UP, 1e-6)); return one.ease; }
+  return q.ease;
+}
+function earthLand(p){
+  const m = terra.earth.height(p[0], p[1], -p[2]);   // (-z: see realUv)
+  if (m <= 0) return m * EARTH_UP;
+  // The small real islands (terrain.js: finer patches of the grid) are oceanic volcanoes, steeper than any range the
+  // coarse grid can hold: drawn 25 times too tall like the rest, the steepest would stand taller than they are wide.
+  // So inside a patch the land is raised by less, by as much as keeps that island's mean slope to ISLE_SLOPE — eased
+  // in over a cell and a half from the patch's rim, which lies in the sea, so nothing steps.
+  const isle = terra.earth.hit;
+  const UP = isle ? EARTH_UP * (1 + (isleEase(isle, terra.earth.isle) - 1) * Math.min(terra.earth.deep / 1.5, 1)) : EARTH_UP;
+  const l = Math.hypot(p[0], p[1], p[2]), x = p[0] / l, y = p[1] / l, z = p[2] / l;
+  let rug = sstep(250, 2600, m), low = sstep(0, 150, m);
+  // A lake lies level. The data has it so (Titicaca is 3,810 m from shore to shore); the roughness made up here for
+  // high ground would stand ridges a third of a unit tall in the middle of it. So where the land's cover says water
+  // — on ground high enough to be given any ridges at all — there is none of it.
+  if (m > 250) { terra.earth.cover(p[0], p[1], -p[2]); const still = 1 - sstep(0.15, 0.85, terra.earth.weights[0]); rug *= still; low *= still; }
+  const h = m * UP * (1 + 0.5 * rug * (ridge3(x * 61, y * 61 + 3, z * 61) - 0.45)) + low * (0.036 * (vn3(x * 140, y * 140, z * 140 + 5) - 0.5) + 0.05 * rug * (vn3(x * 290 + 2, y * 290, z * 290) - 0.5));
+  return Math.min(Math.max(h, 0.004), planet.top - 0.02);
+}
+// Which of the made-up islands a world has room for. The real Earth has room for none: every one of them was land
+// that is not on the Earth — some of them hundreds of kilometres across, at this size — and its seas are left as
+// open as the real ones are (the real data is too coarse to hold the small islands of the real seas, and so they
+// are not there either). The made-up planet, where the real one could not be had, keeps them all.
+const spot = [0, 0, 0];
+function islandHere(v){ return real !== 1; }
+// How thick the planet's air is at a height over its sea: 1 at the sea, thinning fast, and none at all above 16.
+const AIR_TOP = 28, AIR_H = 4.4;    // where the air ends; and the height over which it thins to 1/e
+const airAt = h => h >= AIR_TOP ? 0 : Math.exp(-Math.max(h, 0) / AIR_H) * (1 - sstep(22, AIR_TOP, h));
+
+// The moon, where the real one's shape is not to be had: grey dust over rock. Bright highlands, rolling and ridged, with ranges of mountains; dark flat seas of
+// old lava (its maria), ringed by more mountains; craters of every size — great basins with flat floors and a peak
+// in the middle, bowls, and pits — the freshest of them with bright rays of thrown-out dust; winding canyons
+// (rilles) to fly along; and fields of boulders. All of it is laid out on the globe itself, not on the maps, so
+// nothing shows at the maps' seams.
+function h3(ix, iy, iz){
+  let n = Math.imul(ix, 374761393) + Math.imul(iy, 668265263) + Math.imul(iz, 1274126177);
+  n = Math.imul(n ^ (n >>> 13), 1274126177);
+  return ((n ^ (n >>> 16)) >>> 0) / 4294967296;
+}
+function vn3(x, y, z){                                // smooth value noise in space, 0..1
+  const ix = Math.floor(x), iy = Math.floor(y), iz = Math.floor(z);
+  let fx = x - ix, fy = y - iy, fz = z - iz;
+  fx = fx * fx * (3 - 2 * fx); fy = fy * fy * (3 - 2 * fy); fz = fz * fz * (3 - 2 * fz);
+  const a = h3(ix, iy, iz), b = h3(ix + 1, iy, iz), c = h3(ix, iy + 1, iz), d = h3(ix + 1, iy + 1, iz);
+  const e = h3(ix, iy, iz + 1), f = h3(ix + 1, iy, iz + 1), g = h3(ix, iy + 1, iz + 1), k = h3(ix + 1, iy + 1, iz + 1);
+  const lo = a + (b - a) * fx + (c + (d - c) * fx - a - (b - a) * fx) * fy, hi = e + (f - e) * fx + (g + (k - g) * fx - e - (f - e) * fx) * fy;
+  return lo + (hi - lo) * fz;
+}
+const ridge3 = (x, y, z) => { const n = 1 - Math.abs(2 * vn3(x, y, z) - 1); return n * n; };   // ridged noise: 1 along its crests
+const craters = [], rilles = [];
+{
+  let sd = 0x51f15e;
+  const r = () => { sd = (Math.imul(sd ^ (sd >>> 15), 2246822519) + 0x9e3779b9) | 0; return ((sd ^ (sd >>> 13)) >>> 0) / 4294967296; };
+  const anyWay = () => { const y = 2 * r() - 1, a = 6.2832 * r(), q = Math.sqrt(1 - y * y); return [q * Math.cos(a), y, q * Math.sin(a)]; };
+  for (let i = 0; i < 250; i++) {
+    const d = anyWay(), u = r(), big = i < 5, mid = i < 34;
+    const rad = big ? 0.20 + 0.12 * u : mid ? 0.075 + 0.085 * u : 0.030 + 0.034 * u * u;   // its radius, as an angle at the moon's centre: basins 4 to 6.5 units across the half, bowls 1.5 to 3.3, pits 0.6 to 1.3
+    const deep = MOON_R * rad * (big ? 0.075 : mid ? 0.18 : 0.28) * (0.8 + 0.4 * r());
+    const fresh = !big && i % 21 === 7 && rad > 0.036;                         // a young one: it still has its rays
+    const e1 = norm(cross(d, Math.abs(d[1]) < 0.9 ? [0, 1, 0] : [1, 0, 0])), e2 = cross(d, e1);
+    craters.push({ d, rad, cos: Math.cos(Math.min(3, rad * (fresh ? 7.5 : 1.7))), deep, rim: (big ? 0.50 : 0.42) * deep,
+      flat: big ? 0.50 : mid ? 0.22 : 0,                                       // how much of it is level floor
+      peak: big ? 0.55 * deep : mid && rad > 0.11 ? 0.40 * deep : 0,           // the mountain in its middle
+      fresh, e1, e2, rays: 7 + Math.floor(6 * r()), ph: 6.2832 * r() });
+  }
+  // Rilles: each runs along a great circle from a place (a) toward another (b), winding from side to side of it.
+  // len: its length, w: half its width, amp: how far it winds (all angles at the moon's centre); deep: its depth.
+  for (let i = 0; i < 7; i++) {
+    const a = anyWay(), b = norm(cross(cross(a, anyWay()), a)), great = i === 0;
+    rilles.push({ a, b, n: cross(a, b), len: great ? 2.3 : 0.7 + 0.9 * r(), w: great ? 0.060 : 0.026 + 0.012 * r(), amp: great ? 0.10 : 0.05 + 0.05 * r(),
+      f: great ? 5.5 : 9 + 6 * r(), ph: 6.2832 * r(), deep: great ? 1.25 : 0.6 + 0.3 * r() });
+  }
+}
+const MOON_TOP = 2.2;               // nothing on the moon stands higher than this over its datum
+// The real Moon's heights, read smoothly. /terrain.js reads them in straight lines from point to point (a point
+// every sixth of a unit), which from far off is all that is wanted; close to, every line between two points is a
+// crease in the ground. This reads the same points as a smooth surface through them (Catmull and Rom's curve), at
+// a place in one of the Moon's own maps (f: the face; x, z: from its middle), in metres. Each of the Moon's maps is
+// one face of the data's grid, turned or mirrored: which, and how, is found once by asking where three places are
+// (moonGrid), and checked against /terrain.js's own reading; if it does not agree the straight-line reading is kept.
+let moonMaps = null;
+function moonGrid(){
+  const G = terra.moon.grids.height, n = G.n, w = G.w, H = G.data, q = [0, 0, 0];
+  const at = (f, x, z) => {                             // (where /terrain.js looks for a place: it keeps this to itself)
+    onGlobe(moon, faceX(f) + x, SEA, z, q); const X = q[0], Y = q[1], Z = -q[2], ax = Math.abs(X), ay = Math.abs(Y), az = Math.abs(Z); let g, u, v;
+    if (ax >= ay && ax >= az) { if (X > 0) { g = 0; u = -Z / X; v = Y / X; } else { g = 1; u = -Z / X; v = -Y / X; } }
+    else if (ay >= az) { if (Y > 0) { g = 2; u = X / Y; v = -Z / Y; } else { g = 3; u = -X / Y; v = -Z / Y; } }
+    else if (Z > 0) { g = 4; u = X / Z; v = Y / Z; } else { g = 5; u = X / Z; v = -Y / Z; }
+    return [g, (Math.atan(u) * 2 / Math.PI + 0.5) * n, (Math.atan(v) * 2 / Math.PI + 0.5) * n];
+  };
+  const maps = [];
+  for (let f = 0; f < 6; f++) { const o = at(f, 0, 0), a = at(f, 4, 0), b = at(f, 0, 4); maps.push({ o: o[0] * (n + 1), s0: o[1], t0: o[2], sx: (a[1] - o[1]) / 4, sz: (b[1] - o[1]) / 4, tx: (a[2] - o[2]) / 4, tz: (b[2] - o[2]) / 4 }); }
+  const M = { maps, n, w, H };
+  for (let k = 0; k < 60; k++) {                         // at the data's own points both readings give the data: at sixty of them, do they?
+    const f = k % 6, x = (Math.floor(h3(k, 3, 7) * (n + 1)) / n - 0.5) * 2 * moon.half, z = (Math.floor(h3(k, 5, 1) * (n + 1)) / n - 0.5) * 2 * moon.half;
+    onGlobe(moon, faceX(f) + x, SEA, z, q);
+    if (Math.abs(moonSmooth(f, x, z, M) - terra.moon.height(q[0], q[1], -q[2])) > 0.5) return null;
+  }
+  return M;
+}
+const curve = (a, b, c, d, t) => b + 0.5 * t * (c - a + t * (2 * a - 5 * b + 4 * c - d + t * (3 * (b - c) + d - a)));
+function moonSmooth(f, x, z, M){
+  const m = M.maps[f], n = M.n, w = M.w, H = M.H, sv = m.s0 + m.sx * x + m.sz * z, tv = m.t0 + m.tx * x + m.tz * z;
+  const i = clamp(Math.floor(sv), 0, n - 1), j = clamp(Math.floor(tv), 0, n - 1), fx = sv - i, fy = tv - j, i0 = m.o + (i > 0 ? i - 1 : 0), i1 = m.o + i, i3 = m.o + (i < n - 1 ? i + 2 : n);
+  const j0 = (j > 0 ? j - 1 : 0) * w, j1 = j * w, j2 = j1 + w, j3 = (j < n - 1 ? j + 2 : n) * w;
+  return curve(curve(H[j0 + i0], H[j0 + i1], H[j0 + i1 + 1], H[j0 + i3], fx), curve(H[j1 + i0], H[j1 + i1], H[j1 + i1 + 1], H[j1 + i3], fx),
+               curve(H[j2 + i0], H[j2 + i1], H[j2 + i1 + 1], H[j2 + i3], fx), curve(H[j3 + i0], H[j3 + i1], H[j3 + i1 + 1], H[j3 + i3], fx), fy);
+}
+// The moon's ground at the place under p (from its centre): its height, as the maps give heights. Leaves
+// moonLand.rim, .floor, .mare and .ray: how much of a crater's rim the place is, how deep in a crater's bowl or a
+// canyon, how much of a sea of lava, and how bright with a young crater's rays (each 0..1).
+// (Given the place in the Moon's maps as well — f, mx, mz — the real Moon's shape is read smoothly: see moonSmooth.
+// That is the ground close to; from far off, and for the ground built to be seen from far off, it is not asked for.
+// plain: without the finest of its roughness, which only ground with a corner every twentieth of a unit can hold.)
+function moonLand(p, f, mx, mz, plain){
+  const l = Math.hypot(p[0], p[1], p[2]), x = p[0] / l, y = p[1] / l, z = p[2] / l;
+  if (real === 1) {                                    // the real Moon: its own shape, and the fine roughness of its dust
+    const rough = vn3(x * 23, y * 23 + 4, z * 23) - 0.5;
+    if (f !== undefined && (Math.abs(mx) > moon.half || Math.abs(mz) > moon.half)) { inMap(moon, p); f = inMap.f; mx = inMap.x - faceX(f); mz = inMap.z; }   // (a place past the edge of its map: on the map it is in)
+    let h = (f !== undefined && moonMaps ? moonSmooth(f, mx, mz, moonMaps) : terra.moon.height(x, y, -z)) * MOON_UP + 0.045 * rough + (plain ? 0 : 0.02 * (vn3(x * 61 + 3, y * 61, z * 61) - 0.5)), rim = 0, floor = 0;
+    // …and the small craters the real thing's picture is too coarse to hold (it has a point every 14 km): pits 7 to
+    // 14 km across the half, as the real Moon is covered with — one to a cell of a grid, where a cell has one. Nothing
+    // made up is big enough to be taken, from orbit, for a crater that has a name.
+    const S = 34, gx = x * S, gy = y * S, gz = z * S, ix = Math.floor(gx), iy = Math.floor(gy), iz = Math.floor(gz);
+    if (h3(ix, iy, iz) < 0.6) {
+      const r0 = 0.14 + 0.13 * h3(ix + 7, iy + 3, iz + 11), room = 1 - 2 * r0;
+      const q = Math.hypot(gx - ix - 0.5 - (h3(ix + 1, iy + 5, iz + 2) - 0.5) * room, gy - iy - 0.5 - (h3(ix + 4, iy + 1, iz + 9) - 0.5) * room, gz - iz - 0.5 - (h3(ix + 8, iy + 6, iz + 3) - 0.5) * room) / r0;
+      if (q < 1.7) {
+        const deep = MOON_R * r0 / S * 0.34, e = Math.exp(-(q - 1) * (q - 1) / 0.035);
+        if (q < 1) { const t2 = q * q, t4 = t2 * t2; h += deep * (0.5 * (t2 + t4 * t2) - 1) + 0.4 * deep * t4 * t4; floor = 1 - t2; rim = e; }
+        else { h += 0.4 * deep * e; rim = e; }
+      }
+    }
+    moonLand.rim = rim; moonLand.floor = floor; moonLand.mare = 0; moonLand.ray = 0;
+    return SEA + Math.min(h, MOON_TOP);
+  }
+  // the seas, and the highlands between them
+  const m0 = vn3(x * 1.25 + 7.3, y * 1.25 + 1.1, z * 1.25 + 4.7) + 0.22 * (vn3(x * 3.1, y * 3.1 + 9, z * 3.1) - 0.5), mare = sstep(0.585, 0.645, m0);
+  const range = sstep(0.42, 0.70, vn3(x * 1.9 + 11, y * 1.9, z * 1.9 + 5));   // where the mountains are
+  const shore = Math.exp(-(m0 - 0.575) * (m0 - 0.575) / 0.0016);              // the edge of a sea: its ring of mountains
+  let h = 0.55 * (vn3(x * 2.3 + 3, y * 2.3, z * 2.3) - 0.5) + 0.26 * (vn3(x * 6.1, y * 6.1 + 5, z * 6.1) - 0.5)
+        + (0.75 * range + 0.55 * shore) * ridge3(x * 3.4 + 2, y * 3.4 + 7, z * 3.4) + (0.16 + 0.30 * range + 0.26 * shore) * ridge3(x * 8.3, y * 8.3 + 1, z * 8.3 + 6)
+        + 0.10 * (vn3(x * 17, y * 17, z * 17 + 2) - 0.5) + 0.045 * (vn3(x * 41 + 3, y * 41, z * 41) - 0.5);
+  if (mare > 0) h += (-0.42 + 0.05 * ridge3(x * 5.7 + 3, y * 5.7, z * 5.7 + 8) + 0.03 * (vn3(x * 23, y * 23 + 4, z * 23) - 0.5) - h) * mare;   // lava: low and level, wrinkled a little
+  let rim = 0, floor = 0, ray = 0;
+  for (const c of rilles) {
+    const cn = x * c.n[0] + y * c.n[1] + z * c.n[2];
+    if (Math.abs(cn) > c.w + 1.5 * c.amp) continue;
+    const al = Math.atan2(x * c.b[0] + y * c.b[1] + z * c.b[2], x * c.a[0] + y * c.a[1] + z * c.a[2]);
+    if (al < 0 || al > c.len) continue;
+    const u = Math.abs(cn - c.amp * (Math.sin(al * c.f + c.ph) + 0.4 * Math.sin(al * c.f * 2.3 + 1.7 * c.ph))) / c.w;
+    if (u > 1.6) continue;
+    const end = sstep(0, 0.10, al) * sstep(c.len, c.len - 0.10, al), cut = (1 - sstep(0.50, 1.0, u)) * end;   // a level floor between steep walls
+    h += -c.deep * cut + 0.10 * c.deep * end * Math.exp(-(u - 1.12) * (u - 1.12) / 0.03);
+    floor = Math.max(floor, cut);
+  }
+  for (const c of craters) {
+    const cs = x * c.d[0] + y * c.d[1] + z * c.d[2];
+    if (cs < c.cos) continue;
+    const q = Math.acos(Math.min(1, cs)) / c.rad;      // 0 at its middle, 1 on its rim
+    if (q < 1) {                                       // a bowl, steep under the rim, its floor smoother than the ground about
+      const t = c.flat ? Math.max(q - c.flat, 0) / (1 - c.flat) : q, t2 = t * t, t4 = t2 * t2;
+      h = h * (0.25 + 0.75 * t4) + c.deep * (0.5 * (t2 + t4 * t2) - 1) + c.rim * t4 * t4;
+      if (c.peak) h += c.peak * Math.exp(-q * q / 0.016) * (0.75 + 0.5 * vn3(x * 31, y * 31, z * 31));
+      floor = Math.max(floor, 1 - t2); rim *= t4;
+    }
+    const e = Math.exp(-(q - 1) * (q - 1) / 0.035);
+    if (q >= 1) h += c.rim * e;                         // and a raised rim, falling away outside
+    rim = Math.max(rim, e);
+    if (c.fresh) {                                     // its rays: streaks of bright dust thrown out all round, thinning with distance
+      const az = Math.atan2(x * c.e2[0] + y * c.e2[1] + z * c.e2[2], x * c.e1[0] + y * c.e1[1] + z * c.e1[2]);
+      const streak = Math.pow(0.5 + 0.5 * Math.cos(az * c.rays + c.ph + 1.6 * Math.sin(az * 3 + c.ph)), 4);
+      ray = Math.max(ray, q < 1.15 ? 0.75 : (0.25 + 0.75 * streak) * Math.exp(-(q - 1.15) / (1.2 + 1.6 * streak)));
+    }
+  }
+  moonLand.rim = rim; moonLand.floor = floor; moonLand.mare = mare * (1 - 0.6 * rim); moonLand.ray = ray;
+  return SEA + Math.min(h, MOON_TOP);
+}
+// The Moon's ground close to, once its craters are in (moon.fx: see tendMoon): its real shape read smoothly, and on
+// it the craters large enough to be ground — four hundredths of a unit across and up; smaller ones are only drawn.
+// This is what the ship stands on, and what is drawn near it (buildTile). p: the place, from the Moon's centre;
+// f, x, z: the same place in its maps, from the middle of its face.
+const moonNear = (f, x, z, p) => moonLand(p, f, x, z) + moon.fx.height(f, x, z);
+// Which way that ground faces at a place, as a chunk of the Moon's ground is told it (a chunk has a corner every
+// fifth of a unit, and joins them flat: its own corners would give it the normals of a crumpled sheet, since the
+// real points lie a sixth of a unit apart and fall between them anyhow). The smooth ground's own lie, measured
+// across a fifth of a unit, without the finest roughness. Leaves it in out, as a map has normals (x, up, z).
+const tiltP = [0, 0, 0];
+function moonTilt(f, x, z, out){
+  const X = faceX(f), h = (a, b) => moonLand(onGlobe(moon, X + a, SEA, b, tiltP), f, a, b, true);
+  const nx = h(x - 0.1, z) - h(x + 0.1, z), nz = h(x, z - 0.1) - h(x, z + 0.1), l = Math.hypot(nx, 0.2, nz);
+  out[0] = nx / l; out[1] = 0.2 / l; out[2] = nz / l; return out;
+}
+// Boulders: loose rocks lying in fields here and there on the moon. Each is its own place in a map — one to a
+// small square of it, where there is one. rockIn(): the rock of the square (i, j) of a face's map, or null;
+// leaves rockIn.x, .z (its middle) and .s (its size).
+const ROCK_CELL = 0.3;
+function rockIn(f, i, j){
+  const u = h3(i, j, 977 + f);
+  if (u > 0.4) return false;
+  const x = (i + 0.2 + 0.6 * h3(i, j, 31 + f)) * ROCK_CELL, z = (j + 0.2 + 0.6 * h3(i, j, 57 + f)) * ROCK_CELL;
+  if (Math.abs(x) > moon.half - 0.5 || Math.abs(z) > moon.half - 0.5) return false;
+  const F = FACES[f], ta = Math.tan(x / MOON_R), tb = Math.tan(z / MOON_R), l = Math.hypot(ta, tb, 1);
+  const dx = (F[0][0] * ta + F[1][0] * tb + F[2][0]) / l, dy = (F[0][1] * ta + F[1][1] * tb + F[2][1]) / l, dz = (F[0][2] * ta + F[1][2] * tb + F[2][2]) / l;
+  const field = sstep(0.60, 0.74, vn3(dx * 7.1 + 9, dy * 7.1 + 2, dz * 7.1));   // the fields they lie in
+  if (u > 0.4 * field) return false;
+  const v = h3(i, j, 113 + f);
+  rockIn.x = faceX(f) + x; rockIn.z = z; rockIn.s = 0.014 + 0.062 * v * v * v;
+  return true;
+}
+// How high a boulder stands over the moon's ground at a place in its maps (0 where there is none).
+const rockTops = new Map();
+function rockTop(r){                                  // how high the boulder moonBoulder draws for r stands over its foot: its highest corner
+  let top = rockTops.get(r.n);
+  if (top === undefined) {
+    const squat = 0.55 + 0.35 * h3(r.n, 7, 91); top = 0;
+    for (let k = 0; k < 12; k++) top = Math.max(top, ROCK_V[k][1] * (0.62 + 0.70 * h3(r.n * 13 + k, 1, 401)) * squat + 0.22);
+    if (rockTops.size > 4000) rockTops.clear();
+    rockTops.set(r.n, top);
+  }
+  return top * r.s;
+}
+function rockAt(mx, mz, f){
+  const lx = mx - faceX(f);
+  let top = 0;
+  if (moon.fx) {                                       // (the Moon's close ground has boulders of its own, where its craters and its slopes would leave them: the large ones are solid — see /airless.js)
+    const c = 2 * moon.half / moon.fx.rocks[0].cells, i0 = Math.floor((lx + moon.half) / c - 0.5), j0 = Math.floor((mz + moon.half) / c - 0.5);
+    for (let j = j0; j <= j0 + 1; j++) for (let i = i0; i <= i0 + 1; i++) {
+      const r = moon.fx.rock(f, 0, i, j);
+      if (!r) continue;
+      const d2 = (lx - r.x) * (lx - r.x) + (mz - r.z) * (mz - r.z), wide = 0.85 * r.s;
+      if (d2 < wide * wide) top = Math.max(top, 0.92 * rockTop(r) * Math.sqrt(1 - d2 / (wide * wide)));   // (a dome as high as the boulder drawn there is: see moonBoulder, whose corners rockTop goes through)
+    }
+    return top;
+  }
+  const i0 = Math.floor(lx / ROCK_CELL - 0.5), j0 = Math.floor(mz / ROCK_CELL - 0.5);
+  for (let j = j0; j <= j0 + 1; j++) for (let i = i0; i <= i0 + 1; i++) {
+    if (!rockIn(f, i, j)) continue;
+    const d2 = (mx - rockIn.x) * (mx - rockIn.x) + (mz - rockIn.z) * (mz - rockIn.z), s = rockIn.s;
+    if (d2 < s * s) top = Math.max(top, 0.8 * s * Math.sqrt(1 - d2 / (s * s)));
+  }
+  return top;
+}
+// ── The sea and the islands ─────────────────────────────────────────────────
+// Under the clouds: a shallow, mirror-bright tropical sea with a flat island
+// here and there — coral sand, rough grass that the wind crosses in waves,
+// coconut and fan palms that sway, banana, hibiscus and bougainvillea. The
+// colours, the way the grass and the trees answer the wind, the sea's optics
+// and the painted turf are carried over from an earlier project; the plants are
+// rebuilt here as small faceted models. Everything is made up as you fly.
+// Heights are in the sky's units (the cloud layer starts at BASE).
+const ISLE = 13;                   // one island at most to each square of this side
+function h2(ix, iz){
+  let n = Math.imul(ix, 374761393) + Math.imul(iz, 668265263);
+  n = Math.imul(n ^ (n >>> 13), 1274126177);
+  return ((n ^ (n >>> 16)) >>> 0) / 4294967296;
+}
+function vn(x, z){                                   // smooth value noise, 0..1
+  const ix = Math.floor(x), iz = Math.floor(z);
+  let fx = x - ix, fz = z - iz;
+  fx = fx * fx * (3 - 2 * fx); fz = fz * fz * (3 - 2 * fz);
+  const a = h2(ix, iz), b = h2(ix + 1, iz), c = h2(ix, iz + 1), d = h2(ix + 1, iz + 1);
+  return a + (b - a) * fx + (c - a) * fz + (a - b - c + d) * fx * fz;
+}
+const SHOAL = 2.3;                                    // an island's shallows reach this far offshore
+// Islands. No two are alike: in size, from a rock in the sea to a great island with mountains in the clouds; in
+// shape, round, long, or a ring round a lagoon; in the lie of their land; and in what grows on them.
+const BAR = 0, CAY = 1, MEADOW = 2, JUNGLE = 3, BLOOM = 4, GROVES = 5, VOLCANO = 6, KARST = 7, HIGHLAND = 8, SKERRY = 9, GREAT = 10;
+const FLAT = 0, ROLLING = 1, HILLS = 2, MOUNTAIN = 3, CONE = 4, TOWERS = 5, PLATEAU = 6, STACK = 7;       // the lie of the land
+// By kind: where the turf begins (units inland) · how much canopy shades the ground · how much of it is in flower ·
+// its stone (0: coral sand and pale limestone; 1: black sand and basalt)
+const GROWTH = [[2.55, 0, 0, 0], [0.50, 0.15, 0, 0], [0.22, 0.05, 0.15, 0], [0.26, 1, 0, 0], [0.24, 0.30, 1, 0], [0.24, 0.50, 0.1, 0],
+                [0.45, 0.30, 0.05, 1], [0.16, 0.85, 0, 0], [0.14, 0.12, 0.10, 0], [2.55, 0, 0, 1], [0.28, 0.85, 0.05, 0]];
+const LAND_TOP = SEA + 3.7;                         // nothing stands higher than this: its summits are in the cloud deck
+const GREATS = 52;                                  // one great island at most to each square of this side
+const isles = new Map(), greats = new Map();
+// The six maps are separate squares of sea: an island is part of the world only if it lies, shallows and all,
+// inside one of them — so the seams between the faces are open water.
+function inFace(v){ const f = Math.floor(v.x / PITCH + 3), m = v.ext + SHOAL + 1.5; return f >= 0 && f < 6 && Math.abs(v.x - faceX(f)) + m < planet.half && Math.abs(v.z) + m < planet.half; }
+function isleOf(cx, cz){
+  const key = (cx + 32768) * 65536 + cz + 32768;
+  let v = isles.get(key);
+  if (v === undefined) {
+    v = null;
+    // Islands come in groups, with open water between the groups.
+    if (h2(cx * 7 + 3, cz * 13 - 5) < 0.08 + 0.72 * sstep(0.30, 0.72, vn(cx * 0.21 + 40, cz * 0.21 + 7))) {
+      const u = h2(cx + 91, cz - 37), w = h2(cx - 17, cz + 29), w2 = h2(cx + 67, cz + 23), k = Math.floor(8 * h2(cx + 53, cz + 71));
+      let r, kind, form = FLAT, rise = 0;
+      if (u < 0.25)      { r = 0.45 + 0.50 * w; kind = [BAR, BAR, CAY, CAY, CAY, SKERRY, SKERRY, SKERRY][k]; }   // a sandbar, a cay with a few palms, or a rock
+      else if (u < 0.54) { r = 1.10 + 1.20 * w; kind = [CAY, MEADOW, BLOOM, GROVES, MEADOW, GROVES, HIGHLAND, SKERRY][k]; }
+      else if (u < 0.84) { r = 2.50 + 2.10 * w; kind = [MEADOW, JUNGLE, BLOOM, GROVES, VOLCANO, KARST, HIGHLAND, JUNGLE][k]; }
+      else               { r = 5.50 + 3.00 * w; kind = [JUNGLE, JUNGLE, GROVES, MEADOW, VOLCANO, KARST, HIGHLAND, VOLCANO][k]; }   // a long island
+      if (kind === SKERRY)        { form = STACK; r = 0.50 + 0.55 * w; rise = 0.45 + 0.95 * w2; }
+      else if (kind === MEADOW)   { form = ROLLING; rise = 0.12 + 0.05 * r; }
+      else if (kind === BLOOM || kind === GROVES) { if (r > 2.4) { form = ROLLING; rise = 0.08 + 0.035 * r; } }
+      else if (kind === JUNGLE)   { form = HILLS; rise = 0.25 + 0.16 * r; }
+      else if (kind === VOLCANO)  { form = CONE; rise = Math.min(0.55 + 0.30 * r, 3.0); }
+      else if (kind === KARST)    { form = TOWERS; rise = 0.75 + 0.65 * w2; }
+      else if (kind === HIGHLAND) { form = PLATEAU; rise = 0.30 + 0.10 * r; }
+      const turn = 6.2832 * h2(cx + 7, cz - 3), long = kind === VOLCANO ? 1 + 0.2 * w2 : 1 + (r > 5 ? 0.3 : 0.9) * Math.pow(h2(cx - 61, cz + 13), 1.5), wob = 0.22 + 0.50 * h2(cx + 31, cz - 59);
+      v = {
+        x: (cx + 0.5 + 0.40 * (h2(cx + 11, cz + 5) - 0.5)) * ISLE, z: (cz + 0.5 + 0.40 * (h2(cx - 23, cz + 47) - 0.5)) * ISLE,
+        r, kind, form, rise, growth: GROWTH[kind], seed: 40 * h2(cx + 5, cz + 77), cos: Math.cos(turn), sin: Math.sin(turn), long, wob,
+        lagoon: r > 2.2 && form <= ROLLING && kind !== MEADOW && h2(cx + 19, cz + 43) < 0.36 ? 0.42 + 0.20 * h2(cx - 5, cz - 9) : 0,   // a ring: how much of it is lagoon
+        bay: 0,
+      };
+      v.ext = v.r * (1.13 + 0.5 * wob) * long + 0.2;                              // nothing of it lies further from its centre than this
+    }
+    if (v && !(inFace(v) && islandHere(v))) v = null;
+    if (real) isles.set(key, v);                       // (not kept until it is known which world this is)
+  }
+  return v;
+}
+// And here and there a great island: many times the size of the others, with bays, a coastal plain, and mountains.
+function greatOf(gx, gz){
+  const key = (gx + 32768) * 65536 + gz + 32768;
+  let v = greats.get(key);
+  if (v === undefined) {
+    v = null;
+    if (h2(gx * 5 - 11, gz * 9 + 4) < 0.30) {
+      const w = h2(gx + 3, gz + 8), w2 = h2(gx - 14, gz + 21), turn = 6.2832 * h2(gx + 41, gz - 6), r = 11 + 10 * w, long = 1 + 0.3 * h2(gx - 9, gz - 17), wob = 0.30 + 0.30 * h2(gx + 2, gz + 55);
+      v = {
+        x: (gx + 0.5 + 0.30 * (h2(gx + 13, gz - 2) - 0.5)) * GREATS, z: (gz + 0.5 + 0.30 * (h2(gx - 5, gz + 31) - 0.5)) * GREATS,
+        r, kind: GREAT, form: MOUNTAIN, rise: 2.3 + 1.2 * w2, growth: GROWTH[GREAT], seed: 40 * h2(gx + 15, gz + 7), cos: Math.cos(turn), sin: Math.sin(turn), long, wob,
+        lagoon: 0, bay: 0.22 * r,                                                 // how deep its bays cut
+      };
+      v.ext = v.r * (1.13 + 0.5 * wob) * long + 0.5 * v.bay + 0.2;
+    }
+    if (v && (real === 1 || !inFace(v))) v = null;
+    if (real) greats.set(key, v);
+  }
+  return v;
+}
+// How far inland of one island's shore a spot is (+), or how far off it (−).
+function isleDist(s, x, z){
+  const dx = x - s.x, dz = z - s.z, qx = (dx * s.cos + dz * s.sin) / s.long, qz = dz * s.cos - dx * s.sin;
+  const dist = Math.hypot(qx, qz) || 1e-6, ux = qx / dist, uz = qz / dist;
+  const wander = s.wob * (vn(ux * 1.5 + s.seed, uz * 1.5 - s.seed) - 0.5) + 0.16 * (vn(ux * 4.3 - s.seed, uz * 4.3 + s.seed) - 0.5)
+               + 0.05 * (vn(ux * 11 + s.seed, uz * 11 + s.seed) - 0.5);
+  let d = s.r * (1 + wander) - dist;
+  if (s.bay) d += s.bay * (vn(x * 0.30 + s.seed, z * 0.30) - 0.5) + 0.5 * (vn(x * 1.1, z * 1.1 + s.seed) - 0.5);
+  return s.lagoon ? Math.min(d, dist - s.r * s.lagoon * (1 + 0.6 * wander)) : d;
+}
+// Every island that reaches into a rectangle, shallows and all.
+function islesIn(x0, z0, x1, z1){
+  const out = [], m = SHOAL + 0.5, take = s => { if (s && s.x + s.ext + m > x0 && s.x - s.ext - m < x1 && s.z + s.ext + m > z0 && s.z - s.ext - m < z1) out.push(s); };
+  for (let j = Math.floor((z0 - 20) / ISLE); j <= Math.floor((z1 + 20) / ISLE); j++) for (let i = Math.floor((x0 - 20) / ISLE); i <= Math.floor((x1 + 20) / ISLE); i++) take(isleOf(i, j));
+  for (let j = Math.floor((z0 - 46) / GREATS); j <= Math.floor((z1 + 46) / GREATS); j++) for (let i = Math.floor((x0 - 46) / GREATS); i <= Math.floor((x1 + 46) / GREATS); i++) take(greatOf(i, j));
+  return out;
+}
+// How far inland a spot is (+) or how far offshore (−), in units, of the islands in a list. Leaves shore.isle, the island it is measured from.
+function shoreOf(list, x, z){
+  let best = -9; shore.isle = null;
+  for (const s of list) {
+    if (Math.abs(x - s.x) > s.ext + SHOAL || Math.abs(z - s.z) > s.ext + SHOAL) continue;
+    const d = isleDist(s, x, z);
+    if (d > best) { best = d; shore.isle = s; }
+  }
+  return best;
+}
+const around = new Map();                           // the islands about each 8-unit square, as asked for
+function shore(x, z){
+  const cx = Math.floor(x / 8), cz = Math.floor(z / 8), key = (cx + 32768) * 65536 + cz + 32768;
+  let list = around.get(key);
+  if (!list) { if (around.size > 600) around.clear(); list = islesIn(cx * 8, cz * 8, cx * 8 + 8, cz * 8 + 8); if (real) around.set(key, list); }
+  return shoreOf(list, x, z);
+}
+// The lie of an island's land: how high a spot stands above the sea, d inland of its shore.
+const fb = (x, z) => 0.5 * vn(x, z) + 0.3 * vn(x * 2.1 + 5, z * 2.1 - 3) + 0.2 * vn(x * 4.3 - 7, z * 4.3 + 2);
+const ridge = (x, z) => { let s = 0, a = 0.55, f = 1; for (let i = 0; i < 3; i++) { const n = 1 - Math.abs(2 * vn(x * f + 17 * i, z * f - 9 * i) - 1); s += a * n * n; a *= 0.5; f *= 2.1; } return s; };   // sharp crests
+function relief(s, x, z, d){
+  const beach = 0.004 + 0.05 * sstep(0, 0.42, d);
+  let h;
+  switch (s.form) {
+    case ROLLING:  h = s.rise * sstep(0.3, 2.2, d) * (0.25 + 0.75 * fb(x * 0.6 + s.seed, z * 0.6)); break;                       // dunes and low hills
+    case HILLS:    h = s.rise * Math.pow(sstep(0.35, 0.55 * s.r, d), 0.8) * (0.2 + 0.8 * ridge(x * 0.33 + s.seed, z * 0.33)); break;   // ridges and valleys
+    case MOUNTAIN: h = 0.12 * sstep(0.4, 2.5, d) * fb(x * 0.7, z * 0.7)                                                          // a coastal plain, and a range behind it
+                     + s.rise * Math.pow(sstep(1.2, 0.62 * s.r, d), 1.25) * (0.28 + 0.72 * ridge(x * 0.15 + s.seed, z * 0.15)); break;
+    case CONE: {                                                                                                                 // a volcano: a cone, with a crater in its top
+      const dx = x - s.x, dz = z - s.z, rho = Math.hypot((dx * s.cos + dz * s.sin) / s.long, dz * s.cos - dx * s.sin) / s.r;
+      const cone = Math.pow(Math.max(0, 1 - 1.12 * rho), 1.5), bowl = rho < 0.17 ? 0.42 * (1 - rho / 0.17) * (1 - rho / 0.17) : 0;
+      h = s.rise * sstep(0.15, 1.0, d) * (cone * (0.86 + 0.14 * ridge(x * 0.7, z * 0.7 + s.seed)) - bowl * cone); break;
+    }
+    case TOWERS: {                                                                                                               // limestone towers, sheer-sided, on a low floor
+      const G = 1.7, gx = Math.floor(x / G), gz = Math.floor(z / G), q0 = 1 + 0.25 * (vn(x * 2.3, z * 2.3) - 0.5);
+      h = 0;
+      for (let j = -1; j <= 1; j++) for (let i = -1; i <= 1; i++) {
+        const cx = gx + i, cz = gz + j;
+        if (h2(cx * 3 + 1, cz * 5 + 2) < 0.36) continue;
+        const tr = 0.42 + 0.45 * h2(cx + 31, cz + 17), q = Math.hypot(x - (cx + 0.2 + 0.6 * h2(cx + 9, cz - 4)) * G, z - (cz + 0.2 + 0.6 * h2(cx - 6, cz + 13)) * G) * q0;
+        if (q < tr) h = Math.max(h, (0.5 + 0.5 * h2(cx - 11, cz + 3)) * (1 - sstep(tr * 0.55, tr, q)));
+      }
+      h = 0.04 * sstep(0.4, 1.5, d) + s.rise * h * (0.92 + 0.08 * vn(x * 3, z * 3)) * sstep(0.05, 0.45, d); break;
+    }
+    case PLATEAU: {                                                                                                              // a tableland: cliffs behind a narrow shore
+      const edge = 0.18 + 0.50 * vn(x * 0.5 + s.seed, z * 0.5);
+      h = s.rise * sstep(edge, edge + 0.22, d) * (0.78 + 0.22 * fb(x * 0.5, z * 0.5 + s.seed)) + 0.3 * s.rise * sstep(1.5, 4.0, d) * ridge(x * 0.4, z * 0.4 + s.seed); break;
+    }
+    case STACK:    return Math.min(0.004 + s.rise * Math.pow(sstep(0, 0.34, d), 0.7) * (0.75 + 0.25 * vn(x * 2.5, z * 2.5)), LAND_TOP - SEA);   // a rock standing out of the sea
+    default:       h = 0.03 * sstep(0.5, 1.8, d) * vn(x * 0.9 + 3, z * 0.9) + 0.05 * sstep(1.5, 4.5, d);                          // flat: a low rise inland and no more
+  }
+  return Math.min(beach + h, LAND_TOP - SEA);
+}
+// Ground height at (x, z): an island's, or the sea's. Leaves land.d, the spot's shore(), and land.isle.
+function land(x, z){
+  const d = land.d = shore(x, z); land.isle = shore.isle;
+  return d <= 0 ? SEA : SEA + relief(shore.isle, x, z, d);
+}
+
+// Plants. Each kind of plant is modelled once, in a few shapes of its own, standing at the origin (the library: see
+// MAKERS), and every plant of the land is one of those shapes drawn where it stands, turned and sized its own way.
+// Each corner of a model: position, normal, colour (linear), how far the wind carries it, how much it flutters, its
+// rank, where it comes from, and what it is.
+// Rank is what a plant shows of itself by distance (see PLANT_VS). 0: there from any distance. More than 0: detail,
+// which is not there from far off and grows, from where it comes from, as the ship comes near — the higher the
+// rank the nearer. Less than 0: the plain form that stands for the detail from far off (a crown's lumps, a
+// spruce's cones), which draws in toward where it comes from, by that share, as the detail grows over it, and
+// goes dark: it is then the shade inside the crown.
+// What it is: 0 nothing in particular; 5 a face of a closed lump of leaf (its far side is not drawn); 3 a petal (white: it takes its plant's colour of flower; it rides out from
+// where it comes from as the crown's detail grows under it); 4 needles, which snow can lie on.
+const mixc = (a, b, t) => [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t, a[2] + (b[2] - a[2]) * t];
+const VEG = { a: new Float32Array(16 * 3 * 1600), n: 0, kind: 0, rank: 0, from: null };     // where a model is written as it is made (from: where the three corners of the next triangles come from; null: from where they are)
+function leaf(out, a, b, c, col, bend, flut){           // one flat triangle; flut: flutter at each corner
+  if (out.n + 48 > out.a.length) return;
+  const ux = b[0] - a[0], uy = b[1] - a[1], uz = b[2] - a[2], vx = c[0] - a[0], vy = c[1] - a[1], vz = c[2] - a[2];
+  let nx = uy * vz - uz * vy, ny = uz * vx - ux * vz, nz = ux * vy - uy * vx;
+  const l = Math.hypot(nx, ny, nz) || 1, o = out.a; nx /= l; ny /= l; nz /= l;
+  let n = out.n;
+  for (let i = 0; i < 3; i++) {
+    const p = i === 0 ? a : i === 1 ? b : c, f = out.from ? out.from[i] : p;
+    o[n++] = p[0]; o[n++] = p[1]; o[n++] = p[2]; o[n++] = nx; o[n++] = ny; o[n++] = nz; o[n++] = col[0]; o[n++] = col[1]; o[n++] = col[2];
+    o[n++] = bend[i]; o[n++] = flut[i]; o[n++] = out.rank; o[n++] = f[0]; o[n++] = f[1]; o[n++] = f[2]; o[n++] = out.kind;
+  }
+  out.n = n;
+}
+const STILL = [0, 0, 0];
+function trunk(out, foot, y0, H, lean, r0, r1, col, sway, rnd, segs, sides){   // a stem that leans as it rises; returns its top
+  const at = f => [foot[0] + lean[0] * f * f, y0 + H * f, foot[1] + lean[1] * f * f], turn = rnd() * 6.28, step = 6.2832 / sides;
+  for (let k = 0; k < segs; k++) {
+    const f0 = k / segs, f1 = (k + 1) / segs, p0 = at(f0), p1 = at(f1), ra = r0 + (r1 - r0) * f0, rb = r0 + (r1 - r0) * f1;
+    const c = [col[0] * (k % 2 ? 0.82 : 1), col[1] * (k % 2 ? 0.82 : 1), col[2] * (k % 2 ? 0.82 : 1)];   // ringed with leaf scars
+    for (let i = 0; i < sides; i++) {
+      const a0 = turn + i * step, a1 = a0 + step;
+      const q = (p, r, a) => [p[0] + r * Math.cos(a), p[1], p[2] + r * Math.sin(a)];
+      const A = q(p0, ra, a0), B = q(p0, ra, a1), C = q(p1, rb, a1), D = q(p1, rb, a0), b0 = sway * f0 * f0, b1 = sway * f1 * f1;
+      leaf(out, A, B, C, c, [b0, b0, b1], STILL, foot); leaf(out, A, C, D, c, [b0, b1, b1], STILL, foot);
+    }
+  }
+  return at(1);
+}
+const PALM = { dark: [0.02, 0.085, 0.022], light: [0.16, 0.40, 0.05], bark: [0.30, 0.26, 0.20] };
+const FAN = { dark: [0.014, 0.07, 0.03], light: [0.10, 0.32, 0.075], bark: [0.20, 0.175, 0.14] };
+const BANANA = { dark: [0.028, 0.115, 0.02], light: [0.20, 0.46, 0.055], bark: [0.10, 0.16, 0.05] };
+const SHRUB = { dark: [0.011, 0.058, 0.017], light: [0.07, 0.25, 0.045] };
+const JUNGLE_TREE = { dark: [0.012, 0.062, 0.02], light: [0.075, 0.24, 0.04], bark: [0.21, 0.19, 0.16] };
+// (and the real Earth's own: the oaks and beeches of its temperate woods, the spruce of its taiga, the thorn trees of its savanna)
+const OAK = { dark: [0.030, 0.095, 0.028], light: [0.15, 0.30, 0.065], bark: [0.19, 0.16, 0.12] };
+const SPRUCE = { dark: [0.014, 0.055, 0.032], light: [0.050, 0.135, 0.070], bark: [0.15, 0.11, 0.08], snow: [0.80, 0.84, 0.90] };
+const THORN = { dark: [0.030, 0.080, 0.018], light: [0.17, 0.27, 0.060], bark: [0.16, 0.12, 0.085] };
+const RAIN = { dark: [0.010, 0.060, 0.020], light: [0.095, 0.30, 0.045], bark: [0.24, 0.215, 0.18] };
+const LARCH = { dark: [0.030, 0.085, 0.020], light: [0.20, 0.33, 0.070], bark: [0.20, 0.14, 0.10] };
+const BIRCH = { dark: [0.045, 0.12, 0.022], light: [0.24, 0.42, 0.070], bark: [0.66, 0.65, 0.60] };
+const PETALS = [[0.86, 0.04, 0.05], [0.90, 0.26, 0.34], [0.74, 0.035, 0.40], [0.92, 0.36, 0.06], [0.90, 0.88, 0.80]];   // hibiscus red and pink; bougainvillea magenta and orange; plumeria white
+// A coconut palm: a tall grey trunk that leans, and a head of long fronds — a rib arching over, feathered down both
+// sides with leaflets that hang from it and overlap one another — with a few nuts under them.
+function coconut(out, x, y, z, rnd, toSea, tall){
+  const foot = [x, z], H = (0.30 + 0.20 * rnd()) * tall, a = toSea !== null ? toSea + (rnd() - 0.5) : rnd() * 6.28, lean = H * (0.10 + 0.22 * rnd());
+  const sway = 0.20 * H, top = trunk(out, foot, y, H, [Math.cos(a) * lean, Math.sin(a) * lean], 0.012, 0.0065, PALM.bark, sway, rnd, 4, 4);
+  const n = 10 + Math.floor(rnd() * 4), bend = [sway, sway, sway], S = 7;
+  for (let i = 0; i < n; i++) {
+    const az = (i + rnd() * 0.7) / n * 6.2832, up = 0.05 + 1.0 * rnd(), L = 0.15 + 0.07 * rnd(), cx = Math.cos(az), cz = Math.sin(az), out1 = 0.55 + 0.45 * Math.cos(up);
+    const tone = 0.25 + 0.6 * rnd(), rib = [];
+    for (let k = 0; k <= S; k++) { const s = k / S; rib.push([top[0] + cx * L * s * out1, top[1] + L * (Math.sin(up) * s - 0.62 * s * s), top[2] + cz * L * s * out1]); }
+    for (let k = 0; k < S; k++) for (const side of [-1, 1]) {
+      const s = (k + 0.5) / S, w = 0.046 * Math.sin(Math.PI * (0.10 + 0.84 * s)) * (0.85 + 0.3 * rnd()), m = [(rib[k][0] + rib[k + 1][0]) / 2, (rib[k][1] + rib[k + 1][1]) / 2, (rib[k][2] + rib[k + 1][2]) / 2];
+      const tip = [m[0] - cz * side * w + cx * 0.016, m[1] - 0.012 - 0.030 * s - 0.35 * w, m[2] + cx * side * w + cz * 0.016];
+      if (k % 2) { out.rank = NEARER; out.from = [m, m, m]; }     // (every other leaflet is detail: from far off a frond is half of them, and the rest grow out of its rib)
+      leaf(out, rib[k], rib[k + 1], tip, mixc(PALM.dark, PALM.light, clamp(tone + 0.25 * (rnd() - 0.5) + 0.2 * s - (side < 0 ? 0.08 : 0), 0, 1)), bend, [0.25 * s, 0.3 * s, 0.5 + 0.5 * s], foot);
+      out.rank = 0; out.from = null;
+    }
+  }
+  out.rank = NEARER;
+  for (let k = 0, m = 2 + Math.floor(rnd() * 3); k < m; k++) {     // its nuts: each a small dark lump of eight faces, hung close under the fronds
+    const t = rnd() * 6.2832, q = 0.011, c = [top[0] + 0.014 * Math.cos(t), top[1] - 0.012 - 0.006 * rnd(), top[2] + 0.014 * Math.sin(t)], col = [0.10 + 0.05 * rnd(), 0.085, 0.03];
+    const P = [[c[0] + q, c[1], c[2]], [c[0], c[1], c[2] + q], [c[0] - q, c[1], c[2]], [c[0], c[1], c[2] - q]], U = [c[0], c[1] + q, c[2]], D = [c[0], c[1] - 1.2 * q, c[2]];
+    out.from = [c, c, c];
+    for (let j = 0; j < 4; j++) { leaf(out, P[j], U, P[(j + 1) % 4], col, bend, STILL, foot); leaf(out, P[(j + 1) % 4], D, P[j], [col[0] * 0.7, col[1] * 0.7, col[2] * 0.7], bend, STILL, foot); }
+  }
+  out.rank = 0; out.from = null;
+}
+// A fan palm: a stout ringed trunk and a round head of stalked fans.
+function fanPalm(out, x, y, z, rnd){
+  const foot = [x, z], H = 0.15 + 0.10 * rnd(), sway = 0.09 * H, top = trunk(out, foot, y, H, [0.02 * (rnd() - 0.5), 0.02 * (rnd() - 0.5)], 0.015, 0.011, FAN.bark, sway, rnd, 3, 4);
+  const bend = [sway, sway, sway];
+  for (let i = 0; i < 10; i++) {
+    const az = (i + rnd()) / 10 * 6.2832, up = -0.5 + 1.6 * rnd(), cu = Math.cos(up), su = Math.sin(up), dx = Math.cos(az) * cu, dz = Math.sin(az) * cu;
+    const hub = [top[0] + dx * 0.045, top[1] + su * 0.045, top[2] + dz * 0.045], R = 0.045 + 0.02 * rnd(), col = mixc(FAN.dark, FAN.light, 0.2 + 0.6 * rnd());
+    const sx = -Math.sin(az), sz = Math.cos(az), ux = -Math.cos(az) * su, uy = cu, uz = -Math.sin(az) * su, rim = [];   // the fan faces outward: spread in the plane across its stalk
+    for (let k = 0; k <= 5; k++) { const t = (k / 5 - 0.5) * 2.5, c = Math.cos(t), sn = Math.sin(t); rim.push([hub[0] + R * (sx * sn + (dx * 0.55 + ux * 0.45) * c), hub[1] + R * ((su * 0.55 + uy * 0.45) * c) - 0.012 * Math.abs(sn), hub[2] + R * (sz * sn + (dz * 0.55 + uz * 0.45) * c)]); }
+    for (let k = 0; k < 5; k++) leaf(out, hub, rim[k], rim[k + 1], [col[0] * (k % 2 ? 0.86 : 1), col[1] * (k % 2 ? 0.86 : 1), col[2] * (k % 2 ? 0.86 : 1)], bend, [0.1, 0.8, 0.8], foot);
+    leaf(out, top, [hub[0] + sx * 0.003, hub[1], hub[2] + sz * 0.003], [hub[0] - sx * 0.003, hub[1], hub[2] - sz * 0.003], FAN.bark, bend, [0, 0.1, 0.1], foot);
+  }
+}
+// A banana plant: broad soft blades from the ground up, arching over.
+function banana(out, x, y, z, rnd){
+  const foot = [x, z], n = 6 + Math.floor(rnd() * 3);
+  for (let i = 0; i < n; i++) {
+    const az = (i + rnd() * 0.6) / n * 6.2832, L = 0.09 + 0.07 * rnd(), cx = Math.cos(az), cz = Math.sin(az), rise = 0.9 + 0.5 * rnd(), col = mixc(BANANA.dark, BANANA.light, 0.3 + 0.6 * rnd()), mid = [];
+    for (let k = 0; k <= 4; k++) { const s = k / 4; mid.push([x + cx * L * 0.75 * s * s, y + L * (rise * s - 0.55 * s * s * s), z + cz * L * 0.75 * s * s]); }
+    for (let k = 0; k < 4; k++) {
+      const w0 = k === 0 ? 0.004 : 0.016 * Math.sin(Math.PI * (k / 4) * 0.9 + 0.3), w1 = k === 3 ? 0 : 0.016 * Math.sin(Math.PI * ((k + 1) / 4) * 0.9 + 0.3);
+      const e = (p, w, sd) => [p[0] - cz * sd * w, p[1] - 0.004 * Math.abs(sd) * (w > 0 ? 1 : 0), p[2] + cx * sd * w], f0 = k / 4, f1 = (k + 1) / 4, sw = 0.012;
+      const c = k === 0 ? BANANA.bark : col;
+      for (const sd of [-1, 1]) { leaf(out, mid[k], mid[k + 1], e(mid[k + 1], w1, sd), c, [sw * f0, sw * f1, sw * f1], [f0, f1, f1], foot); leaf(out, mid[k], e(mid[k + 1], w1, sd), e(mid[k], w0, sd), c, [sw * f0, sw * f1, sw * f0], [f0, f1, f0], foot); }
+    }
+  }
+}
+// A flowering shrub: a low faceted mound of dark leaves, thick with flowers of one colour.
+function shrub(out, x, y, z, rnd, petal, many, big){
+  const foot = [x, z], R = (0.035 + 0.035 * rnd()) * big, Hh = R * (0.7 + 0.4 * rnd()), sides = 6, pt = (lat, i) => { const a = (i + (lat % 2) * 0.5) / sides * 6.2832, r = R * Math.cos(lat * 0.62) * (0.85 + 0.3 * rnd()); return [x + r * Math.cos(a), y + Hh * Math.sin(lat * 0.62) * (lat === 2 ? 1.25 : 1), z + r * Math.sin(a)]; };
+  const rings = [0, 1, 2].map(lat => Array.from({ length: sides }, (_, i) => pt(lat, i))), topPt = [x, y + Hh * 1.05, z], flut = [0.3, 0.3, 0.3];
+  const put = (a, b, c) => { const h = (a[1] + b[1] + c[1]) / 3 - y; leaf(out, a, b, c, mixc(SHRUB.dark, SHRUB.light, clamp(0.15 + 0.6 * rnd() + 3 * h, 0, 1)), STILL, flut, foot); };
+  for (let lat = 0; lat < 2; lat++) for (let i = 0; i < sides; i++) { const j = (i + 1) % sides; put(rings[lat][i], rings[lat][j], rings[lat + 1][j]); put(rings[lat][i], rings[lat + 1][j], rings[lat + 1][i]); }
+  for (let i = 0; i < sides; i++) put(rings[2][i], rings[2][(i + 1) % sides], topPt);
+  out.kind = 3;
+  for (let k = 0; k < many; k++) {                      // flowers, lying on the mound
+    const a = rnd() * 6.2832, lat = 0.25 + 1.1 * rnd(), r = R * Math.cos(lat) * 1.04, c = [x + r * Math.cos(a), y + Hh * Math.sin(lat) * 1.08 + 0.002, z + r * Math.sin(a)], q = (many > 16 ? 0.0062 : 0.009) * big;
+    const col = [petal[0] * (0.8 + 0.4 * rnd()), petal[1] * (0.8 + 0.4 * rnd()), petal[2] * (0.8 + 0.4 * rnd())];
+    leaf(out, [c[0] - q, c[1], c[2] - q], [c[0] + q, c[1], c[2] - q], [c[0], c[1] + q * 0.6, c[2] + q], col, STILL, [0.4, 0.4, 0.4], foot);
+  }
+  out.kind = 0;
+}
+// A tree's two ranks of detail: its leaf masses and limbs, and nearer still the leaves that stand out of its crown.
+const NEARER = 0.4, NEAREST = 0.8;
+// A limb: a tapering stem from a to b, bowed, of so many sides and lengths. sway0, sway1: how far the wind carries its two ends.
+function limb(out, a, b, r0, r1, col, sides, segs, bow, sway0, sway1){
+  const at = f => { const k = 4 * f * (1 - f); return [a[0] + (b[0] - a[0]) * f + bow[0] * k, a[1] + (b[1] - a[1]) * f + bow[1] * k, a[2] + (b[2] - a[2]) * f + bow[2] * k]; };
+  for (let k = 0; k < segs; k++) {
+    const f0 = k / segs, f1 = (k + 1) / segs, p0 = at(f0), p1 = at(f1), ra = r0 + (r1 - r0) * f0, rb = r0 + (r1 - r0) * f1, s0 = sway0 + (sway1 - sway0) * f0 * f0, s1 = sway0 + (sway1 - sway0) * f1 * f1;
+    const w = norm(sub(p1, p0)), u = norm(cross(Math.abs(w[1]) < 0.9 ? [0, 1, 0] : [1, 0, 0], w)), v = cross(w, u);
+    const q = (p, r, an) => [p[0] + r * (u[0] * Math.cos(an) + v[0] * Math.sin(an)), p[1] + r * (u[1] * Math.cos(an) + v[1] * Math.sin(an)), p[2] + r * (u[2] * Math.cos(an) + v[2] * Math.sin(an))];
+    for (let i = 0; i < sides; i++) {
+      const a0 = 0.7 + i * 6.2832 / sides, a1 = a0 + 6.2832 / sides, A = q(p0, ra, a0), B = q(p0, ra, a1), C = q(p1, rb, a1), D = q(p1, rb, a0), t = (i % 2 ? 0.80 : 1) * (0.9 + 0.04 * ((k * 7 + i * 3) % 5)), c2 = [col[0] * t, col[1] * t, col[2] * t];
+      leaf(out, A, B, C, c2, [s0, s0, s1], STILL); leaf(out, A, C, D, c2, [s0, s1, s1], STILL);
+    }
+  }
+}
+// A ball of twenty flat faces, and the same with each face cut in four: what a mass of leaf is shaped from.
+const BALLS = [];
+function balls(){
+  if (BALLS.length) return BALLS;
+  const v = ROCK_V.slice(), f = [], mid = new Map(), m = (a, b) => { const k = a < b ? a * 100 + b : b * 100 + a; if (!mid.has(k)) { mid.set(k, v.length); v.push(norm([v[a][0] + v[b][0], v[a][1] + v[b][1], v[a][2] + v[b][2]])); } return mid.get(k); };
+  for (const [a, b, c] of ROCK_F) { const ab = m(a, b), bc = m(b, c), ca = m(c, a); f.push([a, ab, ca], [b, bc, ab], [c, ca, bc], [ab, bc, ca]); }
+  // (and the plainest: a point above, five round the middle, a point below — ten faces)
+  const ring = [0, 1, 2, 3, 4].map(i => [Math.cos(i * 1.2566), 0, Math.sin(i * 1.2566)]), pv = [[0, 1, 0], ...ring, [0, -1, 0]], pf = [];
+  for (let i = 0; i < 5; i++) { pf.push([0, 1 + (i + 1) % 5, 1 + i], [6, 1 + i, 1 + (i + 1) % 5]); }
+  BALLS.push({ v: pv, f: pf }, { v: ROCK_V, f: ROCK_F }, { v, f });
+  return BALLS;
+}
+// A mass of leaf round c, r wide each way: a lumpy ball of flat faces (how fine: 0, ten faces; 1, twenty; 2, eighty),
+// each its own green — lighter where it faces up and out of the crown (heart: the crown's middle), dark underneath.
+// Its corners come from part of the way in toward c (inside the plain form it grows out of, or draws in toward).
+function mass(out, c, r, heart, pal, rnd, fine, bend, tone0, sag, inward){
+  const M = balls()[fine], turn = rnd() * 6.28, ct = Math.cos(turn), st = Math.sin(turn), flut = [0.5, 0.5, 0.5], b3 = [bend, bend, bend];
+  const pts = M.v.map(p => { const x = p[0] * ct - p[2] * st, z = p[0] * st + p[2] * ct, k = 0.80 + 0.40 * rnd(), low = p[1] < 0 ? 1 + sag * p[1] : 1; return [c[0] + r[0] * x * k, c[1] + r[1] * p[1] * k * low, c[2] + r[2] * z * k]; });
+  const from = pts.map(q => [c[0] + (q[0] - c[0]) * inward, c[1] + (q[1] - c[1]) * inward, c[2] + (q[2] - c[2]) * inward]);
+  const was = out.kind; out.kind = 5;                   // (a closed lump: see PLANT_VS)
+  for (const [i, j, k] of M.f) {
+    const a = pts[i], b = pts[j], d = pts[k], n = norm(cross(sub(b, a), sub(d, a))), o = norm([(a[0] + b[0] + d[0]) / 3 - heart[0], (a[1] + b[1] + d[1]) / 3 - heart[1], (a[2] + b[2] + d[2]) / 3 - heart[2]]);
+    const t = clamp(tone0 + 0.22 * n[1] + 0.16 * dot(n, o) + 0.20 * (rnd() - 0.5), 0, 1), col = n[1] < -0.45 ? [pal.dark[0] * 0.6, pal.dark[1] * 0.6, pal.dark[2] * 0.6] : mixc(pal.dark, pal.light, t);
+    out.from = [from[i], from[j], from[k]]; leaf(out, a, b, d, col, b3, flut);
+  }
+  out.from = null; out.kind = was;
+  return pts;
+}
+// Leaves standing out of a mass of leaf, a few to each: what breaks its outline. They grow out of its surface, nearest of all.
+function sprigs(out, c, r, pal, rnd, many, size, bend, tone0){
+  out.rank = NEAREST;
+  for (let k = 0; k < many; k++) {
+    const az = rnd() * 6.2832, el = -0.35 + 1.75 * rnd(), ce = Math.cos(el), d = [ce * Math.cos(az), Math.sin(el), ce * Math.sin(az)], t = norm(cross(d, [0.3, 1, 0.2])), L = size * (0.7 + 0.6 * rnd()), w = 0.55 * L, lean = 0.9 * (rnd() - 0.5);
+    const b0 = [c[0] + r[0] * d[0] * 0.93, c[1] + r[1] * d[1] * 0.93, c[2] + r[2] * d[2] * 0.93], tip = [b0[0] + (d[0] + t[0] * lean) * L, b0[1] + (d[1] + t[1] * lean + 0.10) * L, b0[2] + (d[2] + t[2] * lean) * L];
+    out.from = [b0, b0, b0];
+    leaf(out, [b0[0] - t[0] * w, b0[1] - t[1] * w, b0[2] - t[2] * w], [b0[0] + t[0] * w, b0[1] + t[1] * w, b0[2] + t[2] * w], tip, mixc(pal.dark, pal.light, clamp(tone0 + 0.25 + 0.3 * rnd() + 0.2 * d[1], 0, 1)), [bend, bend, bend], [0.6, 0.6, 1]);
+  }
+  out.rank = 0; out.from = null;
+}
+// A broad-crowned tree — the rain tree of the tropics (wide), the oak of the temperate woods (round, forking low):
+// a trunk that flares at the foot and forks into limbs, each carrying a mass of leaf, the whole crown about half as
+// deep as it is wide. From far off: the trunk, and each mass a plain lump. Nearer: the limbs, and the masses in all
+// their faces, the lumps drawn in to be the shade among them. Nearest: leaves standing out all over it.
+// petal: in flower (a plumeria, white, or an ohia, red): clusters lying on the crown.
+function broad(out, rnd, pal, wide, low, petal){
+  const H = (0.11 + 0.07 * rnd()) * (low ? 0.75 : 1), R = (0.11 + 0.06 * rnd()) * wide, sway = 0.05 * (H + R), fork = [0.02 * (rnd() - 0.5), H, 0.02 * (rnd() - 0.5)], knee = [fork[0] * 0.3, H * 0.25, fork[2] * 0.3];
+  limb(out, [0, -0.01, 0], knee, 0.017, 0.011, pal.bark, 4, 1, STILL, 0, 0.02 * sway);
+  limb(out, knee, fork, 0.011, 0.008, pal.bark, 3, 1, STILL, 0.02 * sway, 0.25 * sway);
+  limb(out, fork, [fork[0], H + 0.5 * R / wide, fork[2]], 0.008, 0.004, pal.bark, 3, 1, STILL, 0.25 * sway, 0.6 * sway);   // (on up into the crown)
+  const n = 5 + Math.floor(rnd() * 3), deep = 1.2 * R / Math.sqrt(wide), heart = [fork[0], H + 0.45 * deep, fork[2]], tone = 0.18 + 0.25 * rnd(), lobes = [];
+  for (let l = 0; l < n; l++) {
+    const top = l === 0, a = l / (n - 1) * 6.2832 + rnd() * 0.8, off = top ? 0 : R * (0.46 + 0.24 * rnd()), up = top ? 0.60 * deep : deep * (0.10 + 0.42 * rnd());
+    const r = R * (top ? 0.60 : 0.44 + 0.16 * rnd()), ry = r * (0.78 + 0.2 * rnd()) / Math.pow(wide, 0.3);
+    lobes.push({ c: [fork[0] + off * Math.cos(a), H + up, fork[2] + off * Math.sin(a)], r: [r, ry, r], tone: tone + (top ? 0.10 : 0) + 0.12 * (rnd() - 0.5), off });
+  }
+  for (const L of lobes) { out.rank = -0.22; mass(out, L.c, [L.r[0] * 0.94, L.r[1] * 0.94, L.r[2] * 0.94], heart, pal, rnd, 1, sway, L.tone, 0.35, 0); }
+  out.rank = NEARER;
+  for (const L of lobes) {
+    if (L.off) { out.from = [fork, fork, fork]; limb(out, fork, [L.c[0], L.c[1] - 0.25 * L.r[1], L.c[2]], 0.0065, 0.003, pal.bark, 3, 2, [0, -0.12 * L.off, 0], 0.25 * sway, 0.7 * sway); out.from = null; }
+    mass(out, L.c, L.r, heart, pal, rnd, 2, sway, L.tone, 0.35, 0.5);
+  }
+  for (const L of lobes) sprigs(out, L.c, L.r, pal, rnd, 16, 0.017, sway, L.tone);
+  if (petal) {                                         // in flower: small clusters lying on the crown, at any distance (part of the plain form: the detail grows under them)
+    out.kind = 3; out.rank = 0; out.from = null;
+    for (const L of lobes) for (let k = 0; k < 4; k++) {
+      const t = rnd() * 6.2832, f = 0.8 * Math.sqrt(rnd()), dx = f * Math.cos(t), dz = f * Math.sin(t), dy = Math.sqrt(1 - f * f), q = 0.0065;
+      const on = k2 => [L.c[0] + L.r[0] * dx * k2, L.c[1] + L.r[1] * dy * k2 + 0.003, L.c[2] + L.r[2] * dz * k2], near = on(1.02);
+      for (let m = 0; m < 3; m++) {
+        const u = m * 2.094 + t, ox = 1.5 * q * Math.cos(u), oz = 1.5 * q * Math.sin(u), col = [petal[0] * (0.85 + 0.3 * rnd()), petal[1] * (0.85 + 0.3 * rnd()), petal[2] * (0.85 + 0.3 * rnd())];
+        const tri = b => [[b[0] + ox - q, b[1], b[2] + oz - q], [b[0] + ox + q, b[1], b[2] + oz - q], [b[0] + ox, b[1] + 0.5 * q, b[2] + oz + q]], T = tri(near);
+        leaf(out, T[0], T[1], T[2], col, [sway, sway, sway], [0.8, 0.8, 0.8]);
+      }
+    }
+    out.kind = 0; out.from = null;
+  }
+}
+// A conifer — a spruce (dark, full), or a larch (lighter, slighter, with gaps): from far off a short trunk under
+// three cones of needles; nearer, tier on tier of boughs round a leader, each bough a drooping wedge, the tiers
+// turned against one another and shorter as they climb, the cones drawn in to be the dark of its middle.
+function conifer(out, rnd, pal, slim, gaps){
+  const H = 0.26 + 0.16 * rnd(), R = H * (0.26 + 0.08 * rnd()) * slim, sway = 0.05 * H, tiers = 6 + Math.floor(rnd() * 2), tone = 0.2 + 0.4 * rnd(), turn0 = rnd() * 6.28;
+  limb(out, [0, -0.01, 0], [0, 0.24 * H, 0], 0.010, 0.008, pal.bark, 3, 1, STILL, 0, 0.05 * sway);
+  out.kind = 4; out.rank = -0.5;
+  for (let t = 0; t < 3; t++) {                         // the cones
+    const f0 = 0.14 + 0.25 * t, f1 = Math.min(1, f0 + 0.50), r = R * (1 - 0.27 * t), y0 = H * f0, b0 = sway * f0 * f0, b1 = sway * f1 * f1, tip = [0, H * f1, 0];
+    for (let i = 0; i < 5; i++) {
+      const a0 = turn0 + (i + 0.5 * t) / 5 * 6.2832, a1 = a0 + 6.2832 / 5, A = [r * Math.cos(a0), y0, r * Math.sin(a0)], B = [r * Math.cos(a1), y0, r * Math.sin(a1)];
+      out.from = [[0, y0, 0], tip, [0, y0, 0]];
+      leaf(out, A, tip, B, mixc(pal.dark, pal.light, clamp(tone + 0.30 * (rnd() - 0.5) + 0.10 * t, 0, 1)), [b0, b1, b0], [0.12, 0.30, 0.12]);
+    }
+  }
+  out.rank = NEARER;
+  limb(out, [0, 0.24 * H, 0], [0, 0.95 * H, 0], 0.008, 0.002, pal.bark, 3, 2, STILL, 0.05 * sway, 0.9 * sway);
+  for (let t = 0; t < tiers; t++) {                     // the boughs
+    const f = t / (tiers - 1), y = H * (0.16 + 0.70 * f), r = R * 1.12 * (1 - 0.80 * f) * (0.85 + 0.3 * rnd()), n = t > tiers - 3 ? 5 : 7, turn = rnd() * 6.28, drop = r * (0.55 - 0.25 * f), rise = H * 0.13 * (1 + 0.6 * f), b = sway * Math.pow(0.16 + 0.7 * f, 2), b3 = [b, b, b];
+    for (let i = 0; i < n; i++) {
+      if (rnd() < gaps) continue;
+      const a = turn + (i + 0.3 * (rnd() - 0.5)) / n * 6.2832, w = 3.6 / n, k = 0.8 + 0.4 * rnd(), top = [0, y + rise, 0], under = [0, y - 0.2 * drop, 0];
+      const tip = [r * k * Math.cos(a), y - drop * k, r * k * Math.sin(a)], l = [0.52 * r * Math.cos(a - w), y - 0.30 * drop, 0.52 * r * Math.sin(a - w)], rr = [0.52 * r * Math.cos(a + w), y - 0.30 * drop, 0.52 * r * Math.sin(a + w)];
+      const ax = q => [0, q[1], 0], c1 = mixc(pal.dark, pal.light, clamp(tone + 0.25 * f + 0.25 * (rnd() - 0.5), 0, 1)), c2 = mixc(pal.dark, pal.light, clamp(tone + 0.25 * f + 0.25 * (rnd() - 0.5) - 0.12, 0, 1)), sh = [pal.dark[0] * 0.55, pal.dark[1] * 0.55, pal.dark[2] * 0.55];
+      out.from = [top, ax(tip), ax(l)]; leaf(out, top, tip, l, c1, b3, [0.1, 0.5, 0.3]);
+      out.from = [top, ax(rr), ax(tip)]; leaf(out, top, rr, tip, c2, b3, [0.1, 0.3, 0.5]);
+      out.from = [under, ax(l), ax(tip)]; leaf(out, under, l, tip, sh, b3, [0.1, 0.3, 0.5]);
+      out.from = [under, ax(tip), ax(rr)]; leaf(out, under, tip, rr, sh, b3, [0.1, 0.5, 0.3]);
+    }
+  }
+  out.kind = 0; out.rank = 0; out.from = null;
+}
+// A birch: a thin white trunk marked with black, and a light, airy crown of small masses of leaf hung up its top half
+// (from far off, two lumps: one over the other).
+function birch(out, rnd){
+  const H = 0.26 + 0.12 * rnd(), sway = 0.07 * H, lean = [0.03 * (rnd() - 0.5), 0, 0.03 * (rnd() - 0.5)], top = [lean[0], H * 0.9, lean[2]];
+  limb(out, [0, -0.01, 0], top, 0.0075, 0.0025, BIRCH.bark, 3, 2, STILL, 0, sway);
+  const n = 5 + Math.floor(rnd() * 2), heart = [lean[0], H * 0.7, lean[2]], tone = 0.35 + 0.3 * rnd(), lobes = [];
+  for (let l = 0; l < n; l++) {
+    const f = 0.45 + 0.55 * l / (n - 1), a = l * 2.4 + rnd(), off = H * 0.16 * (1.15 - f) * (0.6 + 0.6 * rnd()), r = H * (0.10 + 0.05 * rnd()) * (1.2 - 0.5 * f);
+    lobes.push({ c: [lean[0] * f + off * Math.cos(a), H * f, lean[2] * f + off * Math.sin(a)], r: [r, r * 0.85, r], f, tone: tone + 0.15 * (rnd() - 0.5) });
+  }
+  out.rank = -0.3;                                      // (the plain form: its crown two lumps, one over the other)
+  mass(out, [lean[0] * 0.6, H * 0.58, lean[2] * 0.6], [H * 0.20, H * 0.22, H * 0.20], heart, BIRCH, rnd, 1, sway * 0.34, tone, 0.6, 0);
+  mass(out, [lean[0] * 0.88, H * 0.88, lean[2] * 0.88], [H * 0.12, H * 0.17, H * 0.12], heart, BIRCH, rnd, 1, sway * 0.77, tone + 0.06, 0.6, 0);
+  out.rank = NEARER;
+  for (let k = 0; k < 3; k++) { const y = H * (0.12 + 0.2 * k + 0.1 * rnd()), a = rnd() * 6.28, r = 0.0078, m = [r * Math.cos(a + 0.8) * 1.05, y + 0.006, r * Math.sin(a + 0.8) * 1.05]; out.from = [m, m, m]; leaf(out, [r * Math.cos(a), y, r * Math.sin(a)], [r * Math.cos(a + 1.6), y + 0.004, r * Math.sin(a + 1.6)], [m[0], y + 0.012, m[2]], [0.03, 0.03, 0.03], STILL, STILL); }
+  for (const L of lobes) {
+    const at = [lean[0] * L.f, H * L.f * 0.9, lean[2] * L.f];
+    out.from = [at, at, at]; limb(out, at, L.c, 0.0022, 0.0012, [BIRCH.bark[0] * 0.5, BIRCH.bark[1] * 0.5, BIRCH.bark[2] * 0.5], 3, 1, STILL, sway * L.f * L.f, sway * L.f * L.f); out.from = null;
+    mass(out, L.c, L.r, heart, BIRCH, rnd, 1, sway * L.f * L.f, L.tone, 0.6, 0.5);
+  }
+  for (const L of lobes) sprigs(out, L.c, L.r, BIRCH, rnd, 8, 0.013, sway * L.f * L.f, L.tone);
+}
+// An acacia, as stands on a savanna: a trunk that forks low into spreading limbs, each holding up a thin flat pad
+// of leaf, the pads level with one another. From far off: a leaning trunk under one wide flat crown.
+function acacia(out, rnd){
+  const H = 0.15 + 0.07 * rnd(), R = 0.13 + 0.07 * rnd(), sway = 0.04 * H, a0 = rnd() * 6.28, k0 = 0.25 * H * rnd(), lean = [k0 * Math.cos(a0), 0, k0 * Math.sin(a0)];
+  const fork = [lean[0] * 0.4, H * 0.45, lean[2] * 0.4], crown = [lean[0], H, lean[2]], tone = 0.30 + 0.3 * rnd(), turn = rnd() * 6.28;
+  limb(out, [0, -0.01, 0], fork, 0.013, 0.009, THORN.bark, 4, 1, STILL, 0, 0.1 * sway);
+  out.rank = -1;                                        // (the plain form: a stem on up to one flat crown, which goes as the pads come)
+  out.from = [fork, fork, fork]; limb(out, fork, [crown[0], H - 0.01, crown[2]], 0.008, 0.005, THORN.bark, 3, 1, STILL, 0.1 * sway, sway);
+  const rim = [0, 1, 2, 3, 4, 5].map(i => { const t = turn + (i + 0.4 * (rnd() - 0.5)) / 6 * 6.2832, q = R * (0.8 + 0.4 * rnd()); return [crown[0] + q * Math.cos(t), H + 0.012 * (rnd() - 0.5), crown[2] + q * Math.sin(t)]; });
+  const cap = [crown[0], H + 0.20 * R, crown[2]], under = [crown[0], H - 0.08 * R, crown[2]], shade = [THORN.dark[0] * 0.5, THORN.dark[1] * 0.5, THORN.dark[2] * 0.5], b3 = [sway, sway, sway];
+  out.from = [crown, crown, crown];
+  for (let i = 0; i < 6; i++) { const j = (i + 1) % 6; leaf(out, rim[i], cap, rim[j], mixc(THORN.dark, THORN.light, clamp(tone + 0.4 * (rnd() - 0.5), 0, 1)), b3, [0.4, 0.2, 0.4]); leaf(out, rim[j], under, rim[i], shade, b3, [0.4, 0.2, 0.4]); }
+  out.rank = NEARER;
+  const n = 4 + Math.floor(rnd() * 3), heart = [lean[0], H * 0.9, lean[2]];
+  for (let l = 0; l < n; l++) {
+    const a = l / n * 6.2832 + rnd() * 0.7, off = l === 0 ? 0.15 * R : R * (0.55 + 0.25 * rnd()), c = [lean[0] + off * Math.cos(a), H * (0.97 + 0.10 * rnd()) + (l === 0 ? 0.03 : 0), lean[2] + off * Math.sin(a)], r = R * (0.42 + 0.18 * rnd());
+    out.from = [fork, fork, fork]; limb(out, fork, [c[0], c[1] - 0.018, c[2]], 0.006, 0.0025, THORN.bark, 3, 3, [0, 0.05 * off, 0], 0.1 * sway, sway); out.from = null;
+    mass(out, c, [r, r * 0.20, r], heart, THORN, rnd, 1, sway, tone + 0.15 * (rnd() - 0.5), 0.8, 0.1);
+  }
+  out.rank = 0; out.from = null;
+}
+// A boulder: a few rough facets of the island's stone.
+const STONE = [[0.42, 0.40, 0.36], [0.075, 0.072, 0.07]];   // pale limestone; basalt
+function boulder(out, x, y, z, rnd, size, stone){
+  const foot = [x, z], sides = 5 + Math.floor(rnd() * 2), R = size * (0.6 + 0.6 * rnd()), H = R * (0.5 + 0.7 * rnd()), turn = rnd() * 6.28;
+  const ring = (rad, hgt) => Array.from({ length: sides }, (_, i) => { const a = turn + (i + 0.4 * rnd()) / sides * 6.2832, r = rad * (0.75 + 0.5 * rnd()); return [x + r * Math.cos(a), y + hgt * (0.8 + 0.4 * rnd()), z + r * Math.sin(a)]; });
+  const lo = ring(R, -0.3 * H), mid = ring(R * 0.85, 0.5 * H), top = [x + 0.3 * R * (rnd() - 0.5), y + H, z + 0.3 * R * (rnd() - 0.5)];
+  const col = () => { const t = 0.7 + 0.6 * rnd(); return [stone[0] * t, stone[1] * t, stone[2] * t]; };
+  for (let i = 0; i < sides; i++) {
+    const j = (i + 1) % sides;
+    leaf(out, lo[i], mid[j], lo[j], col(), STILL, STILL, foot); leaf(out, lo[i], mid[i], mid[j], col(), STILL, STILL, foot); leaf(out, mid[i], top, mid[j], col(), STILL, STILL, foot);
+  }
+}
+
+// The library. For each kind of plant: how many shapes of it there are, and how one is made (at the origin, of size
+// 1, any flowers white, a palm leaning toward +x; and, for some, by how much the model so made is scaled). A shape is made, and handed to the GPU, the first time one of it
+// is planted: none of it is work the page does before it flies, and no chunk waits on more than the few it is first to grow.
+const WHITE = [1, 1, 1];
+const MAKERS = {
+  coconut: [4, (o, r) => coconut(o, 0, 0, 0, r, 0, 1)], fan: [3, (o, r) => fanPalm(o, 0, 0, 0, r)], banana: [3, (o, r) => banana(o, 0, 0, 0, r)],
+  shrub: [2, (o, r) => shrub(o, 0, 0, 0, r, WHITE, 0, 1)], shrub9: [2, (o, r) => shrub(o, 0, 0, 0, r, WHITE, 9, 1)], shrub18: [2, (o, r) => shrub(o, 0, 0, 0, r, WHITE, 18, 1)],
+  shrub26: [2, (o, r) => shrub(o, 0, 0, 0, r, WHITE, 26, 1)], shrub34: [2, (o, r) => shrub(o, 0, 0, 0, r, WHITE, 34, 1)],
+  dome: [4, (o, r) => broad(o, r, RAIN, 1.35, false, null), 0.70], domeF: [3, (o, r) => broad(o, r, RAIN, 1.2, false, WHITE), 0.72], oak: [4, (o, r) => broad(o, r, OAK, 1.0, true, null), 0.80, true],
+  spruce: [4, (o, r) => conifer(o, r, SPRUCE, 1, 0), 0.84], larch: [3, (o, r) => conifer(o, r, LARCH, 0.9, 0.25), 0.84], birch: [3, (o, r) => birch(o, r), 0.78, true], thorn: [4, (o, r) => acacia(o, r), 0.90],
+  rock0: [3, (o, r) => boulder(o, 0, 0, 0, r, 1, STONE[0])], rock1: [3, (o, r) => boulder(o, 0, 0, 0, r, 1, STONE[1])],
+};
+const LIB = { buf: null, at: 0, room: 3 * 18000, models: [], forms: [], kinds: {} };   // (models: where each shape's corners are in the buffer, and how many of them are there from any distance, from nearer, and in all; room: corners it can hold)
+const LIB_SORT = new Float32Array(VEG.a.length);
+const FLOW = { e: null, ax: null, c: 0, env: new Float32Array(16), b: 0, hush: 0, gone: false, cut: false, t: 0 };   // the eye's own motion over the Earth, for the leaves' mottle (see PLANT_VS): where it was and how it looked a frame ago; how much it is moving (c) and the most it has moved in each tenth of a second lately (env, b); how much of the mottle is hidden (hush); whether it has gone altogether and waits for stillness (gone)
+function libShape(name, v){                           // which model is shape v of a kind: made now, if this is the first of it to be planted
+  const K = LIB.kinds[name] || (LIB.kinds[name] = []);
+  if (K[v] !== undefined) return K[v];
+  if (!LIB.buf) { LIB.buf = gl.createBuffer(); gl.bindBuffer(gl.ARRAY_BUFFER, LIB.buf); gl.bufferData(gl.ARRAY_BUFFER, LIB.room * 64, gl.STATIC_DRAW); }
+  let s = 0x2f6b1 + v * 7919; for (let i = 0; i < name.length; i++) s = (Math.imul(s, 31) + name.charCodeAt(i)) | 0;
+  const rnd = () => { s = (Math.imul(s ^ (s >>> 15), 2246822519) + 0x9e3779b9) | 0; return ((s ^ (s >>> 13)) >>> 0) / 4294967296; };
+  VEG.n = 0; VEG.kind = 0; VEG.rank = 0; VEG.from = null; MAKERS[name][1](VEG, rnd);
+  const big = MAKERS[name][2] || 1;                    // (a kind's own scale: the new trees are made a little large, and brought to the height today's stand)
+  if (big !== 1) for (let t = 0; t < VEG.n; t += 16) { VEG.a[t] *= big; VEG.a[t + 1] *= big; VEG.a[t + 2] *= big; VEG.a[t + 9] *= big; VEG.a[t + 12] *= big; VEG.a[t + 13] *= big; VEG.a[t + 14] *= big; }
+  // (its triangles put in the order of their ranks: what is there from any distance, then the nearer detail, then the nearest)
+  const all = Math.min(VEG.n / 16, LIB.room - LIB.at), at = [0, 0, 0];
+  for (let pass = 0, n = 0; pass < 3; pass++) {
+    for (let t = 0; t < all * 16; t += 48) { const rank = VEG.a[t + 11]; if ((rank <= 0 ? 0 : rank <= NEARER ? 1 : 2) === pass) { LIB_SORT.set(VEG.a.subarray(t, t + 48), n); n += 48; } }
+    at[pass] = n / 16;
+  }
+  gl.bindBuffer(gl.ARRAY_BUFFER, LIB.buf); gl.bufferSubData(gl.ARRAY_BUFFER, LIB.at * 64, LIB_SORT.subarray(0, all * 16));
+  LIB.models.push(LIB.at, at[0], at[1], at[2]); LIB.at += all;
+  { let reach = 0, bot = 1e9, top = 0;                 // (its form, for the camera's sake: see PLANT_VS)
+    for (let t = 0; t < all * 16; t += 16) { reach = Math.max(reach, Math.hypot(VEG.a[t], VEG.a[t + 2])); top = Math.max(top, VEG.a[t + 1]); if (VEG.a[t + 10] > 0.001) bot = Math.min(bot, VEG.a[t + 1]); }
+    LIB.forms.push(reach, bot > top ? 0 : Math.max(bot, 0), top, MAKERS[name][3] ? 1 : 0); }   // (…and whether it is a tree that stands leafless on snow)
+  return K[v] = LIB.models.length / 4 - 1;
+}
+const PLANTS = [], PLANT_ORDER = [], PLANT_BUF = new Float32Array(16 * 1600);   // a chunk's plants as they are planted: each its shape (and, after the point, its own number), place, size, turn, tone and one thing more
+
+const CH = 8, N = 40, CELL = CH / N;                  // a chunk of a map; cells per side, for ground with everything on it
+const NF = 16, NM = 32;                               // and for bare ground, seen from further off: the planet's, and the moon's (which has no sea to hide its edges)
+function quads(n){
+  const idx = new Uint16Array(n * n * 6);
+  for (let j = 0, q = 0; j < n; j++) for (let i = 0; i < n; i++) {
+    const a = j * (n + 1) + i, b = a + 1, c = a + n + 1, d = c + 1;
+    idx[q++] = a; idx[q++] = c; idx[q++] = b; idx[q++] = b; idx[q++] = c; idx[q++] = d;
+  }
+  return idx;
+}
+const gridIdx = quads(N), farIdx = quads(NF);
+const fineIdx = quads(2 * N), farFineIdx = quads(2 * NF);   // for ground that holds an island's finer heights (see fineHere): built twice as fine each way
+// Grass. One sod is made once: SOD_N blades scattered over a square, ordered so that any leading share of them is
+// spread evenly over it (each blade: where in the square, its rank in that order, three numbers of its own; and for
+// each of its three corners which side of the blade and how far up). Every cell of ground that grows grass draws the
+// sod — as many of its blades as the cell's distance from the eye calls for — laid on the cell's own four heights.
+const SOD_N = 512;
+const SOD = (() => {
+  const a = new Float32Array(SOD_N * 3 * 8); let s = 0x51ed27;
+  const r = () => { s = (Math.imul(s ^ (s >>> 15), 2246822519) + 0x9e3779b9) | 0; return ((s ^ (s >>> 13)) >>> 0) / 4294967296; };
+  for (let i = 0, n = 0; i < SOD_N; i++) {
+    const u = (0.5 + i * 0.7548776662) % 1, v = (0.5 + i * 0.5698402910) % 1, turn = r(), r1 = r(), r2 = r();
+    for (let k = 0; k < 3; k++) { a[n++] = u; a[n++] = v; a[n++] = (i + 0.5) / SOD_N; a[n++] = turn; a[n++] = k === 2 ? 0 : 2 * k - 1; a[n++] = k === 2 ? 1 : 0; a[n++] = r1; a[n++] = r2; }
+  }
+  return a;
+})();
+const SODS = new Float32Array(16 * 6400);             // where a chunk's cells of grass are written as it is built (16 numbers a cell)
+// How much of the sod a cell shows by its distance from the eye: all of it out to SWARD.full, then less as a power of
+// the distance, down to SWARD.thin of it at SWARD.far, with a last fade to nothing from SWARD.fade. A blade stands
+// while its rank is under that share, and grows out of the ground as the two meet (see GRASS_VS, which has the same
+// numbers): nothing appears at once. GROW: the share is let pass 1 close by, so that the last blade is full grown too.
+const SWARD = { full: 0.6, far: 11, fade: 8.6, thin: 0.05, band: 0.25, close: 4, coarse: 5 };
+SWARD.grow = 1 / (1 - SWARD.band); SWARD.power = Math.log(SWARD.grow / SWARD.thin) / Math.log(SWARD.far / SWARD.full);
+const DETAIL = [4.5, 2.2];                               // plants: no detail beyond the first distance; all of it within the second (see leaf, and PLANT_VS)
+const THIN = [5, 14, 0.35];                         // plants: all of them within the first distance, and thinning to the last share of them by the second (see PLANT_VS)
+const swardShare = d => SWARD.grow * Math.pow(SWARD.full / Math.max(d, SWARD.full), SWARD.power) * (1 - sstep(SWARD.fade, SWARD.far, d));
+const moonIdx = quads(NM);
+// The ground of one chunk of a world's map, n cells a side, from (x0, z0): null if it is all open sea. Each vertex:
+// its place in the map, its normal, how far inland, and its island's growth.
+// What grows on the real land, by its kind, for the plants and the grass (which know only islands): rainforest as
+// an island's jungle, tropical grassland as its meadow — within the tropics; elsewhere, and on bare ground, nothing.
+// And the real land's own kinds of country, which are planted by plantReal: rain forest, taiga, temperate woods,
+// savanna, open grassland and farmland, scrub, tundra, and desert.
+const RAINFOREST = 11, TAIGA = 12, WOODS = 13, VELD = 14, PLAINS = 15, BUSH = 16, FELL = 17, WASTE = 18;
+const wild = (kind, like) => ({ kind, growth: GROWTH[like], real: true, seed: 0 });
+// The real land's grass, by its country (rain forest, taiga, woods, savanna, plains, scrub, tundra, desert): how thickly
+// it stands at the most (the ground's greenness thins it further: see GRASS_VS), how long its blades are beside the
+// plains', and how much of it has run to seed.
+const SWARD_REAL = [0.30, 0.50, 0.60, 1, 1, 0.40, 0.45, 0], SWARD_TALL = [1.0, 0.75, 0.8, 1.15, 1.0, 0.9, 0.55, 0.7], SWARD_SEED = [0, 0.03, 0.05, 0.14, 0.08, 0.10, 0, 0];
+const WILDS = { jungle: wild(RAINFOREST, JUNGLE), meadow: wild(VELD, MEADOW), taiga: wild(TAIGA, BAR), woods: wild(WOODS, BAR), plains: wild(PLAINS, BAR), bush: wild(BUSH, BAR), fell: wild(FELL, BAR), waste: wild(WASTE, BAR) };
+const COUNTRY = [null, null, WILDS.fell, WILDS.taiga, WILDS.woods, WILDS.jungle, WILDS.meadow, WILDS.plains, WILDS.bush, WILDS.waste];   // by terrain.js's class of land cover
+// part: where given, the build is spread over several calls — part.rows of the grid's rows a call; until the last
+// of them the part itself is handed back, and nothing has been given to the GPU (see tendLand).
+function buildGround(b, x0, z0, n, part){
+  const cell = (b.ch || CH) / n, W = n + 3, earth = b === planet && real === 1, list = b === planet ? islesIn(x0 - cell, z0 - cell, x0 + CH + cell, z0 + CH + cell) : null;
+  if (list && !list.length && !earth) return null;
+  const st = part && part.hts ? part : Object.assign(part || {}, { hts: new Float32Array(W * W), ds: new Float32Array(W * W), who: list ? new Array(W * W) : null, more: new Float32Array(W * W * 3), most: -9, j: 0 });
+  const { hts, ds, who, more } = st, p = [0, 0, 0], j1 = part ? Math.min(W, st.j + part.rows) : W;
+  let most = st.most;
+  for (let j = st.j; j < j1; j++) for (let i = 0; i < W; i++) {
+    const k = j * W + i, x = x0 + (i - 1) * cell, z = z0 + (j - 1) * cell;
+    if (list) {
+      let d = list.length ? shoreOf(list, x, z) : -9, isle = d > -9 ? shore.isle : null, h = d <= 0 ? 0 : relief(isle, x, z, d);
+      if (earth) {                                     // the real ground, where it stands higher than any island does; its shallows, where they are shallower
+        const g = earthLand(onGlobe(b, x, SEA, z, p));
+        if (g > h) {
+          h = g; d = 0.06 + 9 * g; isle = null; more[k * 3] = -1;
+          const kind = terra.earth.cover(p[0], p[1], -p[2]), wt = terra.earth.weights, warm = Math.abs(p[1]) < 0.47 * Math.hypot(p[0], p[1], p[2]);
+          more[k * 3 + 1] = wt[0];                                                 // how much of a lake
+          if (wt[0] < 0.3) isle = kind === 7 && warm && terra.earth.green(p[0], p[1], -p[2]) > 0.35 ? WILDS.meadow : COUNTRY[kind];
+        } else if (d <= 0) { if (d <= -9) more[k * 3] = -1; d = Math.max(d, g * 14); }   // (the sea is as far "offshore" as it is deep: 14 units of depth to the unit; and where no island is near, its bed is the real ground's to colour)
+      }
+      ds[k] = d; who[k] = isle; hts[k] = SEA + h; if (d > most) most = d;
+    }
+    else if (b.land) { most = 9; hts[k] = SEA + b.land(onGlobe(b, x, SEA, z, p)); }   // (one of the other planets: its own ground — see /planets.js)
+    else { most = 9; hts[k] = moonLand(onGlobe(b, x, SEA, z, p)); ds[k] = moonLand.rim; more[k * 3] = moonLand.floor; more[k * 3 + 1] = moonLand.mare; more[k * 3 + 2] = moonLand.ray; }   // (the moon: how much of a rim, and of a crater's floor, go where an island's shore and growth would)
+  }
+  st.most = most; st.j = j1;
+  if (j1 < W) return part;                             // (more rows to come)
+  if (most < -0.3) return null;                        // nothing here but water, which is the sea's to draw
+  if (b.land) {                                        // one of the other planets: bare ground, with a skirt let down all round its edge — so that where a finely built chunk meets a coarse one, no sky shows between their edges
+    const M = n + 3, skirted = new Float32Array(M * M * 11), drop = 1.6 * cell;
+    for (let j = 0, q = 0; j < M; j++) for (let i = 0; i < M; i++, q += 11) {
+      const jj = j < 1 ? 1 : j > n + 1 ? n + 1 : j, ii = i < 1 ? 1 : i > n + 1 ? n + 1 : i, k = jj * W + ii, nx = hts[k - 1] - hts[k + 1], ny = 2 * cell, nz = hts[k - W] - hts[k + W], nl = Math.hypot(nx, ny, nz);
+      skirted[q] = x0 + (ii - 1) * cell; skirted[q + 1] = hts[k] - (jj !== j || ii !== i ? drop : 0); skirted[q + 2] = z0 + (jj - 1) * cell; skirted[q + 3] = nx / nl; skirted[q + 4] = ny / nl; skirted[q + 5] = nz / nl;
+    }
+    const buf = gl.createBuffer(); gl.bindBuffer(gl.ARRAY_BUFFER, buf); gl.bufferData(gl.ARRAY_BUFFER, skirted, gl.STATIC_DRAW);
+    return { b, grid: buf, most, hts, ds, who, W, cell, x0, z0, veg: null, vegN: 0, grass: null, grassN: 0 };
+  }
+  const grid = new Float32Array((n + 1) * (n + 1) * 11), smooth = b === moon && n === N && moon.fx && moonMaps ? Math.floor(x0 / PITCH + 3) : -1, tilt = [0, 0, 0];   // (the Moon's ground near the camera, once its close look is in: see moonTilt)
+  for (let j = 0, q = 0; j <= n; j++) for (let i = 0; i <= n; i++) {
+    const k = (j + 1) * W + i + 1, nx = hts[k - 1] - hts[k + 1], ny = 2 * cell, nz = hts[k - W] - hts[k + W], nl = Math.hypot(nx, ny, nz);
+    grid[q++] = x0 + i * cell; grid[q++] = hts[k]; grid[q++] = z0 + j * cell;
+    if (smooth < 0) { grid[q++] = nx / nl; grid[q++] = ny / nl; grid[q++] = nz / nl; } else { moonTilt(smooth, x0 + i * cell - faceX(smooth), z0 + j * cell, tilt); grid[q++] = tilt[0]; grid[q++] = tilt[1]; grid[q++] = tilt[2]; }
+    // (how far inland, for the picture: near the shore the real land's is 14 times its height, as the sea's is 14 times its depth, so that it comes to nothing where the height does: see LAND_FS. The planting keeps the number as it was, in ds.)
+    grid[q++] = list && more[k * 3] < 0 && ds[k] > 0 ? ds[k] + (14 * (hts[k] - SEA) - ds[k]) * (1 - sstep(0.006, 0.03, hts[k] - SEA)) : ds[k];
+    if (!list) { grid[q++] = more[k * 3]; grid[q++] = more[k * 3 + 1]; grid[q++] = more[k * 3 + 2]; q++; }
+    else if (more[k * 3] < 0) { grid[q++] = -1; grid[q++] = more[k * 3 + 1]; q += 2; }          // real ground: marked so (−1), and how much of a lake it is
+    else { const g = who[k] ? who[k].growth : GROWTH[0]; grid[q++] = g[0]; grid[q++] = g[1]; grid[q++] = g[2]; grid[q++] = g[3]; }
+  }
+  const buf = gl.createBuffer(); gl.bindBuffer(gl.ARRAY_BUFFER, buf); gl.bufferData(gl.ARRAY_BUFFER, grid, gl.STATIC_DRAW);
+  return { b, grid: buf, most, hts, ds, who, W, cell, n, x0, z0, veg: null, vegN: 0, grass: null, grassN: 0 };
+}
+// The boulders of one chunk of the moon's map: each a rough lump of twenty faces, squat and half sunk in the dust.
+// They are given to the GPU as ground is (see buildGround), so the moon's own shader lights them.
+const ROCK_V = (() => { const t = 1.618, v = [[-1, t, 0], [1, t, 0], [-1, -t, 0], [1, -t, 0], [0, -1, t], [0, 1, t], [0, -1, -t], [0, 1, -t], [t, 0, -1], [t, 0, 1], [-t, 0, -1], [-t, 0, 1]]; return v.map(norm); })();
+const ROCK_F = [[0, 11, 5], [0, 5, 1], [0, 1, 7], [0, 7, 10], [0, 10, 11], [1, 5, 9], [5, 11, 4], [11, 10, 2], [10, 7, 6], [7, 1, 8], [3, 9, 4], [3, 4, 2], [3, 2, 6], [3, 6, 8], [3, 8, 9], [4, 9, 5], [2, 4, 11], [6, 2, 10], [8, 6, 7], [9, 8, 1]];
+// A boulder of the Moon's close ground (r: where and how big — see /airless.js's rock()): a broken lump of twenty
+// flat faces, each corner pushed in or out, longer one way than the other, lying as it fell, and one side of it
+// sheared off flat where it broke. Written to out as ground is, with two things more for each corner: which way the
+// ground under the boulder faces (in a_k: for its shadow), and its foot and size (a_c: it is drawn growing out of
+// its foot as the fine ground it lies on comes — see moonVs).
+const rockV = [], rockP = [0, 0, 0], rockT = [0, 0, 0];
+function moonBoulder(out, f, r){ const X = faceX(f); airlessBoulder(out, X, r, (a, b) => (onGlobe(moon, X + a, SEA, b, rockP), moonNear(f, a, b, rockP))); }
+// (airlessBoulder: the same for any world's ground. X: where its face's map begins along x; r: the boulder, as /airless.js's rock() gives it; h(x, z): how high the ground
+// it stands on is at a place in that face's map, from the face's middle. The other planets take it, and rockTop, through /planets.js's tools.)
+function airlessBoulder(out, X, r, h){
+  const n = r.n, s = r.s, y = h(r.x, r.z), d = Math.max(1.5 * s, 0.012), tilt = rockT;
+  { const nx = h(r.x - d, r.z) - h(r.x + d, r.z), nz = h(r.x, r.z - d) - h(r.x, r.z + d), l = Math.hypot(nx, 2 * d, nz); tilt[0] = nx / l; tilt[2] = nz / l;   // (how the ground it lies on faces, craters and all, over its own width: its shadow is laid on that)
+    // and how far that holds: the shadow is let run only as far as the ground keeps within an eighth of the boulder's size of that plane, whichever way the sun lies
+    // (on a crater's wall or a rough slope, then, a boulder has only the short shadow at its foot; on level ground the long one a low sun gives it)
+    const sx = -nx / (2 * d), sz = -nz / (2 * d); let reach = 5;
+    for (let k = 0, ways = s > 0.02 ? 12 : 6; k < ways && reach > 1; k++) { const ca = Math.cos(k * 6.2832 / ways + 0.4), sa = Math.sin(k * 6.2832 / ways + 0.4); let ok = 1;
+      for (const m of [1.4, 2, 3, 4, 5]) { if (m > reach) break; const ox = ca * m * s, oz = sa * m * s; if (Math.abs(h(r.x + ox, r.z + oz) - y - sx * ox - sz * oz) > 0.12 * s) { reach = ok; break; } ok = m; } }
+    tilt[1] = reach / 5; }
+  const turn = 6.2832 * h3(n, 3, 211), ct = Math.cos(turn), st = Math.sin(turn), wide = 1 + 0.4 * h3(n, 5, 499), squat = 0.55 + 0.35 * h3(n, 7, 91);
+  const ca = 6.2832 * h3(n, 9, 17), cx = Math.cos(ca), cz = Math.sin(ca), cut = 0.45 + 0.4 * h3(n, 11, 23);
+  for (let k = 0; k < 12; k++) {
+    const w = ROCK_V[k], g = 0.62 + 0.70 * h3(n * 13 + k, 1, 401); let lx = w[0] * g, lz = w[2] * g; const over = lx * cx + lz * cz - cut;
+    if (over > 0) { lx -= cx * over; lz -= cz * over; }           // (past the break: brought back onto it)
+    lx *= wide;
+    rockV[k] = [X + r.x + s * (lx * ct - lz * st), y + s * (w[1] * g * squat + 0.22), r.z + s * (lx * st + lz * ct)];
+  }
+  for (const t of ROCK_F) {
+    const a = rockV[t[0]], b = rockV[t[1]], d = rockV[t[2]], nn = norm(cross(sub(b, a), sub(d, a)));
+    for (const q of [a, b, d]) out.push(q[0], q[1], q[2], nn[0], nn[1], nn[2], 0, tilt[0], tilt[2], 0, 1, X + r.x, y, r.z, s * tilt[1]);
+  }
+}
+function buildRocks(c, f){
+  if (moon.fx) {                                       // the close ground's large boulders (a chunk is 32 of their cells a side)
+    const out = [], K = moon.fx.rocks[0], cw = 2 * moon.half / K.cells, i0 = Math.round((c.x0 - faceX(f) + moon.half) / cw), j0 = Math.round((c.z0 + moon.half) / cw), n = Math.round(CH / cw);
+    for (let j = j0; j < j0 + n; j++) for (let i = i0; i < i0 + n; i++) { const r = moon.fx.rock(f, 0, i, j); if (r) moonBoulder(out, f, r); }
+    if (!out.length) return;
+    c.rocks = gl.createBuffer(); c.rockN = out.length / 15; c.rockS = 60;
+    gl.bindBuffer(gl.ARRAY_BUFFER, c.rocks); gl.bufferData(gl.ARRAY_BUFFER, new Float32Array(out), gl.STATIC_DRAW);
+    return;
+  }
+  const out = [], p = [0, 0, 0], v = [];
+  const i0 = Math.floor((c.x0 - faceX(f)) / ROCK_CELL), j0 = Math.floor(c.z0 / ROCK_CELL), n = Math.ceil(CH / ROCK_CELL);
+  for (let j = j0; j <= j0 + n; j++) for (let i = i0; i <= i0 + n; i++) {
+    if (!rockIn(f, i, j)) continue;
+    const x = rockIn.x, z = rockIn.z, s = rockIn.s;
+    if (x < c.x0 || x >= c.x0 + CH || z < c.z0 || z >= c.z0 + CH) continue;
+    const y = (onGlobe(moon, x, SEA, z, p), moon.fx ? moonNear(f, x - faceX(f), z, p) : moonLand(p)), mare = moonLand.mare, turn = 6.2832 * h3(i, j, 211 + f), ct = Math.cos(turn), st = Math.sin(turn), wide = 1 + 0.6 * h3(i, j, 499 + f);
+    for (let k = 0; k < 12; k++) {                    // twelve corners, each pushed in or out a little
+      const w = ROCK_V[k], g = s * (0.74 + 0.52 * h3(i * 13 + k, j, 401 + f)), lx = w[0] * g * wide, lz = w[2] * g;
+      v[k] = [x + lx * ct - lz * st, y + w[1] * g * 0.72 + 0.30 * s, z + lx * st + lz * ct];
+    }
+    for (const t of ROCK_F) {
+      const a = v[t[0]], b = v[t[1]], d = v[t[2]], nn = norm(cross(sub(b, a), sub(d, a)));
+      for (const q of [a, b, d]) out.push(q[0], q[1], q[2], nn[0], nn[1], nn[2], 0, 0, mare, 0, 1);
+    }
+  }
+  if (!out.length) return;
+  c.rocks = gl.createBuffer(); c.rockN = out.length / 11; c.rockS = 44;
+  gl.bindBuffer(gl.ARRAY_BUFFER, c.rocks); gl.bufferData(gl.ARRAY_BUFFER, new Float32Array(out), gl.STATIC_DRAW);
+}
+function buildChunk(cx, cz, cells, part){
+  cells = cells || N;
+  const c = buildGround(planet, cx * CH, cz * CH, cells, part), cell = CH / cells;   // (cell: the ground's own cell; CELL and N stay the plants' grid)
+  if (c && c === part) return part;                    // (its ground is not all built yet)
+  if (!c) return { grid: null };
+  const { hts, ds, who, W, x0, z0 } = c;
+  c.hts = c.ds = c.who = null;
+  if (c.most <= 0.1) return c;
+  // A spot on the ground as it is drawn: its height (returned), and at.d, at.isle and at.steep (rise over run) there.
+  const at = (px, pz) => {
+    const fx = (px - x0) / cell + 1, fz = (pz - z0) / cell + 1, ix = Math.min(W - 2, Math.floor(fx)), iz = Math.min(W - 2, Math.floor(fz)), tx = fx - ix, tz = fz - iz, k = iz * W + ix;
+    const a = hts[k], b = hts[k + 1], cc = hts[k + W], dd = hts[k + W + 1], lower = tx + tz < 1;
+    const gx = lower ? b - a : dd - cc, gz = lower ? cc - a : dd - b;
+    at.d = (ds[k] * (1 - tx) + ds[k + 1] * tx) * (1 - tz) + (ds[k + W] * (1 - tx) + ds[k + W + 1] * tx) * tz;
+    at.isle = who[tx < 0.5 ? (tz < 0.5 ? k : k + W) : (tz < 0.5 ? k + 1 : k + W + 1)];
+    at.steep = Math.hypot(gx, gz) / cell;
+    return lower ? a + gx * tx + gz * tz : dd - gx * (1 - tx) - gz * (1 - tz);
+  };
+  // what grows here, the same every time this chunk is built
+  let s = (Math.imul(cx, 73856093) ^ Math.imul(cz, 19349663)) | 0;
+  const r = () => { s = (Math.imul(s ^ (s >>> 15), 2246822519) + 0x9e3779b9) | 0; return ((s ^ (s >>> 13)) >>> 0) / 4294967296; };
+  // Its plants: each is planted as one of its kind's shapes (see MAKERS) — which, and a number of its own under
+  // 0.94 (by which it is thinned far off: see PLANT_VS); where; how big; turned which way; how light or dark its
+  // leaves; and one thing more (what colour its flowers are, or how much snow lies on it or under it).
+  PLANTS.length = 0;
+  // (a chunk grows one shape of each kind of plant, or two of a kind that has four: all its plants of a kind are then one or two calls to draw; its neighbours grow other shapes)
+  const mine = {}, shapeOf = (name, n) => {
+    let q = mine[name];
+    if (!q) { let h = (Math.imul(cx, 0x27d4eb2d) ^ Math.imul(cz, 0x165667b1)) | 0; for (let i = 0; i < name.length; i++) h = (Math.imul(h, 31) + name.charCodeAt(i)) | 0; h = Math.imul(h ^ (h >>> 15), 0x2c1b3c6d) >>> 0; q = mine[name] = [h % n, n > 3 ? (h % n + 1 + (h >>> 10) % (n - 1)) % n : -1]; }
+    return q[1] >= 0 && r() < 0.5 ? q[1] : q[0];
+  };
+  const grow = (name, px, y, pz, size, more, turn) => { PLANTS.push(libShape(name, shapeOf(name, MAKERS[name][0])) + 0.94 * r(), px, y, pz, size, turn === undefined ? r() * 6.2832 : turn, r(), more || 0); };
+  const bush = (px, y, pz, petal, many, big) => grow(many > 30 ? "shrub34" : many > 22 ? "shrub26" : many > 12 ? "shrub18" : many ? "shrub9" : "shrub", px, y, pz, big, petal);
+  const tree = (px, y, pz, size, petal, oak, snow) => grow(oak ? "oak" : petal >= 0 ? "domeF" : "dome", px, y, pz, size, oak ? snow || 0 : Math.max(petal, 0));   // (an oak: how much snow lies where it stands; the others: their flowers' colour)
+  // (the real land: how far from the equator this chunk is, and so how high its trees climb and where its snow lies — as the ground's shader has them)
+  onGlobe(planet, x0 + CH / 2, SEA, z0 + CH / 2, spot);
+  const latS = Math.abs(spot[1]) / Math.hypot(spot[0], spot[1], spot[2]), timber = 3900 - 2900 * sstep(0.30, 0.93, latS), snowLine = 5200 - 5600 * sstep(0.45, 0.96, latS);
+  const snowDays = window.earthLife && window.earthLife.snow, riverBy = window.earthLife && window.earthLife.river, lakeIn = window.earthLife && window.earthLife.lake, here = [0, 0, 0];
+  const beach = (px, y, pz, tall) => { at(px + 0.15, pz); const gx = at.d; at(px, pz + 0.15); const gz = at.d; at(px, pz); grow("coconut", px, y, pz, tall, 0, Math.atan2(at.d - gz, at.d - gx) + r() - 0.5); };   // a palm leaning out over the water
+  const warm = 1 - sstep(0.50, 0.58, latS), lea = LEA.p && LEA.x !== undefined && Math.abs(LEA.x - x0 - CH / 2) < CH / 2 + 1.5 && Math.abs(LEA.z - z0 - CH / 2) < CH / 2 + 1.5;   // (a warm chunk; and one a named meadow lies in or beside)
+  if (lea && !LEA.sea && LEA.x > x0 + 0.2 && LEA.x < x0 + CH - 0.2 && LEA.z > z0 + 0.2 && LEA.z < z0 + CH - 0.2) {   // which way the nearest sea lies from the meadow's middle
+    at(LEA.x + 0.15, LEA.z); const dx = at.d; at(LEA.x - 0.15, LEA.z); const gx = dx - at.d; at(LEA.x, LEA.z + 0.15); const dz = at.d; at(LEA.x, LEA.z - 0.15); const gz = dz - at.d, g = Math.hypot(gx, gz);
+    if (g > 1e-4) LEA.sea = [-gx / g, -gz / g];
+  }
+  const sea = lea ? LEA.sea : null;
+  if (sea && warm > 0.5) for (let k = 0; k < 11; k++) {   // palms beside the ship: more on one side than the other
+    const h = n => { const v = Math.sin(k * 12.9898 + n * 78.233) * 43758.5453; return v - Math.floor(v); }, to = (k < 8 ? 1 : -1) * (0.5 + 0.5 * h(1)), on = -0.15 + 0.7 * h(2), px = LEA.x + sea[0] * on - sea[1] * to, pz = LEA.z + sea[1] * on + sea[0] * to;
+    if (px < x0 || px >= x0 + CH || pz < z0 || pz >= z0 + CH) continue;
+    const y = at(px, pz); if (!at.isle || !at.isle.real || at.d < 0.10 || at.steep > 0.5 || y - SEA > 220 * EARTH_UP) continue;
+    grow("coconut", px, y, pz, 1.2 + 0.5 * h(3));   // (tall palms only: a fan palm's fronds sit at the camera's height)
+  }
+  for (let k = 0; k < 640; k++) {
+    const px = x0 + r() * CH, pz = z0 + r() * CH, pick = r(), keep = r(), y = at(px, pz), d = at.d, isle = at.isle, steep = at.steep, up = y - SEA;
+    if (d < 0.10 || !isle) continue;
+    const off = lea ? Math.hypot(px - LEA.x, pz - LEA.z) : 9;
+    if (off < 0.45) continue;                          // (a named meadow is a clearing)
+    let lane = off < 1.1;                              // …and no tree stands where the camera can be, or between it and the sea: a lane through the meadow, wider behind the ship (all round it, until the way to the sea is known)
+    if (sea && off < 9) { const on = (px - LEA.x) * sea[0] + (pz - LEA.z) * sea[1], to = Math.abs((pz - LEA.z) * sea[0] - (px - LEA.x) * sea[1]); lane = on > -1.6 && to < 0.5 + 0.45 * Math.max(-on, 0); }
+    const kind = isle.kind, stone = isle.growth[3] ? "rock1" : "rock0", drift = vn(px * 0.45 + 9 + isle.seed, pz * 0.45 + 4);   // what grows in drifts and groves, each a mix of its own
+    if (isle.real) {                                   // The real land: what grows there in life, as thick as the real place is green.
+      const m = up / EARTH_UP, rock = () => grow(stone, px, y, pz, 0.04 + 0.09 * r());
+      let snowy = sstep(snowLine - 400, snowLine + 500, m);
+      if (snowDays) {                                  // (where the real snow's picture has come: as the ground's shader has it, see realShade)
+        onGlobe(planet, px, SEA, pz, here);
+        const days = snowDays(here[0], here[1], -here[2]), ls = Math.abs(here[1]) / Math.hypot(here[0], here[1], here[2]);
+        if (days >= 0) { const ln = 5200 - 4200 * sstep(0.30, 0.90, ls) + 2400 * (1 - sstep(0.25, 0.75, days)) * sstep(0.15, 0.45, ls); snowy = Math.max(sstep(ln - 400, ln + 500, m), sstep(0.30, 0.60, days)); }
+      }
+      if (riverBy || lakeIn) {                         // (nothing is planted in a river, or within a tenth of a cell of its bank, or in a lake: where the rivers' and the lakes' pictures have come)
+        onGlobe(planet, px, SEA, pz, here);
+        if ((riverBy && riverBy(here[0], here[1], -here[2]) < 0.1) || (lakeIn && lakeIn(here[0], here[1], -here[2]) > 0)) continue;
+      }
+      if (steep > 0.75) { if (keep < 0.08 && steep < 2.2) rock(); continue; }                       // too steep for anything but stones
+      if (kind === FELL || kind === WASTE) { if (keep < (kind === FELL ? 0.035 : 0.014)) rock(); else if (kind === FELL && keep < 0.05 && snowy < 0.5) bush(px, y, pz, 4, 0, 0.6); continue; }   // tundra and desert: stones, and a little dwarf growth
+      if (m > timber + 600 * (pick - 0.5)) { if (keep < 0.04) rock(); continue; }                   // above the trees
+      onGlobe(planet, px, SEA, pz, spot);
+      const thick = sstep(0.25, 0.70, terra.earth.green(spot[0], spot[1], -spot[2]));
+      const coast = warm * (1 - sstep(120, 220, m)) * (1 - sstep(0.6, 1.3, d)), cold = 1 - warm * (1 - sstep(1200, 2000, m)), coin = vn(px * 7.3 + 5, pz * 7.3 + 1), open = lane;   // a warm low coast; where northern trees grow; a number of the spot's own; in a meadow's lane: no tree
+      const palm = () => { if (off > 1.6 && vn(px * 3.1 + 17, pz * 3.1 + 3) < 0.45) grow("fan", px, y, pz, 0.8 + 0.5 * pick); else grow("coconut", px, y, pz, 1.1 + 0.6 * pick); };
+      if (kind === RAINFOREST) {                       // a closed canopy of wide domes, a second storey under it, palms standing through — and palms along the shore
+        if (m < 12) { if (keep < 0.20) beach(px, y, pz, 1); }
+        else if (keep < 0.34) tree(px, y, pz, 0.9 + 0.9 * r(), pick < 0.08 ? 0 : -1);
+        else if (keep < 0.42) grow("banana", px, y, pz, 1);
+        else if (keep < 0.47) grow("fan", px, y, pz, 1);
+        else if (keep < 0.50 && steep < 0.4) grow("coconut", px, y, pz, 1.5);
+        else if (keep < 0.53) tree(px, y, pz, 0.6, 4);
+      } else if (kind === TAIGA) {                     // spruce, in twos and threes, with snow on it where snow lies
+        if (keep < 0.20 + 0.50 * thick) for (let k2 = 0; k2 < 2; k2++) {
+          const qx = clamp(px + (k2 ? 0.36 * (r() - 0.5) : 0), x0, x0 + CH), qz = clamp(pz + (k2 ? 0.36 * (r() - 0.5) : 0), z0, z0 + CH), qy = at(qx, qz);
+          if (at.steep < 0.75 && at.d > 0.10) { if (open) {} else if (coin < coast) { if (coin < 0.3 * coast) grow("coconut", qx, qy, qz, 1.1 + 0.6 * pick); else tree(qx, qy, qz, 0.75 + 0.6 * r(), -1, true, 0); } else if (pick < 0.12) grow("birch", qx, qy, qz, 0.8 + 0.5 * r(), snowy); else grow(drift > 0.58 ? "larch" : "spruce", qx, qy, qz, 0.6 + 0.6 * r(), snowy); }   // (spruce; larch, in stands of its own; a birch here and there)
+        }
+        else if (keep > 0.985) rock();
+      } else if (kind === WOODS) {                     // broadleaf woods, with spruce among them in the north, and a thicket under them
+        if (keep < 0.10 + 0.24 * thick) { if (open) {} else if (coin < 0.30 * coast) palm(); else if (pick < (latS > 0.72 ? 0.45 : 0.08) * cold) grow("spruce", px, y, pz, 0.9 + 0.6 * r(), 0.8 * snowy); else if (pick > (latS > 0.62 ? 0.72 : 0.90) && cold > 0.5) grow("birch", px, y, pz, 0.9 + 0.5 * r(), snowy); else tree(px, y, pz, 0.75 + 0.6 * r(), -1, true, snowy); }
+        else if (keep < 0.14 + 0.26 * thick) bush(px, y, pz, 4, 0, 1.2);
+      } else if (kind === VELD) {                      // savanna: thorn trees standing apart, and low bush
+        if (keep < 0.035 + 0.05 * thick) { if (open) {} else if (coin < 0.6 * coast) palm(); else grow("thorn", px, y, pz, 1); } else if (keep < 0.06 + 0.06 * thick) bush(px, y, pz, 4, 0, 0.9);
+      } else if (kind === PLAINS) {                    // grassland and farmland: copses, and a tree alone here and there
+        if (keep < (vn(px * 0.55 + 31, pz * 0.55 + 7) > 0.66 ? 0.30 : 0.012 + 0.02 * coast)) { if (open) {} else if (coin < 0.7 * coast) palm(); else if (latS > 0.74) grow("spruce", px, y, pz, 0.9 + 0.5 * r(), 0.8 * snowy); else if (latS > 0.60 && pick > 0.6) grow("birch", px, y, pz, 0.9 + 0.5 * r(), snowy); else tree(px, y, pz, 0.7 + 0.5 * r(), -1, true, snowy); }
+        else if (keep > 0.975) bush(px, y, pz, 4, 0, 0.9);
+      } else if (kind === BUSH) {                      // dry scrub: low bushes, stones, the odd thorn tree
+        if (keep < 0.07) bush(px, y, pz, 4, 0, 0.7 + 0.6 * r()); else if (keep < 0.09) rock(); else if (keep < 0.097 && latS < 0.5) grow("thorn", px, y, pz, 1);
+      }
+      continue;
+    }
+    if (steep > 0.75 || kind === SKERRY) { if (keep < (kind === SKERRY ? 0.5 : 0.10) && steep < 2.2) grow(stone, px, y, pz, 0.05 + 0.07 * r()); continue; }   // too steep for anything but stones
+    if (kind === BAR) { if (keep < 0.012) beach(px, y, pz, 0.8); }
+    else if (kind === CAY) {                           // sand and palms, and little else
+      if (keep < 0.10) { if (d < 0.5) beach(px, y, pz, 1); else grow("coconut", px, y, pz, 0.8 + 0.5 * r()); }
+      else if (keep < 0.125 && d > 0.5) bush(px, y, pz, 4, 9, 1);
+    } else if (d < 0.45 && up < 0.12) {                // the back of the beach
+      if (keep < (kind === MEADOW || kind === HIGHLAND ? 0.07 : kind === VOLCANO ? 0.05 : 0.20)) beach(px, y, pz, 1);
+      else if (keep > 0.97 && isle.growth[3]) grow(stone, px, y, pz, 0.06 + 0.08 * r());
+    } else if (kind === MEADOW) {                      // open rough, in flower here and there, with a lone tree
+      if (keep < 0.035) bush(px, y, pz, Math.floor(pick * 5), 9, 1);
+      else if (keep < 0.043) tree(px, y, pz, 1.2, -1);
+      else if (keep < 0.050) grow("coconut", px, y, pz, 1);
+    } else if (kind === JUNGLE || (kind === GREAT && up < 1.0) || (kind === KARST)) {   // a closed canopy of wide domes, a second storey under it, palms standing through
+      const thin = kind === GREAT ? 0.75 : 1;
+      if (keep < 0.34 * thin) tree(px, y, pz, 0.9 + 0.9 * r(), pick < 0.08 ? 0 : -1);
+      else if (keep < 0.42 * thin) grow("banana", px, y, pz, 1);
+      else if (keep < 0.47 * thin) grow("fan", px, y, pz, 1);
+      else if (keep < 0.50 * thin && steep < 0.4) grow("coconut", px, y, pz, 1.5);
+      else if (keep < 0.53 * thin) tree(px, y, pz, 0.6, 4);
+    } else if (kind === GREAT) {                       // above the forest: thinning woods, then open slopes with stones on them, then bare rock
+      if (up < 2.0) { if (keep < 0.10) tree(px, y, pz, 0.7 + 0.5 * r(), pick < 0.15 ? 0 : -1); else if (keep < 0.14) bush(px, y, pz, Math.floor(pick * 5), 9, 1.2); else if (keep < 0.17) grow(stone, px, y, pz, 0.06 + 0.10 * r()); }
+      else if (keep < 0.07) grow(stone, px, y, pz, 0.06 + 0.12 * r());
+    } else if (kind === VOLCANO) {                     // black sand and basalt: trees in red flower low down, ferns, and stones everywhere
+      if (up < 0.55) { if (keep < 0.09) tree(px, y, pz, 0.6 + 0.5 * r(), 0); else if (keep < 0.15) grow("banana", px, y, pz, 1); else if (keep < 0.21) grow(stone, px, y, pz, 0.05 + 0.09 * r()); }
+      else if (keep < 0.10) grow(stone, px, y, pz, 0.05 + 0.12 * r());
+    } else if (kind === HIGHLAND) {                    // a tableland of rough, with stones and the odd tree
+      if (keep < 0.030) bush(px, y, pz, Math.floor(pick * 5), 9, 1);
+      else if (keep < 0.042) tree(px, y, pz, 1.1, -1);
+      else if (keep < 0.075) grow(stone, px, y, pz, 0.05 + 0.10 * r());
+    } else if (kind === BLOOM) {                       // thickets in flower, one colour to a drift, under plumeria
+      const petal = Math.floor(drift * 9.99) % 4;
+      if (keep < 0.46) bush(px, y, pz, petal, pick < 0.6 ? 34 : 18, 1.3 + 1.0 * r());
+      else if (keep < 0.51) tree(px, y, pz, 0.6, 4);
+      else if (keep < 0.54) grow("banana", px, y, pz, 1);
+      else if (keep < 0.555) grow("coconut", px, y, pz, 1);
+    } else {                                           // groves, with open rough between them
+      if (vn(px * 0.8 + 50, pz * 0.8) < 0.44) { if (keep < 0.05) bush(px, y, pz, Math.floor(pick * 5), 9, 1); else if (keep > 0.99) grow("coconut", px, y, pz, 1); continue; }
+      if (keep > 0.34) continue;
+      if (drift < 0.36) { if (pick < 0.5) grow("coconut", px, y, pz, 1); else if (pick < 0.75) grow("banana", px, y, pz, 1); else bush(px, y, pz, pick < 0.9 ? 0 : 1, 9, 1); }
+      else if (drift < 0.62) { if (pick < 0.42) grow("fan", px, y, pz, 1); else if (pick < 0.76) bush(px, y, pz, pick < 0.6 ? 2 : 3, 26, 1); else grow("coconut", px, y, pz, 1); }
+      else { if (pick < 0.40) tree(px, y, pz, 1, -1); else if (pick < 0.62) grow("banana", px, y, pz, 1); else if (pick < 0.80) bush(px, y, pz, pick < 0.7 ? 0 : 4, 9, 1); else grow("fan", px, y, pz, 1); }
+    }
+  }
+  // …written twice over. First in the order of their shapes, and within a shape of their own numbers: so that all
+  // of one shape are one call to draw, and any leading share of them is the share that is kept far off (c.shapes:
+  // for each shape that grows here, which, where its plants begin, and how many). Then again in the order of
+  // their shapes and, within a shape, of the sixty-four blocks of the chunk they stand in (a unit a side): close by,
+  // each block's plants are drawn again for as much of their detail as its own distance calls for, and no more
+  // (c.blocks: for each shape and block, which, where its plants begin, how many, and the block's middle on the globe).
+  const many = Math.min(PLANTS.length / 8, PLANT_BUF.length / 16);
+  if (many) {
+    PLANT_ORDER.length = many; for (let i = 0; i < many; i++) PLANT_ORDER[i] = i;
+    PLANT_ORDER.sort((i, j) => PLANTS[i * 8] - PLANTS[j * 8]);
+    const shapes = [], own = new Float32Array(many), blocks = [], mid = [0, 0, 0];
+    let n = 0;
+    const write = q => { PLANT_BUF[n++] = PLANTS[q + 1]; PLANT_BUF[n++] = PLANTS[q + 2]; PLANT_BUF[n++] = PLANTS[q + 3]; PLANT_BUF[n++] = PLANTS[q + 4]; PLANT_BUF[n++] = PLANTS[q + 5]; PLANT_BUF[n++] = PLANTS[q + 6]; PLANT_BUF[n++] = PLANTS[q + 7]; PLANT_BUF[n++] = PLANTS[q] % 1; };
+    for (let i = 0; i < many; i++) {
+      const q = PLANT_ORDER[i] * 8, shape = Math.floor(PLANTS[q]);
+      if (!shapes.length || shapes[shapes.length - 3] !== shape) shapes.push(shape, i, 0);
+      shapes[shapes.length - 1]++; own[i] = PLANTS[q] - shape; write(q);
+    }
+    const blockOf = q => Math.min(7, Math.floor(PLANTS[q + 1] - x0)) + 8 * Math.min(7, Math.floor(PLANTS[q + 3] - z0));
+    PLANT_ORDER.sort((i, j) => (Math.floor(PLANTS[i * 8]) - Math.floor(PLANTS[j * 8])) * 64 + blockOf(i * 8) - blockOf(j * 8));
+    for (let i = 0; i < many; i++) {
+      const q = PLANT_ORDER[i] * 8, shape = Math.floor(PLANTS[q]), block = blockOf(q), k = blocks.length - 7;
+      if (k < 0 || blocks[k] !== shape || blocks[k + 1] !== block) blocks.push(shape, block, many + i, 0, 0, 0, 0);
+      const g = blocks.length - 7; blocks[g + 3]++; blocks[g + 5] += PLANTS[q + 2];
+      write(q);
+    }
+    for (let g = 0; g < blocks.length; g += 7) { onGlobe(planet, x0 + blocks[g + 1] % 8 + 0.5, blocks[g + 5] / blocks[g + 3], z0 + Math.floor(blocks[g + 1] / 8) + 0.5, mid); blocks[g + 4] = mid[0]; blocks[g + 5] = mid[1]; blocks[g + 6] = mid[2]; }   // (the middle of the block, at its plants' height)
+    let vlo = 1e9, vhi = -1e9; for (let i = 0; i < many; i++) { const h = PLANTS[i * 8 + 2]; if (h < vlo) vlo = h; if (h > vhi) vhi = h; }
+    c.vegMid = onGlobe(planet, x0 + CH / 2, (vlo + vhi) / 2, z0 + CH / 2, [0, 0, 0]); c.vegRad = Math.hypot(0.71 * CH, (vhi - vlo) / 2) + 1.0;   // (the ball its plants are within: for the frame test)
+    c.vegN = many; c.shapes = shapes; c.own = own; c.blocks = blocks;
+    c.veg = gl.createBuffer(); gl.bindBuffer(gl.ARRAY_BUFFER, c.veg); gl.bufferData(gl.ARRAY_BUFFER, PLANT_BUF.subarray(0, many * 16), gl.STATIC_DRAW);
+  }
+  // Grass: for each cell of the ground (the ground's own cells, so that every blade stands on the ground as it is
+  // drawn) that grows any, its corner, its four heights, how thickly grass stands at each of its four corners (0..1:
+  // none on the beach, on rock, in a lake; thin under a canopy), and what kind it is. The cells are written in
+  // sixty-four blocks, a unit a side, each of which is drawn with as much of the sod as its own distance calls for —
+  // in an order that keeps every two-by-two of them together (c.sodGroups), which far enough off are drawn as one.
+  {
+    const V = cells + 1, thickAt = new Float32Array(V * V), lakeAt = new Float32Array(V * V).fill(-1), lp = [0, 0, 0], snowed = new Uint8Array(V * V);
+    const lakeOf = (i, j) => {                          // how much of a lake the land cover says a corner of the real ground is, as the ground's shader is given it (asked only round water)
+      const v = j * V + i; if (lakeAt[v] >= 0) return lakeAt[v];
+      let l = 0;
+      if (hts[(j + 1) * W + i + 1] > SEA) { onGlobe(planet, x0 + i * cell, SEA, z0 + j * cell, lp); terra.earth.cover(lp[0], lp[1], -lp[2]); l = terra.earth.weights[0]; }
+      return lakeAt[v] = l;
+    };
+    for (let j = 0; j < V; j++) for (let i = 0; i < V; i++) {
+      const k = (j + 1) * W + i + 1, isle = who[k];
+      if (!isle) continue;
+      const d = ds[k], up = hts[k] - SEA, steep = Math.hypot(hts[k + 1] - hts[k - 1], hts[k + W] - hts[k - W]) / (2 * cell), kind = isle.kind;
+      let t;
+      if (isle.real) t = SWARD_REAL[kind - RAINFOREST] * (1 - sstep(0.45, 0.80, steep)) * sstep(0.0003, 0.0012, up);
+      else if (isle.growth[0] > 2 || kind === SKERRY) t = 0;
+      else t = (kind === JUNGLE || kind === KARST || kind === VOLCANO || kind === GREAT ? 0.34 : 1) * Math.max(sstep(isle.growth[0] + 0.02, isle.growth[0] + 0.16, d), sstep(0.09, 0.13, up))
+             * sstep(0.12, 0.22, d) * (1 - sstep(0.60, 0.90, steep)) * (1 - sstep(2.2, 2.5, up)) * (kind === VOLCANO ? 1 - sstep(0.5, 0.7, up) : 1);
+      if (isle.real && t > 0 && snowDays && steep < 0.5) { onGlobe(planet, x0 + i * cell, SEA, z0 + j * cell, lp); if (snowDays(lp[0], lp[1], -lp[2]) >= 0.90) snowed[j * V + i] = 1; }   // (certainly under snow: the ground's shader has it lying wherever the picture's days, less the most its ragged edge takes off, pass 0.60: from 0.83)
+      thickAt[j * V + i] = t;
+    }
+    const per = cells / 8, blocks = [], groups = [], mid = [0, 0, 0], ea = [0, 0, 0], eb = [0, 0, 0], third = per * cell / 3;
+    let n = 0;
+    for (let b = 0; b < 64; b++) {
+      const i0 = ((b & 1) | ((b >> 1) & 2) | ((b >> 2) & 4)) * per, j0 = (((b >> 1) & 1) | ((b >> 2) & 2) | ((b >> 3) & 4)) * per, first = n / 16;   // (block b: its bits are its place along the map's two axes, turn about)
+      let lo = 1e9, hi = -1e9, most = 0;
+      for (let j = j0; j < j0 + per; j++) for (let i = i0; i < i0 + per; i++) {
+        const v = j * V + i; let t00 = thickAt[v], t10 = thickAt[v + 1], t01 = thickAt[v + V], t11 = thickAt[v + V + 1];
+        if (t00 + t10 + t01 + t11 <= 0 || n + 16 > SODS.length) continue;
+        if (snowed[v] && snowed[v + 1] && snowed[v + V] && snowed[v + V + 1]) continue;   // (snow at all four corners: no blade would stand)
+        const k = (j + 1) * W + i + 1, isle = who[k] || who[k + 1] || who[k + W] || who[k + W + 1], h00 = hts[k], h10 = hts[k + 1], h01 = hts[k + W], h11 = hts[k + W + 1];
+        if (isle.real && !(who[k] && who[k + 1] && who[k + W] && who[k + W + 1])) {   // water at a corner, it may be: a lake the land cover tells of
+          const l00 = lakeOf(i, j), l10 = lakeOf(i + 1, j), l01 = lakeOf(i, j + 1), l11 = lakeOf(i + 1, j + 1);
+          if (Math.max(l00, l10, l01, l11) > 0.05) {     // the cell's grass at its thickest, less by the lake at each corner: under nothing from where the ground's lake passes 0.42 (it draws water from 0.45), and the shader has no blade there
+            const T = Math.max(t00, t10, t01, t11), by = (t, l) => t > 0 || l >= 0.3 ? T * Math.min(1, (0.42 - l) / 0.12) : 0;
+            t00 = by(t00, l00); t10 = by(t10, l10); t01 = by(t01, l01); t11 = by(t11, l11);
+          }
+        }
+        SODS[n++] = x0 + i * cell; SODS[n++] = z0 + j * cell; SODS[n++] = cell; SODS[n++] = isle.real ? 1 : 0;
+        SODS[n++] = h00; SODS[n++] = h10; SODS[n++] = h01; SODS[n++] = h11;
+        SODS[n++] = t00; SODS[n++] = t10; SODS[n++] = t01; SODS[n++] = t11;
+        SODS[n++] = isle.real ? SWARD_TALL[isle.kind - RAINFOREST] : 1; SODS[n++] = isle.real ? SWARD_SEED[isle.kind - RAINFOREST] : 0.13; SODS[n++] = isle.growth[1]; SODS[n++] = (ds[k] + ds[k + 1] + ds[k + W] + ds[k + W + 1]) / 4 - isle.growth[0];
+        lo = Math.min(lo, h00, h10, h01, h11); hi = Math.max(hi, h00, h10, h01, h11); most = Math.max(most, t00, t10, t01, t11);
+      }
+      if (n / 16 > first) {                              // (the block: where its cells begin, how many; its middle on the globe and how far it reaches from there; how thick its thickest grass; a third of its width along the map's two axes, on the globe; how far a ninth of it reaches from its own middle)
+        const bx = x0 + (i0 + per / 2) * cell, by = (lo + hi) / 2, bz = z0 + (j0 + per / 2) * cell;
+        onGlobe(planet, bx, by, bz, mid); onGlobe(planet, bx + third, by, bz, ea); onGlobe(planet, bx, by, bz + third, eb);
+        blocks.push(first, n / 16 - first, mid[0], mid[1], mid[2], Math.hypot(1.42 * per * cell / 2, (hi - lo) / 2) + 0.1, Math.min(1, most), ea[0] - mid[0], ea[1] - mid[1], ea[2] - mid[2], eb[0] - mid[0], eb[1] - mid[1], eb[2] - mid[2], 0.7072 * third + (hi - lo) / 2 + 0.06);
+      } else blocks.push(first, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0);
+      if (b % 4 === 0) groups.push(first, 0, 0, 0, 0, 0, 0, 1e9, -1e9, x0 + (i0 + per) * cell, z0 + (j0 + per) * cell);   // (its two-by-two: where its cells begin, how many; its middle and reach, its thickest grass — and, while it is being made, its lowest and highest ground and the middle of its square)
+      const g = groups.length - 11;
+      if (n / 16 > first) { groups[g + 1] += n / 16 - first; groups[g + 6] = Math.max(groups[g + 6], Math.min(1, most)); groups[g + 7] = Math.min(groups[g + 7], lo); groups[g + 8] = Math.max(groups[g + 8], hi); }
+      if (b % 4 === 3 && groups[g + 1]) { onGlobe(planet, groups[g + 9], (groups[g + 7] + groups[g + 8]) / 2, groups[g + 10], mid); groups[g + 2] = mid[0]; groups[g + 3] = mid[1]; groups[g + 4] = mid[2]; groups[g + 5] = Math.hypot(1.42 * per * cell, (groups[g + 8] - groups[g + 7]) / 2) + 0.1; }
+    }
+    if (n) { c.grassN = n / 16; c.sods = blocks; c.sodGroups = groups; c.rank = (CELL / cell) * (CELL / cell); c.grass = gl.createBuffer(); gl.bindBuffer(gl.ARRAY_BUFFER, c.grass); gl.bufferData(gl.ARRAY_BUFFER, SODS.subarray(0, n), gl.STATIC_DRAW); }
+  }
+  return c;
+}
+// Every chunk of every map: the planet's, and the moon's. far: its bare ground, once built (null: open sea);
+// near: its ground with everything on it, while the camera is close. mid: its middle, from its world's centre.
+const pieces = [];
+for (const b of [planet, moon]) for (let f = 0; f < 6; f++) for (let j = 0; j < 2 * b.half / CH; j++) for (let i = 0; i < 2 * b.half / CH; i++) {
+  const x0 = faceX(f) - b.half + i * CH, z0 = -b.half + j * CH;
+  pieces.push({ b, f, x0, z0, mid: onGlobe(b, x0 + CH / 2, SEA, z0 + CH / 2, [0, 0, 0]), far: undefined, near: null, d: 0 });
+}
+// One of the other planets' chunks (see /planets.js: b.ch is the width of one, a whole number of them to a face).
+// They are made when the camera comes into the planet's sphere with its real ground in, and let go when it leaves.
+function piecesOf(b){
+  const out = [], n = Math.round(2 * b.half / b.ch);
+  for (let f = 0; f < 6; f++) for (let j = 0; j < n; j++) for (let i = 0; i < n; i++) {
+    const x0 = faceX(f) - b.half + i * b.ch, z0 = -b.half + j * b.ch;
+    out.push({ b, f, x0, z0, mid: onGlobe(b, x0 + b.ch / 2, SEA, z0 + b.ch / 2, [0, 0, 0]), far: undefined, near: null, d: 0 });
+  }
+  return out;
+}
+function leaveLand(b){
+  for (const p of b.pieces) { if (p.far) gl.deleteBuffer(p.far.grid); if (p.near) gl.deleteBuffer(p.near.grid); p.far = undefined; p.near = null; }
+  const gone = p => p.b !== b;
+  for (let i = pieces.length - 1; i >= 0; i--) if (pieces[i].b === b) pieces.splice(i, 1);
+  nearQueue = nearQueue.filter(gone); if (farOrder) { farOrder = farOrder.slice(farAt).filter(gone); farAt = 0; }
+  b.pieces = null; b.todo = 0; b.rise = 0;
+}
+let landAt = null;                                    // the one of the other planets whose ground the camera is at, if any
+function tendPlanets(){
+  landAt = null;
+  for (const b of window.planetsFx.late.splice(0)) { b.move(s.t); PLANETS.push(b); WORLDS.push(b); OTHERS.push(b); HAILS.push(b); if (AT_PLANET === b.name) atPlanet(); }   // (worlds that come late: Mars's moons, with Mars's data)
+  for (const b of PLANETS) {
+    if (!b.land) continue;
+    const e = b.eye = into(b, sub(camPos, b.pos)), far = len(e);
+    if (b.terra && !b.solid && len(sub(s.pos, b.pos)) > b.R + b.top + 1.5) b.solid = true;   // (its real ground has come: it takes the smooth ball's place — but never under a ship that is down among where its hills will be)
+    const from = b.sight ? b.R + b.sight[1] : b.reach[1];                // (how near the camera must be for its ground to be built: one seen only under its cloud, not before the camera is nearly in it)
+    if (b.solid && !b.pieces && far < from) { b.pieces = piecesOf(b); for (const p of b.pieces) pieces.push(p); b.todo = b.pieces.length; b.fresh = !!b.sight; nearAge = 45; }
+    else if (b.pieces && far > (b.sight ? from + 8 : from * 1.25)) leaveLand(b);
+    if (b.pieces) { if (!landAt || far < len(landAt.eye)) landAt = b; if (!b.todo && b.rise < 1) b.rise = Math.min(1, b.rise + 1 / 60); }
+  }
+}
+// Keep the ground built. The bare ground of the whole system is built once, a few chunks a frame, nearest the
+// camera first, and kept; close to the camera the ground is built again with everything on it, one chunk a frame,
+// and let go when the camera has left.
+const NEAR_REACH = 26, FAR_REACH = 72;                // (the real Earth is all ground or shallows: its bare ground is built only this near the camera, and let go further off — beyond, the sea's shader paints the land from the chart)
+let farOrder = null, farAt = 0, nearQueue = [], nearFrom = null, nearAge = 0;
+let camE = [0, 0, 0];                                 // the camera, from the planet's centre, in the planet's own axes
+let camIn = [0, 0, 0];                                // the camera, from the moon's centre, in the moon's own axes
+const awayOf = p => { const c = p.b === moon ? camIn : p.b === planet ? camE : p.b.eye; return Math.hypot(p.mid[0] - c[0], p.mid[1] - c[1], p.mid[2] - c[2]); };   // (p.b.eye: one of the other planets — see tendPlanets)
+// Whether a piece of the Earth's map holds any of the islands' finer ground (terrain.earth.patches: see /terrain.js):
+// found once for each piece, by asking the heights at a grid of places over it (finer than the smallest patch) and
+// seeing whether any falls in a patch. Such a piece's ground is built twice as fine each way — near, 80 cells a side
+// for 40, a point every 0.1 units, about what the patches themselves hold; further off, 32 for 16 — so that an
+// island is drawn as what the ship can hit.
+const fineP = [0, 0, 0];
+function fineHere(p){
+  if (p.fine !== undefined) return p.fine;
+  if (p.b !== planet || real !== 1 || !terra.earth.patches || !terra.earth.patches.length) return p.fine = false;
+  for (let j = 0; j <= 8; j++) for (let i = 0; i <= 8; i++) {
+    onGlobe(planet, p.x0 + i * CH / 8, SEA, p.z0 + j * CH / 8, fineP);
+    terra.earth.height(fineP[0], fineP[1], -fineP[2]);
+    if (terra.earth.hit) return p.fine = true;
+  }
+  return p.fine = false;
+}
+// Whether the ground drawn at a place of the Earth's maps (x as inMap leaves it) is the finer kind now: true only while
+// that piece's finer chunk is whole and is what is drawn there. Its corners are at whole multiples of CELL / 2 from the
+// piece's corner, and each of its squares is cut as quads() cuts every other (for what stands the ship on the drawn ground).
+const PIECES_SIDE = 2 * planet.half / CH;
+function fineMeshAt(x, z){
+  const f = clamp(Math.floor(x / PITCH + 3), 0, 5), i = clamp(Math.floor((x - faceX(f) + planet.half) / CH), 0, PIECES_SIDE - 1), j = clamp(Math.floor((z + planet.half) / CH), 0, PIECES_SIDE - 1);
+  const p = pieces[(f * PIECES_SIDE + j) * PIECES_SIDE + i];
+  return !!(p && p.b === planet && p.near && p.near.grid && p.near.n === 2 * N);
+}
+function tendLand(busy){                              // busy: this frame has had its share of work already
+  tendLand.rich = busy;                                // (whether this frame has built ground with everything on it: see tendFine)
+  if (!real) return;                                   // (nothing is built until it is known what the worlds' ground is)
+  camIn = into(moon, sub(camPos, moon.pos)); camE = into(planet, camPos);
+  if (PLANETS.length) tendPlanets();
+  const camL = landAt ? landAt.eye : camE;             // (at one of the other planets, it is by the camera's move over that planet's ground that what to build is looked for again)
+  if (!farOrder) { for (const p of pieces) p.d = awayOf(p); farOrder = pieces.slice().sort((p, q) => p.d - q.d); }
+  const due = !nearFrom || nearAge >= 45 || Math.hypot(camL[0] - nearFrom[0], camL[1] - nearFrom[1], camL[2] - nearFrom[2]) > 2;   // (the frame that looks round for what to build next builds nothing rich itself)
+  if (nearQueue.length && !busy && !due) {
+    const p = nearQueue[0];
+    if (p.near) nearQueue.shift();
+    else if (fineHere(p)) {                            // An island's chunk, four times the ground: a quarter of its rows a frame, so that no frame carries more
+      busy = tendLand.rich = true;                     // than a plain chunk's work. Till the last of them it is no chunk at all: the piece keeps its place at
+      p.brew = p.brew || { rows: N / 2 + 1 };          // the head of the queue, and is drawn as its far ground, or the sea's picture of it, as any unbuilt piece is.
+      const c = buildChunk(p.x0 / CH, p.z0 / CH, 2 * N, p.brew);
+      if (c !== p.brew) { p.brew = null; p.near = c; nearQueue.shift(); if (p.near) p.near.hts = p.near.ds = p.near.who = null; }
+    } else { nearQueue.shift(); busy = tendLand.rich = true; p.near = p.b === planet ? buildChunk(p.x0 / CH, p.z0 / CH) : buildGround(p.b, p.x0, p.z0, N); if (p.near) { if (p.b === moon) buildRocks(p.near, p.f); p.near.hts = p.near.ds = p.near.who = null; } }
+  }
+  let made = busy ? 9 : 0;                            // (a frame that builds a chunk with everything on it builds nothing else)
+  const far0 = performance.now();
+  for (let tried = 0; farAt < farOrder.length && made < 3 && tried < 48 && (made === 0 || performance.now() - far0 < 2.5); tried++) {
+    const p = farOrder[farAt++];
+    if (p.far !== undefined) continue;
+    if (p.b === planet && real === 1 && p.d > FAR_REACH) continue;
+    if (p.b.sight && p.d > p.b.sight[0]) continue;      // (a world whose ground is seen only from near: no further than that)
+    const c = buildGround(p.b, p.x0, p.z0, p.b === moon ? NM : fineHere(p) ? 2 * NF : NF);
+    if (c) { c.hts = c.ds = c.who = null; made += p.b === moon || p.fine ? 3 : p.b.ball ? 0.5 : 1; }   // (a chunk of the moon is three times the work; so is an island's; one of another planet's, half)
+    p.far = c; if (p.b.ball && p.b.todo > 0) p.b.todo--;
+  }
+  nearAge++;
+  if (due) {
+    nearFrom = camL.slice(); nearAge = 0; nearQueue = [];
+    if (real === 1) {                                 // (the Earth: ground left far behind is let go, to be built again if the camera comes back)
+      for (const p of pieces) if ((p.b === planet ? FAR_REACH : p.b.sight ? p.b.sight[0] : 1e9) + 18 < awayOf(p) && p.far !== undefined && !p.near) { if (p.far) gl.deleteBuffer(p.far.grid); p.far = undefined; }   // (…and so with a world built only within its `sight`)
+      if (landAt && landAt.fresh) { landAt.fresh = false; landAt.todo = 0; for (const p of landAt.pieces) if (p.far === undefined && awayOf(p) < landAt.sight[0]) landAt.todo++; }   // (what of it must be built before it is shown: what is within sight, this once)
+      const rest = pieces.filter(p => p.far === undefined); for (const p of rest) p.d = awayOf(p);
+      farOrder = rest.sort((p, q) => p.d - q.d); farAt = 0;
+    } else if (farAt < farOrder.length) {             // what is still to build: nearest the camera first, wherever it has got to
+      const rest = farOrder.slice(farAt).filter(p => p.far === undefined); for (const p of rest) p.d = awayOf(p);
+      farOrder = rest.sort((p, q) => p.d - q.d); farAt = 0;
+    }
+    for (const p of pieces) {
+      if (p.far === undefined && awayOf(p) < NEAR_REACH + 30 && made < 4) {   // ground the camera has come to before its turn: now
+        const c = buildGround(p.b, p.x0, p.z0, p.b === moon ? NM : fineHere(p) ? 2 * NF : NF);
+        if (c) { c.hts = c.ds = c.who = null; made++; }
+        p.far = c; if (p.b.ball && p.b.todo > 0) p.b.todo--;
+      }
+      if (!p.far && !(p.far === null && p.fine)) continue;   // (an island can be too small for its far ground to have found: its chunk is built all the same)
+      p.d = awayOf(p);
+      if (p.d < NEAR_REACH && !p.near) nearQueue.push(p);
+      else if (p.d > NEAR_REACH + 8 && p.brew) p.brew = null;
+      else if (p.d > NEAR_REACH + 8 && p.near) { for (const buf of [p.near.grid, p.near.veg, p.near.grass, p.near.rocks, p.near.cutBuf]) if (buf) gl.deleteBuffer(buf); p.near = null; }
+    }
+    nearQueue.sort((p, q) => p.d - q.d);
+  }
+}
+
+// The chart: every island of the planet as a picture of its maps — how far inland or offshore each spot is, and
+// what its island grows. The sea is painted from it: its shallows, and any island whose ground is not yet built.
+// It is drawn once, a few islands a frame.
+const MAPW = 2048, MAPH = 256, MAPCELL = 6 * PITCH / MAPW, MAPX = 3 * PITCH, MAPZ = planet.half;   // texels, and units to a texel (0.5625): the six maps side by side, 1152 by 144 units; and where the picture's corner is in the maps
+let chart = { i: 0, at: 0, list: null, d: new Float32Array(MAPW * MAPH).fill(-9), px: new Uint8Array(MAPW * MAPH * 4) };
+const chartP = [0, 0, 0];
+function tendChart(budget){
+  const job = chart;
+  if (!job || !real) return false;
+  if (real === 1 && job.at < MAPW * MAPH) {            // the real Earth first: its land (marked so: 255 in the last channel) and how deep its seas, a millisecond or two a frame
+    const t0 = performance.now();
+    for (; job.at < MAPW * MAPH; job.at++) {
+      if ((job.at & 255) === 0 && performance.now() - t0 > (s.t < 3 ? 2.5 : 1.5)) return false;
+      const i = job.at % MAPW, j = (job.at - i) / MAPW, x = (i + 0.5) * MAPCELL - MAPX, z = (j + 0.5) * MAPCELL - MAPZ, f = clamp(Math.floor(x / PITCH + 3), 0, 5);
+      if (Math.abs(x - faceX(f)) > MAPZ + MAPCELL) continue;                     // (between two faces' maps: nothing)
+      let g = earthLand(onGlobe(planet, clamp(x, faceX(f) - MAPZ, faceX(f) + MAPZ), SEA, z, chartP));
+      if (terra.earth.hit && g <= 0) {                  // (among the islands' finer ground, and the texel's middle is sea: the highest of eight more places in the texel, for an island smaller than it)
+        for (let q = 0; q < 9; q++) if (q !== 4) { const g2 = earthLand(onGlobe(planet, clamp(x + (q % 3 - 1) * MAPCELL / 3, faceX(f) - MAPZ, faceX(f) + MAPZ), SEA, z + (Math.floor(q / 3) - 1) * MAPCELL / 3, chartP)); if (g2 > g) g = g2; }
+        onGlobe(planet, clamp(x, faceX(f) - MAPZ, faceX(f) + MAPZ), SEA, z, chartP);   // (chartP: back to the texel's middle, for what follows)
+      }
+      if (g > 0) { job.d[job.at] = 0.06 + 9 * g; terra.earth.cover(chartP[0], chartP[1], -chartP[2]); job.px[job.at * 4 + 1] = 255; job.px[job.at * 4 + 2] = Math.round(255 * terra.earth.weights[0]); job.px[job.at * 4 + 3] = 255; }   // (marked in two channels at once, as no island is)
+      else job.d[job.at] = Math.max(g * 14, -2.5);
+    }
+  }
+  if (!job.list) { job.list = []; for (let f = 0; f < 6; f++) job.list.push(...islesIn(faceX(f) - MAPZ, -MAPZ, faceX(f) + MAPZ, MAPZ)); }
+  for (let done = 0; job.i < job.list.length && done < budget;) {
+    const s = job.list[job.i++], g = s.growth, ext = s.ext + SHOAL + MAPCELL;
+    const i0 = Math.max(0, Math.floor((s.x - ext + MAPX) / MAPCELL)), i1 = Math.min(MAPW - 1, Math.ceil((s.x + ext + MAPX) / MAPCELL));
+    const j0 = Math.max(0, Math.floor((s.z - ext + MAPZ) / MAPCELL)), j1 = Math.min(MAPH - 1, Math.ceil((s.z + ext + MAPZ) / MAPCELL));
+    for (let j = j0; j <= j1; j++) for (let i = i0; i <= i1; i++) {
+      const at = j * MAPW + i, d = isleDist(s, (i + 0.5) * MAPCELL - MAPX, (j + 0.5) * MAPCELL - MAPZ);
+      if (d > job.d[at]) { job.d[at] = d; job.px[at * 4 + 1] = Math.round(100 * g[0]); job.px[at * 4 + 2] = Math.round(255 * g[1]); job.px[at * 4 + 3] = (g[3] ? 128 : 0) + Math.round(100 * g[2]); }
+    }
+    done += (i1 - i0 + 1) * (j1 - j0 + 1) + 40;
+  }
+  if (job.i < job.list.length) return false;
+  if (!job.done) {                                     // drawn: now written out (a frame's work of its own) …
+    for (let at = 0; at < MAPW * MAPH; at++) job.px[at * 4] = Math.round(255 * clamp(job.d[at] / 5.12 + 0.5, 0, 1));
+    return job.done = true;
+  }
+  gl.activeTexture(gl.TEXTURE2);                       // … and then handed to the GPU (another)
+  gl.bindTexture(gl.TEXTURE_2D, mapTex);
+  gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, MAPW, MAPH, 0, gl.RGBA, gl.UNSIGNED_BYTE, job.px);
+  gl.generateMipmap(gl.TEXTURE_2D);
+  gl.activeTexture(gl.TEXTURE0);
+  chart = null;
+  return true;
+}
+
+// The rough's close-up texture, painted stroke by stroke: short soft
+// strokes, each a blade of grass seen from above, lying every way, laid over one
+// another until the square is covered several times. It tiles. 0 is a blade in
+// shade, 1 one catching the light.
+function paintTurf(size){
+  const field = new Float32Array(size * size).fill(0.5), mask = size - 1;
+  let s = 0x7a12f;
+  const r = () => { s = (Math.imul(s ^ (s >>> 15), 2246822519) + 0x9e3779b9) | 0; return ((s ^ (s >>> 13)) >>> 0) / 4294967296; };
+  for (let stroke = 0; stroke < 2750; stroke++) {
+    const x0 = r() * size, y0 = r() * size, angle = (r() * 2 - 1) * Math.PI, dx = Math.sin(angle), dy = Math.cos(angle), reach = 9 + 13 * r();
+    const tone = 0.5 + 0.3 * (r() + r() + r() - 1.5), steps = Math.ceil(reach);
+    for (let step = 0; step <= steps; step++) {
+      const along = step / steps, cx = x0 + dx * reach * along, cy = y0 + dy * reach * along;
+      const half = 0.85 * (1 - 0.7 * along), shade = tone + 0.22 * (along - 0.4), span = Math.ceil(half), px = Math.floor(cx), py = Math.floor(cy);
+      for (let oy = -span; oy <= span; oy++) for (let ox = -span; ox <= span; ox++) {
+        const rx = px + ox + 0.5 - cx, ry = py + oy + 0.5 - cy, cover = half + 0.5 - Math.sqrt(rx * rx + ry * ry);
+        if (cover <= 0) continue;
+        const at = ((py + oy) & mask) * size + ((px + ox) & mask);
+        field[at] += (shade - field[at]) * Math.min(1, cover);
+      }
+    }
+  }
+  const data = new Uint8Array(size * size);
+  for (let i = 0; i < data.length; i++) data[i] = Math.round(255 * clamp(field[i], 0, 1));
+  return data;
+}
+
+// ── GL ──
+const HEAD = `uniform vec4 u_proj;        // x, y: clip scale; z: clip y offset per unit depth; w: glow strength
+uniform vec2 u_depth;       // depth = z * x + y
+vec4 project(vec3 p){ return vec4(p.x * u_proj.x, p.y * u_proj.y + p.z * u_proj.z, p.z * u_depth.x + u_depth.y, p.z); }
+`;
+const SHIP_VS = `attribute vec3 a_p; attribute vec3 a_n; attribute vec4 a_c;
+uniform mat3 u_rot; uniform vec3 u_pos; uniform vec3 u_scale;
+uniform vec3 u_sun, u_up;   // toward the sun, and world up, in camera space
+uniform vec4 u_fog;         // cloud colour + how deep in cloud the ship is
+uniform vec3 u_sunc, u_ambc;   // the light of the sun and of the sky
+uniform float u_space;      // how far out of the air the ship is: 0 in it, 1 out of it (see shipLight)
+uniform vec2 u_noz;         // the autopilot's deep-space drive (see /drive.js): how hot the nacelles' tails, and the boosters at the nose, have got
+uniform vec4 u_heat; uniform float u_wrap;   // near the sun (see /heat.js): how hot the hull is — a face of normal n is u_heat.w + n . u_heat.xyz hot; and how far round the ship the sun's light reaches
+varying vec4 v_c;
+` + HEAD + `void main(){
+  vec3 p = u_rot * (a_p * u_scale) + u_pos;
+  vec3 col = a_c.rgb; float alpha = a_c.a;
+  if (dot(a_n, a_n) > 0.5) {
+    vec3 n = normalize(u_rot * a_n), toEye = normalize(-p);
+    float up = dot(n, u_up) * 0.5 + 0.5;
+    vec3 stars = vec3(0.090, 0.116, 0.190) * u_space;                         // out of the air, the stars' light: a very low cool fill, so that the side the sun does not reach is a shape and not a hole in the stars; and (below) a thin cool edge where a face is seen all but edge on
+    vec3 light = mix(u_ambc * 1.25 + u_sunc * 0.11, u_ambc * 1.45, up) + stars   // light off the clouds below, the sky above
+               + u_sunc * 0.76 * max(dot(n, u_sun), 0.0);                    // the sun
+    float shine = pow(max(dot(reflect(-u_sun, n), toEye), 0.0), 14.0);
+    float rim = pow(1.0 - max(dot(n, toEye), 0.0), 3.0);
+    col = col * light + u_sunc * 0.60 * (0.45 * shine + 0.10 * rim * (0.4 + 0.6 * up)) + stars * 1.8 * rim * rim * rim;
+    if (u_wrap > 0.0) {                                   // near the sun, and only there:
+      float f = dot(n, u_sun), t = max((u_heat.w + dot(n, u_heat.xyz)) * (0.90 + 0.22 * smoothstep(0.25, 1.1, length(a_p.xz))), 0.0), t2 = t * t;
+      if (f < u_wrap) col += a_c.rgb * u_sunc * 0.76 * ((f + u_wrap) * max(f + u_wrap, 0.0) / (4.0 * u_wrap) - max(f, 0.0));   // it fills the sky below: its light comes round the ship's sides
+      col = col * (1.0 - 0.4 * min(t, 1.0)) + vec3(1.62 * t, 0.80 * t2, 0.52 * t2 * t2 * t) * (0.55 + 0.75 * a_c.g);   // and the hull glows by how hot it is: dull red, red, orange, yellow, white (hottest at its thin ends)
+    }
+    if (u_noz.x + u_noz.y > 0.0) {                        // under the deep-space drive, and for a while after: its engines' own heat, in the metal round them
+      float ax = abs(a_p.x), t = u_noz.x * (1.0 - smoothstep(-0.90, -0.55, a_p.z)) * step(0.15, ax) * step(ax, 0.40) * (1.0 - smoothstep(0.08, 0.13, a_p.y))
+                              + u_noz.y * smoothstep(0.45, 0.70, a_p.z) * step(0.075, ax) * step(ax, 0.17) * step(a_p.y, 0.012), t2 = t * t;
+      col += vec3(1.62 * t, 0.80 * t2, 0.52 * t2 * t2 * t) * (0.55 + 0.75 * a_c.g);
+    }
+    col = mix(col, u_fog.rgb, u_fog.a);
+  } else alpha *= u_proj.w * (1.0 - 0.6 * u_fog.a);
+  v_c = vec4(col, alpha);
+  gl_Position = project(p);
+}`;
+const SHIP_FS = `precision mediump float; varying vec4 v_c; void main(){ gl_FragColor = v_c; }`;
+// What every program of the world shares: the camera, the globe the maps are wrapped on, the light, the wind, the haze.
+const LAMP = `// The ship's lamps (L): two, side by side, lit as one here (from the chase camera their two pools cannot be told
+// apart). Their light at a place P whose ground faces n: a beam that runs forward from the lamps along the way they
+// point — nothing is lit behind them — bright near its line and soft at its edge, wider than it is high (some
+// twenty-two degrees to each side; sixteen below its line and eight above), as a lamp made to light the ground
+// ahead is. Less the further off, and nothing past their reach; and by how squarely the ground there faces the
+// ship, so that a slope turned to it is bright and one turned from it is dark (never wholly: rough ground throws
+// light back the way it came, however low the lamp). It has a ceiling, some way under daylight: close to the nose,
+// on snow, it would otherwise be a white hole in the picture. Nothing is worked out while they are out.
+uniform vec4 u_lamp;        // where they are (midway between the two), from this world's centre, in its axes; and how bright (0: out)
+uniform vec4 u_lampTo;      // the way they point; and how far they reach
+uniform vec3 u_lampUp;      // their own up, square to that (a program that is not told it has a round beam)
+const float LAMP_SEA = 0.45;                         // how much of them water takes, of what land does
+const vec3 LAMP_BACK = vec3(0.10, 0.26, 0.30);         // …and what the water's own body throws back of them, seen at any angle: from low over it the sea's face is all but a mirror of the sky, and the light that goes into it would not be seen at all (little, and sea-green)
+vec3 lamp(vec3 P, vec3 n){
+  if (u_lamp.w <= 0.0) return vec3(0.0);
+  vec3 d = P - u_lamp.xyz; float r2 = dot(d, d), a = dot(d, u_lampTo.xyz);
+  if (a <= 0.0 || r2 > u_lampTo.w * u_lampTo.w) return vec3(0.0);
+  float y = dot(d, u_lampUp) / a, y2 = y * y, beam = 1.0 - smoothstep(0.10, 1.0, max(r2 / (a * a) - 1.0 - y2, 0.0) * 6.13 + y2 * (y > 0.0 ? 50.6 : 12.2));   // (how far off its line, as its width has it to the side, above and below)
+  float r = sqrt(r2) + 1e-4, fall = (1.0 - smoothstep(0.55 * u_lampTo.w, u_lampTo.w, r)) / (1.0 + r2 * 0.04);
+  return vec3(1.0, 0.93, 0.80) * (u_lamp.w * 0.3333 * (1.0 - exp(-3.0 * beam * beam * fall * max(0.38 - 0.62 * dot(n, d) / r, 0.0))));
+}
+`;
+const WORLD = `uniform vec3 u_eye; uniform mat3 u_cam;   // the eye, from the centre of the world being drawn; and the camera's axes
+uniform vec3 u_sun, u_other;            // toward the sun; and toward the other world of the two (from the planet, the moon)
+uniform vec3 u_hzE, u_znE; uniform vec2 u_twE;   // the sky's colours as the eye has them, at its horizon and overhead; how much of a sunset it is there, and 1 if these are given (the Earth: see haze)
+uniform float u_time, u_sea, u_R, u_air, u_out;   // u_sea: the height the maps give sea level; u_R: this world's radius there; u_air: 1 if it has air
+uniform mat3 u_face; uniform float u_faceX;   // the face a map lies on: its axes, and where the middle of its map is along x
+vec3 SUNC, AMBC, HAZE, ZEN, LDIR; float TWI;  // the light at a spot, by how high the sun stands there: see daylight()
+` + LAMP + `const vec2 WIND = vec2(0.80, 0.60);
+float hash(vec2 p){ p = fract(p * vec2(0.1031, 0.1030)); p += dot(p, p.yx + 33.33); return fract((p.x + p.y) * p.x); }
+float noise(vec2 p){
+  vec2 i = floor(p), f = fract(p); f = f * f * (3.0 - 2.0 * f);
+  return mix(mix(hash(i), hash(i + vec2(1.0, 0.0)), f.x), mix(hash(i + vec2(0.0, 1.0)), hash(i + vec2(1.0, 1.0)), f.x), f.y);
+}
+vec3 show(vec3 c){ return pow(max(c, 0.0), vec3(0.4545)); }                  // the islands' colours are linear light
+float hash3(vec3 p){ p = fract(p * vec3(0.1031, 0.1030, 0.0973)); p += dot(p, p.yzx + 33.33); return fract((p.x + p.y) * p.z); }
+float noise3(vec3 p){
+  vec3 i = floor(p), f = fract(p); f = f * f * (3.0 - 2.0 * f);
+  return mix(mix(mix(hash3(i), hash3(i + vec3(1.0, 0.0, 0.0)), f.x), mix(hash3(i + vec3(0.0, 1.0, 0.0)), hash3(i + vec3(1.0, 1.0, 0.0)), f.x), f.y),
+             mix(mix(hash3(i + vec3(0.0, 0.0, 1.0)), hash3(i + vec3(1.0, 0.0, 1.0)), f.x), mix(hash3(i + vec3(0.0, 1.0, 1.0)), hash3(i + vec3(1.0, 1.0, 1.0)), f.x), f.y), f.z);
+}
+// How hard the wind bears on a spot, 0..1: gusts cross the islands in fronts, as they cross long grass.
+float gust(vec2 x){
+  float a = dot(x, WIND) * 1.9 - u_time * 1.5, b = dot(x, vec2(-WIND.y, WIND.x));
+  return 0.5 + 0.5 * sin(a + 1.7 * sin(b * 1.3 + u_time * 0.2) + 0.8 * sin(a * 0.37 + b * 2.1));
+}
+// The islands grow two roughs. Where the grass is deep rough (1) and where short rough (0): in patches.
+float deepAt(vec2 x){ return smoothstep(0.40, 0.60, 0.65 * noise(x * 0.55 + 11.0) + 0.35 * noise(x * 1.9 + 2.0)); }
+// The rough's colour at a spot. Short rough is an even, deep green; deep rough is left alone, lush in the
+// hollows and bright on the rises. Both lush, as a tropical set's are.
+vec3 roughTint(vec2 x, float deep){
+  float patchy = smoothstep(0.25, 0.75, 0.6 * noise(x * 0.9) + 0.4 * noise(x * 2.7 + 7.0));
+  vec3 kept = mix(vec3(0.034, 0.185, 0.026), vec3(0.07, 0.265, 0.03), patchy);
+  vec3 wild = mix(vec3(0.03, 0.17, 0.022), vec3(0.105, 0.33, 0.03), patchy);
+  return mix(kept, wild, deep) * vec3(0.58, 0.83, 1.22) * (0.88 + 0.24 * noise(x * 9.0 + 3.0));
+}
+// A map is flat and the world is not. Where a place in a map (x and z across it, y its height) is on the globe,
+// from its centre; e and n: which ways the map's x and z run there.
+vec3 onGlobe(vec3 p, out vec3 e, out vec3 n){
+  vec3 d = normalize(vec3(tan((p.x - u_faceX) / u_R), tan(p.z / u_R), 1.0));
+  e = u_face * normalize(vec3(1.0, 0.0, 0.0) - d * d.x); n = u_face * normalize(vec3(0.0, 1.0, 0.0) - d * d.y);
+  return u_face * d * (u_R + p.y - u_sea);
+}
+// An eclipse of the sun: the Moon's shadow on this world. ECL is the share of the sun's disc the Moon leaves showing
+// at the place being lit — 1: all of it; 0: none, in the Moon's full shadow — which whoever lights a place sets, from
+// sunLeft, before asking for the daylight there. The full shadow is a cone that narrows behind the Moon, the partial
+// shadow one that widens: where a place lies between the two is exact, and the share that goes with it is a curve
+// fitted to the true one (the area by which two discs overlap, as ECLIPSE has it for the Moon), within 0.007 of it.
+uniform float u_dusk;       // how dark the Moon's shadow has made it at the eye: 0 not at all, 1 in the full shadow
+uniform vec4 u_moonAt, u_moonAx, u_moonK;   // the Moon from this world's centre, in its axes, and its radius (0: its shadow is nowhere near, and nothing is worked out); the way its shadow points, and (w) the Moon's own light — 1, but in an eclipse of the Moon; how fast the full shadow narrows along that, how fast the band of partial shadow widens, and (z + w / how far along) how much bigger than the sun the Moon looks
+float ECL = 1.0;
+// (The share of a disc as wide as rs left showing past one as wide as rb whose centre is d from its own: exactly.)
+float discsLeft(float rs, float rb, float d){
+  if (d >= rs + rb) return 1.0;
+  if (d <= abs(rb - rs)) return rb >= rs ? 0.0 : 1.0 - rb * rb / (rs * rs);
+  float over = rs * rs * acos(clamp((d * d + rs * rs - rb * rb) / (2.0 * d * rs), -1.0, 1.0)) + rb * rb * acos(clamp((d * d + rb * rb - rs * rs) / (2.0 * d * rb), -1.0, 1.0))
+             - 0.5 * sqrt(max((rs + rb - d) * (d + rs - rb) * (d - rs + rb) * (d + rs + rb), 0.0));
+  return clamp(1.0 - over / (3.14159265 * rs * rs), 0.0, 1.0);
+}
+float sunLeft(vec3 P){
+  if (u_moonAt.w <= 0.0) return 1.0;
+  vec3 q = P - u_moonAt.xyz;
+  float z = dot(q, u_moonAx.xyz);                                               // how far behind the Moon, along its shadow
+  if (z <= 0.0) return 1.0;
+  if (u_moonK.z < 0.0) {                                                        // (not the Moon but one of the inner planets — u_moonK.z says so by its sign — which may look twice the sun's width, or half: the curve below is fitted for the Moon, so its share is worked out exactly)
+    float far = u_moonK.w / -u_moonK.z;                                         // from that planet to the sun
+    return discsLeft((u_moonAt.w / -u_moonK.z) / (far + z), u_moonAt.w / z, sqrt(max(dot(q, q) - z * z, 0.0)) * far / (z * (far + z)));
+  }
+  float x = clamp((sqrt(max(dot(q, q) - z * z, 0.0)) - u_moonAt.w + z * u_moonK.x) / (z * u_moonK.y), 0.0, 1.0);   // how far across the partial shadow: 0 at the full shadow's edge, 1 at the outer edge
+  float k = u_moonK.z + u_moonK.w / z - 1.18, w = x * (1.0 - x);
+  return x + w * (-0.2011 + x * (2.2174 + x * (-3.1159 + x * 1.9435)) + k * (-1.2954 + x * (2.8124 - x * 1.7207)));
+}
+// The light at a spot whose "up" is up. The sun is a place in space, so the hour is a matter of where on the globe
+// the spot is: day under the sun, night behind the world, and a sunset along the line between. By day a white sun
+// and a blue sky; at dusk a low orange sun and a mauve sky; by night what light there is comes from the moon, if
+// it is up, or from high overhead.
+void daylight(vec3 up){
+  float sy = dot(up, u_sun), e = sy + 0.074, day = smoothstep(0.04, 0.45 + 0.20 * u_out, e), dark = smoothstep(0.03 + 0.10 * u_out, -0.20 - 0.14 * u_out, e);
+  float moonUp = smoothstep(0.0, 0.25, dot(up, u_other));
+  // (u_out: how far out of the air the eye is. A sunset's red is what is seen from inside the air, looking along it;
+  // from outside, the line between day and night is a soft fade, the low light on it only a little warm.)
+  SUNC = mix(mix(mix(vec3(1.75, 0.90, 0.42), vec3(0.78, 0.70, 0.65), u_out), vec3(1.55, 1.42, 1.25), day), mix(vec3(0.05, 0.07, 0.13), vec3(0.13, 0.16, 0.26), moonUp), dark);
+  AMBC = mix(mix(vec3(0.25, 0.23, 0.33), vec3(0.30, 0.38, 0.50), day), vec3(0.050, 0.065, 0.115), dark);
+  LDIR = normalize(mix(u_sun + up * (max(sy, 0.15) - sy), normalize(mix(up, u_other + up * (max(dot(up, u_other), 0.2) - dot(up, u_other)), moonUp)), dark));
+  float sunUp = smoothstep(-0.10, 0.12, e), twR = smoothstep(-0.21, 0.23, e), d = smoothstep(0.0, 0.55, sunUp);
+  TWI = smoothstep(0.06, 0.36, twR) * (1.0 - smoothstep(0.60, 0.98, twR));
+  HAZE = mix(mix(vec3(0.060, 0.112, 0.245), vec3(0.330, 0.560, 0.820), d), vec3(0.86, 0.28, 0.09), TWI * 0.7 * (1.0 - u_out));
+  ZEN = mix(mix(vec3(0.026, 0.046, 0.115), vec3(0.060, 0.160, 0.420), d), vec3(0.28, 0.14, 0.13), TWI * 0.40 * (1.0 - u_out));
+  // The Moon before the sun (ECL: see sunLeft): the sun's light goes by the share of it that is hidden, and the
+  // sky's own with it — to a deep twilight, not to night. The air is dark where it is in the full shadow; where it
+  // is only part in it, it is lit low and warm, as at a sunset: which is the glow that stands all round the horizon
+  // of a place in the full shadow, and is seen from the dark (u_dusk), not from the light. (Seen from outside the
+  // air there is no warmth in it: the shadow is only dark.)
+  if (ECL < 0.9995) {                               // (not 1: a share worked out at the ground's corners can reach a place a hair under 1 where there is no shadow at all)
+    float lost = (1.0 - ECL) * (1.0 - dark), left = 1.0 - (1.0 - sqrt(ECL)) * (1.0 - dark);   // (lost: of the light itself; left: of colours as they are shown, which go as its root)
+    SUNC *= 1.0 - lost;
+    AMBC = mix(AMBC, vec3(0.085, 0.10, 0.17), lost);
+    HAZE = mix(vec3(0.060, 0.085, 0.16), mix(HAZE, vec3(1.0, 0.58, 0.32), 3.0 * left * (1.0 - left) * u_dusk * (1.0 - u_out)), left); ZEN = mix(vec3(0.022, 0.034, 0.085), ZEN, left);
+  }
+  // …and the Earth before the sun, as the Moon has it (u_moonAx.w: the Moon's own light): the night's light is the Moon's, and goes with it.
+  if (u_moonAx.w < 1.0) { float dim = 1.0 - 0.75 * dark * (1.0 - u_moonAx.w); SUNC *= dim; AMBC *= dim; HAZE *= dim; ZEN *= dim; }
+}
+// The ship's wash: the air it throws aside as it passes, and for a moment after. Which way it pushes at a place
+// (along the map's x and z there, e and n), and how hard.
+uniform vec4 u_wake[8];                 // where the ship is and has just been, from the planet's centre, and how hard its wash still blows there
+uniform float u_wakeT;                  // how long since the last of those was noted
+float bump(float x){ float q = 1.0 / (1.0 + x * x); return q * q; }   // (1 at nothing, falling away either side: a crest)
+float tuftAt(vec2 x){ return 0.5 + 0.5 * sin(x.x * 83.0 + 2.0 * sin(x.y * 61.0)) * sin(x.y * 71.0 + 2.0 * sin(x.x * 47.0)); }   // a meadow's tussocks: 1 on one, 0 in the hollow between
+vec2 wash(vec3 at, vec3 e, vec3 n){
+  vec2 push = vec2(0.0);
+  for (int i = 0; i < 8; i++){
+    vec3 d = at - u_wake[i].xyz;
+    push += normalize(vec2(dot(d, e), dot(d, n)) + 1e-4) * (u_wake[i].w * exp(-dot(d, d) / 0.16));
+  }
+  return push * min(1.0, 1.3 / max(length(push), 1e-4));
+}
+// The air between: with distance through it everything goes to the colour the sky has at the horizon, and so does
+// whatever is about to sink behind the curve of the world — so the far sea and the far islands melt into the sky,
+// and the horizon is a soft band, not an edge. From above the air there is little of it in the way, looking down.
+// P: where a thing is, from the world's centre; rel: where it is from the eye.
+float airAt(float h){ return exp(-max(h, 0.0) / ${AIR_H.toFixed(1)}); }
+vec3 haze(vec3 col, vec3 P, vec3 rel){
+  float d = length(rel), lp = length(P), hp = lp - u_R, he = length(u_eye) - u_R, dh = (he - hp) / ${AIR_H.toFixed(1)};
+  vec3  up = P / lp, V = rel / d;
+  float mean = abs(dh) < 0.02 ? airAt(hp) : (airAt(hp) - airAt(he)) / dh;       // how thick the air between is, on the whole
+  float down = max(-dot(V, up) - 0.04, 0.0);                                    // how steeply it is looked down on
+  // The colours the air between has are the sky's as the eye sees it, at its horizon and overhead (/sky.js: sky.haze,
+  // sky.zenith, sky.twi), whichever way it is looked at. (HAZE and ZEN are by the light at the far thing's own place:
+  // toward a low sun that place is in full day, away from it in night, and the far sea and the far land stood
+  // day-blue, or navy, under a dusk sky.) From outside the air, with an eclipse on or the Moon's light dimmed, and on
+  // any world but the Earth, HAZE and ZEN as they are.
+  vec3 hzL = HAZE, znL = ZEN; float twL = TWI;
+  if (u_twE.y > 0.5 && ECL >= 0.9995 && u_moonAx.w >= 1.0) { float in_ = 1.0 - u_out; hzL = mix(HAZE, u_hzE, in_); znL = mix(ZEN, u_znE, in_); twL = mix(TWI, u_twE.x, in_); }
+  vec3 air = mix(znL * 0.95, hzL * mix(0.72, 1.0, exp(-14.0 * down)), exp(-4.0 * down));
+  // toward the sun the horizon glows, as the sky above it does
+  vec3 vt = V - up * dot(V, up), st = u_sun - up * dot(u_sun, up);
+  float az = acos(clamp(dot(normalize(vt + 1e-5), normalize(st + 1e-5)), -1.0, 1.0));
+  float ember = twL * clamp(0.85 * exp(-az * 2.3) + 0.34 * exp(-az), 0.0, 1.0) * exp(-14.0 * down);
+  air = mix(air, mix(vec3(0.62, 0.13, 0.05), vec3(1.08, 0.70, 0.22), exp(-az * 2.0)), ember * 0.62);
+  float limb = sqrt(max(he, 0.0) * (2.0 * u_R + he)) + sqrt(max(hp, 0.0) * (2.0 * u_R + hp));   // how far off a thing this high goes behind the curve
+  float edge = smoothstep(0.62, 1.0, d / max(limb, 0.5));                       // going over the curve: into the horizon's own light
+  return mix(col, mix(mix(col, air, 1.0 - exp(-pow(d * mean / 40.0, 1.8))), mix(air, hzL, 0.8), edge), u_air);
+}
+`;
+// The surface of the world: clear shallow water over coral sand, a mirror for the sky wherever it is seen at a
+// slant; and the islands' ground, sand and rough.
+const REAL = `// The real worlds' own pictures, as /terrain.js has them: a world's six faces side by side, 385 points to a face's
+// edge. Where a place in the maps is in such a picture.
+vec2 realUv(vec2 x){
+  float f = clamp(floor(x.x / ${PITCH.toFixed(1)} + 3.0), 0.0, 5.0);
+  vec2 st = clamp(vec2(x.x - (f - 2.5) * ${PITCH.toFixed(1)}, x.y) / (u_R * 1.5707963) + 0.5, 0.0, 1.0);
+  // (Those pictures are of the true worlds, on which east is to the right of north. This world is drawn as in a
+  // mirror — its right is its up crossed with its forward — so it reads them mirrored, z for -z, and what is seen
+  // is the true one: the faces across x turned left for right, those across y top for bottom, those across z both
+  // turned and changed for one another.)
+  if (f < 1.5) st.x = 1.0 - st.x; else if (f < 3.5) st.y = 1.0 - st.y; else { st.x = 1.0 - st.x; f = 9.0 - f; }
+  return vec2((f * 385.0 + 0.5 + st.x * 384.0) / 2310.0, (0.5 + st.y * 384.0) / 385.0);
+}
+// The same place among its face's cells, 384 to a face's edge, as those pictures lie: xy, in cells; z, which face.
+vec3 realCell(vec2 x){
+  float f = clamp(floor(x.x / ${PITCH.toFixed(1)} + 3.0), 0.0, 5.0);
+  vec2 st = clamp(vec2(x.x - (f - 2.5) * ${PITCH.toFixed(1)}, x.y) / (u_R * 1.5707963) + 0.5, 0.0, 1.0);
+  if (f < 1.5) st.x = 1.0 - st.x; else if (f < 3.5) st.y = 1.0 - st.y; else { st.x = 1.0 - st.x; f = 9.0 - f; }
+  return vec3(st * 384.0, f);
+}
+`;
+const CLOUD_GRAIN = 0.42;           // the size of the clouds' noise, flying: sky.js's FLY.cldScale
+// The clouds' shadows on the ground and the sea. The cloud deck is sky.js's: a field of noise in a frame the wind
+// turns slowly round the planet (u_wind: that turn now). A shadow lies where the line from the ground to the sun
+// goes through the deck: so the shadows are under the clouds that are seen, a little down-sun of them, and slide
+// over the land as the clouds drift. The ground and the sea look the deck up in a picture of it (u_clouds: see
+// /earth-life.js); the plants, which are lit at their corners, work the noise out — its first three octaves.
+const SHADE_AT = `uniform mat3 u_wind; uniform float u_shade;   // u_shade: how much of the sun a cloud keeps off (0: there are no shadows)
+// Where the line from P (a place, from the planet's centre) to the sun crosses the middle of the deck, in the clouds' frame.
+vec3 deckOver(vec3 P){
+  float b = dot(P, u_sun), rc = u_R + ${(BASE - SEA + 0.65).toFixed(2)};
+  return u_wind * (P + u_sun * (sqrt(max(b * b - dot(P, P) + rc * rc, 0.0)) - b));
+}
+`;
+const SHADOWS = SHADE_AT + `float cloudHash(vec3 p){
+  p = floor(p); p -= 289.0 * floor(p / 289.0);
+  float n = mod((p.x * 34.0 + 1.0) * p.x + p.y, 289.0);
+  n = mod((n * 34.0 + 1.0) * n + p.z, 289.0);
+  n = mod((n * 34.0 + 1.0) * n, 289.0);
+  return fract(n * (1.0 / 41.0) + n * n * (1.0 / 83521.0));
+}
+float cloudNoise(vec3 p){
+  vec3 i = floor(p), f = fract(p); f = f * f * (3.0 - 2.0 * f);
+  return mix(mix(mix(cloudHash(i), cloudHash(i + vec3(1.0, 0.0, 0.0)), f.x), mix(cloudHash(i + vec3(0.0, 1.0, 0.0)), cloudHash(i + vec3(1.0, 1.0, 0.0)), f.x), f.y),
+             mix(mix(cloudHash(i + vec3(0.0, 0.0, 1.0)), cloudHash(i + vec3(1.0, 0.0, 1.0)), f.x), mix(cloudHash(i + vec3(0.0, 1.0, 1.0)), cloudHash(i + vec3(1.0, 1.0, 1.0)), f.x), f.y), f.z);
+}
+// How much of the sun reaches P: 1 in the open, less under a cloud.
+float sunThrough(vec3 P){
+  float sy = dot(normalize(P), u_sun);
+  if (u_shade <= 0.0 || sy < 0.03) return 1.0;
+  vec3 q = deckOver(P) * ${CLOUD_GRAIN.toFixed(2)};
+  const mat3 turn = mat3(0.00, 0.80, 0.60, -0.80, 0.36, -0.48, -0.60, -0.48, 0.64);
+  float n = 0.5 * cloudNoise(q); q = turn * q * 2.03; n += 0.25 * cloudNoise(q); q = turn * q * 2.01; n += 0.125 * cloudNoise(q) + 0.031;
+  return 1.0 - u_shade * smoothstep(0.44, 0.60, n) * smoothstep(0.03, 0.24, sy);
+}
+`;
+const SHADOWS_FS = SHADE_AT + `uniform sampler2D u_clouds;
+float sunThrough(vec3 P){
+  float sy = dot(normalize(P), u_sun);
+  if (u_shade <= 0.0 || sy < 0.03) return 1.0;
+  vec3 d = deckOver(P), a = abs(d); float f; vec2 t;                            // which face of the picture, and where on it
+  if (a.x >= a.y && a.x >= a.z) { f = d.x > 0.0 ? 0.0 : 1.0; t = d.yz / a.x; }
+  else if (a.y >= a.z)          { f = d.y > 0.0 ? 2.0 : 3.0; t = d.zx / a.y; }
+  else                          { f = d.z > 0.0 ? 4.0 : 5.0; t = d.xy / a.z; }
+  float deck = texture2D(u_clouds, vec2((f * 193.0 + 0.5 + (t.x * 0.5 + 0.5) * 192.0) / 1158.0, (0.5 + (t.y * 0.5 + 0.5) * 192.0) / 772.0)).r;   // (the top quarter of that picture)
+  return 1.0 - u_shade * smoothstep(0.04, 0.55, deck) * smoothstep(0.03, 0.24, sy);
+}
+// Under the clouds in that picture, three more of the same size, laid out as /terrain.js's pictures are but half as
+// fine (see /earth-life.js): what the mountains do to the light. Where a place (d: its direction from the planet's
+// centre) is in the one numbered band: found as /terrain.js finds a place (the true Earth's z is this world's -z).
+vec2 ridgeUv(vec3 d, float band){
+  vec3 a = abs(d); float f; vec2 t;
+  if (a.x >= a.y && a.x >= a.z) { if (d.x > 0.0) { f = 0.0; t = vec2(d.z, d.y) / d.x; } else { f = 1.0; t = vec2(d.z, -d.y) / d.x; } }
+  else if (a.y >= a.z)          { if (d.y > 0.0) { f = 2.0; t = vec2(d.x, d.z) / d.y; } else { f = 3.0; t = vec2(-d.x, d.z) / d.y; } }
+  else                          { if (d.z < 0.0) { f = 4.0; t = vec2(d.x, d.y) / -d.z; } else { f = 5.0; t = vec2(-d.x, d.y) / d.z; } }
+  t = atan(t) * 0.6366198 + 0.5;
+  return vec2((f * 193.0 + 0.5 + t.x * 192.0) / 1158.0, (band * 193.0 + 0.5 + t.y * 192.0) / 772.0);
+}
+// The mountains' shadows, when the sun is low. The sun stands over the equator, so everywhere it rises and sets along
+// the parallel; bands 1 and 2 hold, for each place, how high the ground stands against the sky looking along the
+// parallel each way (the sine of that angle, 1 for 0.5). A place is in shadow while the sun is lower than that: so
+// the shadows lie long at sunrise, draw in as the sun climbs, and reach out the other way toward evening, without a
+// jump — nothing moves but the sun. Their edges are soft. Toward the poles, where the sun goes round the sky low,
+// there are none.
+float ridgeShade(vec3 P){
+  vec3 d = normalize(P);
+  float sy = dot(d, u_sun), side = dot(u_sun, vec3(-d.z, 0.0, d.x)) / max(length(d.xz), 1e-3);
+  if (u_shade <= 0.0 || sy > 0.56 || sy < -0.12 || abs(d.y) > 0.98) return 1.0;
+  float h = 0.5 * texture2D(u_clouds, ridgeUv(d, side > 0.0 ? 1.0 : 2.0)).r;
+  float shadow = smoothstep(sy - 0.03, sy + 0.03, h) * smoothstep(0.012, 0.035, h);
+  return 1.0 - 0.85 * shadow * smoothstep(-0.12, -0.03, sy) * smoothstep(0.0, 0.25, abs(side)) * (1.0 - smoothstep(0.90, 0.98, abs(d.y)));
+}
+// The lie of the land (band 3): whether a place stands above the country round it or below — a ridge, or a hollow —
+// from -1 to 1. Seen from above, the land's relief is told by it: the valleys a little darker, the heights lighter.
+float lieOf(vec3 d){ return u_shade > 0.0 ? texture2D(u_clouds, ridgeUv(d, 3.0)).r * 2.0 - 1.0 : 0.0; }
+// (The plants, lit at their corners, read the same picture where the machine lets a vertex shader read one — nearly
+// all do; where it does not they work the clouds' noise out themselves, as they did, and no mountain shades them.)
+`;
+// Whether the GPU will say how fine a pattern lies on the screen (it nearly always will): the ground's facets are
+// drawn only where it does, since they must fade out before they are too fine to draw steadily.
+const SHADOWS_VS = gl.getParameter(gl.MAX_VERTEX_TEXTURE_IMAGE_UNITS) > 0 ? SHADOWS_FS : SHADOWS + "float ridgeShade(vec3 P){ return 1.0; }\n";
+const LIGHT_BANDS = 5;               // how many pictures lie one above another in /terrain/lights.png: the towns' lights, the sea's ice, the lakes, the reefs, the snow
+// Reading those pictures, for any shader that has u_lights (the ground's and the sea's; the grass's, which keeps its
+// blades out of the lakes): where a place is in the k-th of them, and how far it is from a real lake's shore — under
+// nothing, in the lake. Whoever uses it declares u_lights, and asks nothing of it until u_lit is 1.
+const LIGHTS_GLSL = `vec2 bandUv(vec2 uv, float k){ return vec2(uv.x, (k + uv.y) / ${LIGHT_BANDS.toFixed(1)}); }
+float lakeShore(vec2 uv){ return (texture2D(u_lights, bandUv(uv, 2.0)).r - 0.5) * 1.5; }
+`;
+const FINE = !!gl.getExtension("OES_standard_derivatives");
+const FS_HEAD = (FINE ? "#extension GL_OES_standard_derivatives : enable\n" : "") + "precision highp float;\n";
+// What the real land is at a place, and what colour: the part of the ground's shader (realShade) that the grass's
+// (GRASS_VS) shares with it, so that a blade is the colour of the ground it stands on. Whoever uses it declares
+// u_earth, u_biome and u_life, and ramp(). Nothing in it asks how fine a pattern lies on the screen: a vertex
+// shader can run it.
+const COUNTRY_GLSL = `// What kind of country a place of the real land is, and (returned) its colour before anything is drawn on it. P: the
+// place in the map (y its height); upv: straight up there; steep: 1 less how nearly level it lies; v3: a fine number
+// of the place's own, 0..1 (the ground gives the turf picture's there; 0.5 is its mean). What it finds it leaves in K_….
+vec4 K_e; vec3 K_wood; float K_m, K_lat, K_v1, K_v2, K_g, K_warm, K_conifer, K_leafy, K_arid, K_tundra, K_savanna, K_level, K_rocky, K_beach, K_snow, K_run, K_shore = -1.0;   // (K_shore: the place's height over the sea by its corners' numbers, set by the ground's own shader near a shore; else -1)
+vec3 K_rk = vec3(0.0); float K_close = 0.0, K_high = 0.0;   // (K_high: how much of a high plateau the place is. Rock seen close, from the ground's own shader; else nothing: the rock's face there, its tilt and its shade, and how much of the rock is such faces: see rockFace)
+vec3 countryAt(vec3 P, vec3 upv, float steep, float v3){
+  vec2 uv = realUv(P.xz);
+  vec4 e = texture2D(u_earth, uv), bi = mix(vec4(0.0, 0.0, 0.5, 0.0), texture2D(u_biome, vec2(uv.x, uv.y * mix(1.0, 0.6660900, u_tint))), u_life);
+  float m = max(P.y - u_sea, 0.0) / ${EARTH_UP.toExponential(6)}, lat = abs(upv.y);
+  vec3 q = upv * u_R;
+  float v1 = noise3(q * 0.9), v2 = noise3(q * 4.3 + 7.0);
+  float g = clamp(e.b + 0.20 * (v1 - 0.5) + 0.12 * (v2 - 0.5) + 0.06 * (v3 - 0.5), 0.0, 1.0);
+  float warm = 1.0 - smoothstep(0.42, 0.74, lat + m / 14000.0);
+  // what kind of country it is, one kind running raggedly into the next
+  float ragged = 0.40 * (v2 - 0.5) + 0.15 * (v3 - 0.5);
+  float conifer = ramp(0.32, 0.62, bi.r + ragged), leafy = ramp(0.32, 0.62, bi.g + ragged);
+  float arid = clamp(bi.b * 2.0 - 1.0, 0.0, 1.0), tundra = clamp(1.0 - bi.b * 2.0, 0.0, 1.0), savanna = bi.a;
+  float sg = smoothstep(0.08, 0.27, g), cold = smoothstep(0.52, 0.80, lat);
+  float level = 1.0 - ramp(0.02, 0.10, steep), rocky = smoothstep(0.11 + 0.09 * sg, 0.30 + 0.20 * sg, steep);   // (in bare country there is no soil to hide the rock, and it shows on gentler slopes)
+  vec3 bare = mix(vec3(0.76, 0.58, 0.35), vec3(0.50, 0.46, 0.39), cold);
+  bare = mix(bare, vec3(0.62, 0.42, 0.29), 0.45 * smoothstep(0.45, 0.75, v1) * warm);
+  bare = mix(bare, vec3(0.58, 0.38, 0.26), 0.70 * ramp(700.0, 1900.0, m) * (1.0 - cold));   // (bare uplands of the warmer latitudes: ochre and red, the earth of mesas, not a beach's sand)
+  vec3 dry = mix(vec3(0.46, 0.46, 0.31), vec3(0.64, 0.57, 0.31), warm);
+  vec3 grass = mix(vec3(0.29, 0.40, 0.19), vec3(0.34, 0.50, 0.16), warm);
+  vec3 wood = mix(vec3(0.13, 0.25, 0.14), vec3(0.09, 0.31, 0.08), warm);
+  vec3 alb = mix(bare, dry, sg);
+  alb = mix(alb, grass, smoothstep(0.27, 0.50, g));
+  // The high plateaux: stony brown where they are bare and, wherever anything grows, the tawny brown of a steppe in
+  // March. (Under the sun this ground is shown half as bright again as its colour here, so that anything paler than
+  // this is cream on the screen: the plateaux were a pale sand four kilometres up. Green enough for pasture, it is
+  // green still: see countryDrawn.)
+  K_high = ramp(1500.0, 3600.0, m);
+  alb = mix(alb, mix(vec3(0.27, 0.20, 0.13), vec3(0.23, 0.18, 0.10), sg), 0.85 * K_high);
+  // A beach. How far off the sea is (run): the ground's height over its slope: if it runs on down as it slopes here,
+  // the water is that far away. (The height: the ground's own shader has it from the number its corners carry, which
+  // comes to nothing exactly at the waterline (K_shore: see LAND_FS); the grass takes the ground's height as drawn.) Sand lies on the
+  // last twentieth to seventh of a unit of that, more in one place than another, wherever the shore is low and not a cliff.
+  // (Only land within 32 m of the sea's level can be a beach: the rest of the world, and every blade of its grass, is spared the working out.)
+  float beach = 0.0, run = 9.0;
+  if (m < 32.0) {
+    float lie = 1.0 - steep, strand = 0.07 + 0.09 * v2;
+    run = (K_shore >= 0.0 ? K_shore : max(P.y - u_sea, 0.0)) * lie / max(sqrt(max(1.0 - lie * lie, 0.0)), 0.008);
+    beach = (1.0 - smoothstep(0.50 * strand, strand, run)) * (1.0 - smoothstep(18.0, 32.0, m)) * (1.0 - smoothstep(0.30, 0.55, steep)) * (1.0 - smoothstep(0.80, 0.93, lat));
+  }
+  // Snow. Where it really lay in March (the fifth of u_lights' pictures: for how much of the month the ground was
+  // under it), with a ragged edge; and on high ground above a snow line — for the mountains are finer than that
+  // picture — a line that is lower the further from the equator, and much higher wherever the picture says the
+  // country was bare (so that Tibet, which is high and dry, is not all white). Less of it on a steep face. Until
+  // that picture has come: by latitude and height alone, as it was.
+  float line = mix(5200.0, -400.0, smoothstep(0.45, 0.96, lat)), lying = 0.0;
+  if (u_lit > 0.5) {
+    float days = texture2D(u_lights, bandUv(uv, 4.0)).r;
+    lying = smoothstep(0.30, 0.60, days + 0.34 * (v2 - 0.5) + 0.12 * (v3 - 0.5));
+    line = mix(5200.0, 1000.0, smoothstep(0.30, 0.90, lat)) + 2400.0 * (1.0 - smoothstep(0.25, 0.75, days)) * smoothstep(0.15, 0.45, lat);
+  }
+  float snow = max(max(smoothstep(line - 400.0, line + 500.0, m + 900.0 * (v2 - 0.5)), lying) * (1.0 - 0.6 * smoothstep(0.35, 0.70, steep)), smoothstep(0.35, 0.65, e.a));
+  K_e = e; K_wood = wood; K_m = m; K_lat = lat; K_v1 = v1; K_v2 = v2; K_g = g; K_warm = warm; K_conifer = conifer; K_leafy = leafy; K_arid = arid; K_tundra = tundra; K_savanna = savanna; K_level = level; K_rocky = rocky; K_beach = beach; K_snow = snow; K_run = run;
+  return alb;
+}
+// Where a place lies in its face of the world's maps, for the facets (which are laid from the middle of each face); and the
+// coarser facets' own lie over that — turned, 10 of the picture's tiles to a face (the fields, the dunes, the rock).
+vec2 faceLoc(vec3 P){ return vec2(P.x - (clamp(floor(P.x / ${PITCH.toFixed(1)} + 3.0), 0.0, 5.0) - 2.5) * ${PITCH.toFixed(1)}, P.z); }
+vec2 coarse(vec2 c){ return mat2(0.8, 0.6, -0.6, 0.8) * c * ${(10 * 32 / (2 * planet.half)).toFixed(7)}; }
+// …and what is drawn on that country, seen close: alb as countryAt left it (and its K_…), made pasture, fields with their
+// crops and hedges, dunes, lichen, rock, beach, snow, and the shade (or, from far, the crowns) of forest. turf: the turf
+// picture's grain at the place (0.5: its mean); f1, f2: the facets there at the two sizes, w1, w2 how much each is to be
+// seen and a1, a2 how soft its edges are (see facets); dist: how far off the place is seen from. It leaves K_farm,
+// K_hedge, K_tilled, K_forest, K_crown and K_erg.
+float K_farm, K_hedge, K_tilled, K_forest, K_crown, K_erg;
+vec3 countryDrawn(vec3 alb, float steep, float turf, vec4 f1, vec4 f2, float w1, float w2, float a1, float a2, float dist){
+  vec4 e = K_e; vec3 wood = K_wood;
+  float m = K_m, lat = K_lat, v1 = K_v1, v2 = K_v2, g = K_g, warm = K_warm, conifer = K_conifer, leafy = K_leafy, arid = K_arid, tundra = K_tundra, savanna = K_savanna, level = K_level, rocky = K_rocky, erg = 0.0, beach = K_beach, snow = K_snow;
+  K_hedge = K_tilled = 0.0;
+  alb = mix(alb, mix(vec3(0.21, 0.36, 0.15), vec3(0.22, 0.45, 0.11), warm), ramp(0.55, 0.85, g));   // lush pasture, where it is as green as that
+  alb *= mix(1.0 + 0.05 * (turf - 0.5), 0.84 + 0.32 * turf, 1.0 - arid);       // the grain of grass, and a fainter one of sand
+  // farmland: the gentle, green-enough country of the grasslands outside the tropics' savanna — in patches, fields
+  float farm = u_life * (1.0 - max(conifer, leafy)) * (1.0 - arid) * (1.0 - tundra) * (1.0 - savanna) * ramp(0.22, 0.38, g) * level
+             * (1.0 - ramp(0.80, 0.88, lat)) * (1.0 - ramp(1200.0, 2200.0, m)) * ramp(0.30, 0.50, v1);
+  if (farm > 0.0) {
+    // Farmland: no fields are drawn, and no hedges, and nothing with an edge. Over the cast of crops the country
+    // ripens in long sweeps, tens of miles across — straw-gold at the heart of the farmed country, deeper green
+    // toward its margins — each running into the next. (By the noise that says where farmland is at all: nothing new is worked out.)
+    float n = v1 + 0.30 * (v2 - 0.5);
+    alb = mix(alb, vec3(0.38, 0.43, 0.18), 0.45 * farm);
+    alb = mix(alb, vec3(0.55, 0.49, 0.22), 0.34 * farm * smoothstep(0.50, 0.82, n));
+    alb = mix(alb, vec3(0.21, 0.40, 0.12), 0.28 * farm * (1.0 - smoothstep(0.38, 0.62, n)));
+  }
+  // dry country: a sand sea's dunes are facets, each a shade of its own; stony desert is dotted with dark scrub and stones
+  if (arid > 0.0) {
+    erg = ramp(0.40, 0.62, v1);
+    alb *= mix(vec3(1.0), vec3(0.86, 0.80, 0.74), arid * (1.0 - erg));    // (stony desert: gravel and rock, darker and browner than a sand sea)
+    // (A sand sea is all one sand: its dunes are told by the light on their faces, not by a shade to each, which was a
+    // quilt from above. And its colour is a quarter darker than it was: under a high sun the old one was past the
+    // screen's white, a pale lemon with no shape in it.)
+    alb *= (1.0 - 0.26 * arid * erg) * (1.0 - 0.34 * arid * (1.0 - erg) * step(0.62, f1.a) * ramp(0.76, 0.76 + a1, f1.b) * w1);
+  }
+  // cold country: mottled with moss and lichen
+  if (tundra > 0.0) alb = mix(alb, mix(vec3(0.36, 0.31, 0.20), vec3(0.27, 0.34, 0.20), f1.a), 0.55 * tundra * w1 * (1.0 - 0.75 * K_high));   // (less of it on the high plateaux, which are stone and steppe, not moss)
+  if (rocky > 0.0) {
+    float far = 1.0 - K_close;                                              // (close to, rock's faces are worked out, sharp-edged however near: the facets' picture, soft and stepped seen that near, gives way)
+    vec3 rock = mix(vec3(0.45, 0.41, 0.37), vec3(0.53, 0.38, 0.27), 0.80 * warm * arid) * (0.8 + 0.4 * v2) * (1.0 + far * (0.30 * (f2.a - 0.5) * w2 + 0.18 * (f1.a - 0.5) * w1) + 0.24 * K_close * K_rk.z);
+    rock *= 1.0 - 0.12 * far * w2 * (1.0 - ramp(0.0, 0.10 + a2, f2.b));              // (a crease where one face of it meets the next)
+    alb = mix(alb, rock, rocky);
+  }
+  // a beach: pale sand in warm country, grey sand and shingle in cold; darker where the sea has just been. A cliff stands in the water as rock.
+  if (beach > 0.0) alb = mix(alb, mix(vec3(0.52, 0.50, 0.45), vec3(0.78, 0.69, 0.51), warm) * (0.90 + 0.20 * turf) * mix(0.66, 1.0, smoothstep(0.002, 0.014, K_run)), beach);
+  alb = mix(alb, vec3(0.90, 0.93, 0.97) * (1.0 + 0.05 * (f2.a - 0.5) * w2), snow);
+  // Forest, where the country is forest, below the tree line and off the steepest ground. Close by, its trees are
+  // drawn themselves; further off they are painted: each cell of the facets a crown, the more of its cell the
+  // denser the forest, with the ground's shade between the crowns — or its snow, which is bright under a spruce.
+  float forest = u_life * max(conifer, leafy) * ramp(0.20, 0.42, g) * (1.0 - ramp(0.28, 0.50, steep)) * (1.0 - beach) * (1.0 - ramp(0.35, 0.65, e.a)), crown = 0.0, painted = ramp(7.0, 20.0, dist);
+  if (forest > 0.0) {
+    float timber = mix(3900.0, 1000.0, smoothstep(0.30, 0.93, lat));
+    forest *= 1.0 - ramp(timber - 400.0, timber + 300.0, m + 500.0 * (v2 - 0.5));
+    float needles = conifer / max(conifer + leafy, 1e-3);
+    vec3 crownc = mix(wood, vec3(0.050, 0.125, 0.075), needles), under = alb * mix(0.80, 0.96, snow);
+    float open = mix(0.60, 0.06, (0.25 + 0.75 * ramp(0.30, 0.75, g)) * mix(1.0, 0.85, needles));
+    crown = ramp(open - a1, open + a1, f1.b) * painted;
+    alb = mix(alb, mix(mix(under, crownc, (1.0 - open) * (1.0 - open) * painted), mix(under, crownc * (0.60 + 0.80 * f1.a), crown), w1), forest);
+    // Close to, where the crowns are not painted (the trees themselves stand there), the floor of a forest: leaf litter,
+    // dark and brown with a little of the wood's own green, the turf's grain in it, and a soft dapple of shade. It was
+    // the grass's green, and a forest was a lawn with trees stood on it.
+    float floor_ = forest * (1.0 - painted) * (1.0 - snow);
+    alb = mix(alb, mix(vec3(0.150, 0.125, 0.060), wood * 1.25, 0.45) * (0.72 + 0.56 * turf) * (1.0 - 0.26 * smoothstep(0.38, 0.66, v2)), 0.85 * floor_);
+  }
+  // savanna: tawny grass, dotted with flat-topped trees
+  if (savanna > 0.0) alb = mix(alb, vec3(0.07, 0.15, 0.05), u_life * savanna * (1.0 - forest) * level * ramp(0.20, 0.40, g) * step(0.70, f1.a) * ramp(0.42, 0.42 + a1, f1.b) * w1 * painted);
+  K_farm = farm; K_forest = forest; K_crown = crown; K_erg = erg;
+  return alb;
+}
+`;
+// The rivers' reading (see SURFACE, where the ground draws them), apart so that the grass can ask it too and keep its
+// blades out of them. It declares nothing: whoever uses it declares u_waters, and has realCell (REAL).
+const RIVERS_GLSL = `vec2 onEdge(float p){ p *= 0.0625; return p < 1.0 ? vec2(p, 0.0) : p < 2.0 ? vec2(1.0, p - 1.0) : p < 3.0 ? vec2(3.0 - p, 1.0) : vec2(0.0, 4.0 - p); }
+float toLine(vec2 q, vec2 a, vec2 b){ vec2 ab = b - a, aq = q - a; return length(aq - ab * clamp(dot(aq, ab) / max(dot(ab, ab), 1e-6), 0.0, 1.0)); }
+// How far q (a place in a cell, 0..1 across it) is from the bank of the cell's river, in cells: under 0 in the water. k: what the cell holds.
+float riverOf(vec2 q, vec3 k){
+  float wide = floor(k.b / 80.0), third = k.b - 80.0 * wide, r;
+  vec2 a = onEdge(k.r - 1.0);
+  if (k.g < 0.5) r = toLine(q, a, vec2(0.5));                                    // it rises or ends here
+  else {
+    vec2 b = onEdge(k.g - 1.0);
+    if (third < 0.5) r = toLine(q, a, b);
+    else { vec2 e = onEdge(third - 1.0), m = (a + b + e) / 3.0; r = min(toLine(q, a, m), min(toLine(q, b, m), toLine(q, e, m))); }   // two rivers meet
+  }
+  return r - (0.060 + 0.035 * wide);
+}
+vec3 cellAt(vec2 c, float f){ return floor(texture2D(u_waters, vec2((f * 385.0 + c.x + 0.5) / 2310.0, (c.y + 0.5) / 385.0)).rgb * 255.0 + 0.5); }
+float riverIn(vec2 g, vec2 c, float f){
+  if (min(c.x, c.y) < 0.0 || max(c.x, c.y) > 383.0) return 9.0;
+  vec3 k = cellAt(c, f);
+  return k.r < 0.5 ? 9.0 : riverOf(g - c, k);
+}
+// How far a place in the maps is from a river's bank, in cells (9: no river is near). bend: a little by which the
+// place is moved first, so that a river has small bends of its own and is not ruled from edge to edge. lakes: left
+// 1 if a lake's shore may be near, else 0. (A cell with no river says in its blue what is near it — 251, a river
+// in a cell beside it; 252, a lake; 253, both — so most of the land looks no further than its own cell.)
+float riverAt(vec2 x, vec2 bend, out float lakes){
+  vec3 gc = realCell(x);
+  vec2 g = gc.xy + bend, c = clamp(floor(g), 0.0, 383.0);
+  vec3 k = cellAt(c, gc.z);
+  float r = 9.0;
+  lakes = 1.0;
+  if (k.r > 0.5) r = riverOf(g - c, k);
+  else { lakes = step(251.5, k.b); if (k.b < 250.5 || (k.b > 251.5 && k.b < 252.5)) return 9.0; }   // (no river in it or beside it)
+  vec2 q = g - c, s = step(0.5, q) * 2.0 - 1.0, near = min(q, 1.0 - q);
+  if (near.x < 0.17) r = min(r, riverIn(g, c + vec2(s.x, 0.0), gc.z));          // the cells beside, where it is near enough to them for their river to reach it
+  if (near.y < 0.17) r = min(r, riverIn(g, c + vec2(0.0, s.y), gc.z));
+  if (max(near.x, near.y) < 0.17) r = min(r, riverIn(g, c + s, gc.z));
+  return r;
+}
+`;
+const SURFACE = REAL + SHADOWS_FS + `uniform vec2 u_cloud;      // the cloud base's height over the sea, and how far its clouds have drifted
+uniform sampler2D u_turf;
+// The Earth's life (see /earth-life.js): the facets, what grows where, and the towns' lights by night; u_life is 1
+// once they are in.
+uniform sampler2D u_detail, u_biome, u_lights; uniform float u_life;
+uniform float u_tint;        // 1 once the land's true colour has come: it lies under the biomes in u_biome's picture, which is then 578 rows high, not 385
+uniform float u_lit;         // 1 once the lights' picture has come (till then nothing in it is asked for: an empty picture would read as a lake everywhere)
+${LIGHTS_GLSL}
+// The rivers (u_waters: see /earth-life.js): for each cell of the grid a river crosses, where it meets the cell's
+// edge — one, two or three places, each so many sixteenths of a cell round the edge. A river is drawn from one to
+// the other, as wide as it is, and so runs unbroken from cell to cell however near it is seen: far thinner than
+// the grid, which a picture of the river itself could not be.
+uniform sampler2D u_waters;
+${RIVERS_GLSL}// One look at the facets. c: where, in cells; keep: how much of them is wanted there at most. Leaves w, how much of
+// them can be seen there (none, once a cell is only a pixel or two across), and aa, how wide an edge must be drawn
+// to be smooth. Returns a cell's tilt (x, y: 0.5 is level), how far from its edge (z: 0 on it), and its own number (w).
+#define ramp(a, b, x) clamp(((x) - (a)) / ((b) - (a)), 0.0, 1.0)
+vec4 facets(vec2 c, float keep, out float w, out float aa){
+${FINE ? `  vec2 cx = dFdx(c), cy = dFdy(c);
+  float pc = sqrt(max(dot(cx, cx), dot(cy, cy)));
+  w = u_life * keep * (1.0 - ramp(0.14, 0.42, pc)); aa = 2.0 * pc + 0.004;
+  if (w <= 0.0) return vec4(0.5);                                              // (too fine to be seen: not looked up)
+  return texture2D(u_detail, c * 0.03125);` : `  w = 0.0; aa = 1.0; return vec4(0.5);`}
+}
+// Rock's faces, seen close. The facets' picture has sixteen dots to a cell: from far enough that is flat faces, but
+// near to, each dot is many pixels and a face's edge is a soft flight of steps. So near to, the faces are worked out:
+// the plane cut into cells about scattered points, each cell a face with a tilt and a shade of its own, its edges
+// straight and as sharp as the screen is fine, however near. c: the place, one cell to a unit; aa: how much of a
+// cell a pixel covers (an edge is that soft, and no softer). Returns the face's tilt (x, y) and shade (z), each -1 to 1.
+// (Four cells are looked at, those about the nearest corner of the cells' own grid, the points kept to the middle two
+// thirds of their cells so that the nearest is always one of the four (it is not, at a point in thirty thousand). No
+// sines in it, and a face's tilt and shade are its point's own numbers: nine cells with sines, for every point of
+// rock, was a millisecond a frame.)
+vec2 hash2(vec2 p){ p = fract(p * vec2(0.1031, 0.1030)); p += dot(p, p.yx + 33.33); return fract(vec2((p.x + p.y) * p.x, (p.x + p.x) * p.y)); }
+vec3 rockFace(vec2 c, float aa){
+  vec2 i = floor(c), f = c - i, o = step(0.5, f) - 0.5, h1 = vec2(0.5), h2 = vec2(0.5);
+  float d1 = 9.0, d2 = 9.0;
+  for (int y = 0; y <= 1; y++) for (int x = 0; x <= 1; x++) {
+    vec2 g = o + vec2(float(x), float(y)), h = hash2(i + g - 0.5), r = g + (h - 0.5) * 0.66 - f;
+    float dd = dot(r, r);
+    if (dd < d1) { d2 = d1; h2 = h1; d1 = dd; h1 = h; } else if (dd < d2) { d2 = dd; h2 = h; }
+  }
+  vec3 a1 = vec3(h1, fract((h1.x + h1.y) * 5.7)), a2 = vec3(h2, fract((h2.x + h2.y) * 5.7));
+  return (mix(a2, a1, clamp(0.5 + 0.25 * (sqrt(d2) - sqrt(d1)) / aa, 0.5, 1.0)) - 0.5) * 2.0;
+}
+uniform sampler2D u_earth;   // the Earth: its height in the red and green, how green it is in the blue, its ice in the last
+float metresAt(vec2 x){ vec4 e = texture2D(u_earth, realUv(x)); return e.r * 65280.0 + e.g * 255.0 - 12000.0; }
+// (far: how far off the sea is seen from, 0 close by to 1 from orbit. The sun's glint on a sea seen close is a point
+// and a path of light; from high above, every small wave over a wide stretch of sea is catching a little of it, and it
+// is a broad pale patch, as in a photograph from space.)
+vec3 skyMirror(vec3 R, vec3 up, vec3 P, float far){
+  float ry = abs(dot(R, up)) + 0.03;
+  R = normalize(R + up * (ry - dot(R, up)));
+  ry = dot(R, up);
+  vec3 c = mix(HAZE * 1.08, ZEN, pow(ry, 0.45));
+  float s = max(dot(R, u_sun), 0.0), s8 = pow(s, 8.0);
+  c += SUNC * (0.30 * s8 + 0.52 * s8 * s8 * s8 * s8 * s8) + (SUNC * 0.9 + 0.35 * dot(SUNC, vec3(0.33))) * mix(1.6, 0.34, far) * pow(s, mix(700.0, 40.0, far));
+  // the cloud deck overhead, mirrored: where the mirrored ray meets the cloud base
+  vec3 pc = (P + R * (u_cloud.x / max(ry, 0.10))) * 0.33 + u_cloud.y;
+  float cover = smoothstep(0.44, 0.60, 0.62 * noise3(pc) + 0.38 * noise3(pc * 2.3 + 5.0));
+  return mix(c, AMBC * 1.1 + SUNC * (0.38 + 0.2 * s8), 0.72 * cover * smoothstep(0.03, 0.22, ry));
+}
+// The sea's colour, ready for the screen, before any haze. P: the place, from the planet's centre; x: the same
+// place in the maps; rel: where it is from the eye; off: how far offshore, in units.
+vec3 seaShade(vec3 P, vec2 x, vec3 rel, float off){
+  float dist = length(rel);
+  vec3  V = rel / dist, up = normalize(P);
+  // ripples: a few trains of small waves crossing the globe, the finer ones dying away sooner with distance
+  vec3 sl = vec3(0.775, 0.194, 0.601) * cos(dot(P, vec3(0.775, 0.194, 0.601)) * 9.0 - u_time * 1.7) / (1.0 + 0.10 * dist)
+          + vec3(-0.499, 0.549, 0.670) * 0.7 * cos(dot(P, vec3(-0.499, 0.549, 0.670)) * 14.0 - u_time * 2.3 + 1.3) / (1.0 + 0.16 * dist)
+          + vec3(0.260, -0.799, -0.542) * 0.5 * cos(dot(P, vec3(0.260, -0.799, -0.542)) * 23.0 - u_time * 3.1 + 4.0) / (1.0 + 0.28 * dist)
+          + vec3(-0.699, -0.340, 0.629) * 0.35 * cos(dot(P, vec3(-0.699, -0.340, 0.629)) * 37.0 - u_time * 4.4) / (1.0 + 0.45 * dist);
+  // The ship close overhead: its wash presses a path into the water, sends ripples out from it, and throws spray.
+  float spray = 0.0, bears = 0.0, most = 0.0;
+  vec3 d0 = P - u_wake[0].xyz, rings = vec3(0.0);
+  if (dot(d0, d0) < 25.0) for (int i = 0; i < 7; i++){                         // along its track, from each place it was to the one before
+    float ha = length(u_wake[i].xyz) - u_R, hb = length(u_wake[i + 1].xyz) - u_R;
+    vec3 a = u_wake[i].xyz * (u_R / (u_R + ha)), ab = u_wake[i + 1].xyz * (u_R / (u_R + hb)) - a;
+    float t = clamp(dot(P - a, ab) / max(dot(ab, ab), 1e-6), 0.0, 1.0), r = length(P - a - ab * t);
+    float age = (i == 0 ? 0.0 : float(i - 1) * 0.15 + u_wakeT) * (1.0 - t) + (float(i) * 0.15 + u_wakeT) * t, sig = 0.06 + 0.17 * age;
+    float f = (1.0 - smoothstep(0.10, 0.55, mix(ha, hb, t))) * step(0.001, u_wake[i + 1].w) * exp(-age * 1.3);
+    spray = max(spray, f * exp(-r * r / (sig * sig)));
+    float bear = f * exp(-r * r / (6.0 * sig * sig));                         // (how strongly this stretch of the track bears on the place)
+    rings += (P - a - ab * t) / max(r, 1e-3) * (bear * cos(30.0 * r - 13.0 * age)); bears += bear; most = max(most, bear);
+  }
+  // (the stretches' rings averaged, and as strong as the strongest stretch alone: summed, a slow ship's — all of whose
+  // track lies under it, as on a take-off from a shore — tilted the water seven times too far, into swirls and glare)
+  sl += rings * (11.0 * most / max(bears, 1e-4));
+  // (the ripples, on a sea that is a globe. Seen nearly edge on, as from a ship standing on the shore, they tilt the mirror
+  // less: there the same tilt swings the mirrored ray from the horizon's sky far up into the clouds, and the sea was marbled)
+  vec3 n = normalize(up - 0.055 * mix(0.25, 1.0, smoothstep(0.03, 0.42, -dot(V, up))) * (sl - up * dot(sl, up)));
+  vec3 foam = show(vec3(0.915, 0.86, 0.80) * min(AMBC * 1.2 + SUNC * 0.75, vec3(1.0)));   // foam, in the day's light: white by day, warm at sunset, dim by night
+  // Under the surface: how much of the bed's light comes back up. A tropical sea is clear, lets green and blue
+  // through for metres, and is shoal a long way out from a beach; the open sea is shallow too, in pale patches.
+  float metres = off * 60.0;
+  float path = (0.05 + min(0.05 * metres, 3.0)) / 0.6 + 0.16 * metres;
+  vec3 through = exp(-path * vec3(0.9, 0.11, 0.09)) * (1.0 - smoothstep(1.5, 2.3, off));
+  float fine = 1.0 / (1.0 + 0.02 * dist * dist);                                 // the bed's fine detail, gone with distance
+  // The real sea's depth there, which is what colours it from above: over the shelves and the banks it is shoal and
+  // pale, in patches (the North Sea, the Bahamas, the Sunda shelf); over the deeps it is dark, and darkest over the
+  // abyss, so that the ridges down the middle of the oceans show faintly.
+  float fathom = max(-metresAt(x), 0.0), shelf = 1.0 - smoothstep(30.0, 330.0, fathom), abyss = smoothstep(2600.0, 6200.0, fathom);
+  through = max(through, vec3(0.0, 0.10, 0.16) * ((0.16 + 0.84 * shelf) * (0.35 + 0.9 * noise3(P * 0.17 + 2.0)) + 0.55 * shelf));
+  // Coral reefs, where the warm seas really have them (the fourth of u_lights' pictures: how far it is to a reef's
+  // edge): the reef flat and its lagoon, pale turquoise over white sand, in patches; and along the reef's edge the
+  // line of surf where the swell breaks on it.
+  float reef = 0.0, reefEdge = 0.0;
+  if (u_lit > 0.5 && abs(up.y) < 0.58) {
+    float rs = (texture2D(u_lights, bandUv(realUv(x), 3.0)).r - 0.5) * 1.5;
+    if (rs < 0.7) {
+      rs += 0.50 * (noise(x * 2.1 + 7.0) - 0.5);
+      reef = 1.0 - ramp(-0.14, 0.08, rs); reefEdge = (1.0 - ramp(0.0, 0.07, abs(rs - 0.05))) * smoothstep(0.35, 0.60, noise(x * 5.0 + u_time * 0.25));
+      through = max(through, reef * vec3(0.16, 0.76, 0.66) * (0.72 + 0.5 * noise(x * 6.0 + 2.0)));
+    }
+  }
+  vec3 bed = mix(vec3(0.86, 0.80, 0.64), vec3(0.74, 0.70, 0.56), mix(0.5, smoothstep(0.38, 0.62, noise(x * 7.0)), fine));
+  float net = 1.0 - smoothstep(0.0, 0.085, abs(noise(x * 11.0 + u_time * vec2(0.21, -0.13)) - noise(x * 14.0 + 3.0 - u_time * vec2(0.17, 0.19))));
+  vec3 lit = SUNC * 0.27 + AMBC * 0.9;                                          // dusk: the sun is low, and little of it goes under
+  // (toward the poles the sea is cold: darker, greyer, and without the pale shoals of a warm one)
+  float cold = smoothstep(0.62, 0.86, abs(up.y));
+  through *= 1.0 - 0.75 * cold * smoothstep(0.3, 1.2, off);
+  vec3 body = bed * (lit + SUNC * 0.5 * fine * net * net * smoothstep(0.02, 0.30, off)) * through
+            + mix(vec3(0.012, 0.30, 0.52), vec3(0.020, 0.17, 0.33), cold) * mix(vec3(1.0), vec3(0.50, 0.66, 0.80), abyss) * (SUNC * 0.30 + AMBC * 0.9) * (1.0 - through);
+  float mirror = 0.06 + 0.94 * pow(1.0 - max(dot(-V, n), 0.0), 4.0);
+  vec3 seen = skyMirror(reflect(V, n), up, P, smoothstep(8.0, 60.0, dist));
+  seen /= max(1.0, max(seen.r, max(seen.g, seen.b)));          // (brighter than the screen can show: brought down whole, so that the sun's glitter keeps the sun's colour and is not a slab of white)
+  vec3 col = mix(show(body), seen, mirror);
+  // The sun's glint from high above: round the place where the sea would mirror the sun to the eye, a broad pale
+  // patch with a bright heart — every small wave over hundreds of miles is throwing a little of the sun upward.
+  float high = smoothstep(8.0, 60.0, dist);
+  if (high > 0.0) { float sg = max(dot(reflect(V, up), u_sun), 0.0); col += show(SUNC) * (high * smoothstep(0.02, 0.20, dot(up, u_sun)) * (0.16 * pow(sg, 24.0) + 0.24 * pow(sg, 110.0))); }
+  // Sea ice, where the real sea has it in March (the second of u_lights' pictures: see /earth-life.js). Close to,
+  // it is floes: the facets' cells, each a plate of ice of its own shade, with the dark sea in the leads between
+  // them — hair-wide where the pack is close, and open water with small floes adrift in it at the pack's edge;
+  // great cracks cross it at the facets' larger size. From far off it is the white the floes come to, on the whole.
+  // It is not a mirror.
+  vec2 fl = vec2(x.x - (clamp(floor(x.x / ${PITCH.toFixed(1)} + 3.0), 0.0, 5.0) - 2.5) * ${PITCH.toFixed(1)}, x.y);   // (the place on its own face's map: see realShade)
+  if (abs(up.y) > 0.58) {
+    vec2 uv = realUv(x);
+    float pack = u_life * texture2D(u_lights, bandUv(uv, 1.0)).r;
+    if (pack > 0.0) {
+      float uneven = noise3(P * 1.9 + 3.0), conc = clamp(pack + 0.55 * (uneven - 0.5) * min(1.0, 3.0 * pack), 0.0, 1.0), w1, w2, a1, a2;
+      vec4 f1 = facets(fl * ${(29 * 32 / (2 * planet.half)).toFixed(7)}, 1.0, w1, a1), f2 = facets(mat2(0.8, 0.6, -0.6, 0.8) * fl * ${(10 * 32 / (2 * planet.half)).toFixed(7)}, 1.0, w2, a2);
+      // (where the pack is closest its floes are frozen together into plates, of every size and shape, with no leads in
+      // them; elsewhere they are floes with their leads, as they were. So the pack is not a pavement. Which it is goes
+      // by the same slow unevenness that the pack's closeness has, and a lead fades out whole: it is never thinner than
+      // it was, nor on one side of a floe only, which would be a hairline, and glitter. And only some of the larger
+      // facets' sides are cracks.)
+      float lead = mix(0.62, 0.05, conc), crack = mix(0.30, 0.03, conc), shut = smoothstep(0.46, 0.58, uneven) * smoothstep(0.45, 0.85, conc) * (1.0 - ramp(5.0, 14.0, dist));   // (from far off the plates would be white blotches in the pack: there it is floes all through, as it was)
+      // (Over the pack in flight a tenth of the picture changed and changed back from frame to frame: it was the leads,
+      // a net of dark lines on white, and nothing else. Three things calm it. In close pack a lead between two floes is
+      // not open sea: it is skinned with new ice, and pale; only toward the pack's edge, where the floes drift apart, is
+      // it dark water. A lead or a crack is never drawn thinner than the picture can hold (thinner, it broke into
+      // dashes): a narrower one is a fainter one of that width. And it is drawn only where it is some pixels wide on the
+      // screen: as it narrows there it fades, in strength and never in width, into the white the pack comes to on the whole.)
+      float leadw = max(lead, 0.11), crackw = max(crack, 0.10), open_ = mix(1.0, 0.22, smoothstep(0.40, 0.75, conc));
+      float seen1 = w1 * ramp(2.0, 5.0, 2.0 * leadw / max(a1 - 0.004, 0.0002)), seen2 = w2 * ramp(2.0, 5.0, 2.0 * crackw / max(a2 - 0.004, 0.0002));
+      float cover = (1.0 - open_ * (1.0 - mix(conc * conc, mix(1.0 - (lead / leadw) * (1.0 - ramp(leadw - a1, leadw + a1, f1.b)), 1.0, shut), seen1)))
+                  * mix(1.0, 1.0 - (crack / crackw) * (1.0 - ramp(crackw - a2, crackw + a2, f2.b)), seen2 * 0.9 * step(f2.a, 0.45)) * ramp(0.0, 0.12, conc);
+      vec3 floe = mix(vec3(0.86, 0.90, 0.95), vec3(0.60, 0.71, 0.80), 0.32 * step(0.78, f2.a) * w2) * (0.92 + 0.12 * (f1.a - 0.5) * w1 + 0.10 * (f2.a - 0.5) * w2);
+      vec3 t1 = normalize(cross(up, vec3(0.31, 0.83, 0.46))), nf = normalize(up + (t1 * (f2.x - 0.5) + cross(up, t1) * (f2.y - 0.5)) * (0.20 * w2));
+      col = mix(col, show(floe * 0.86 * mix(mix(vec3(0.66, 0.77, 0.97), vec3(0.84, 0.89, 0.97), ramp(6.0, 30.0, dist)), vec3(1.0, 0.985, 0.95), smoothstep(0.05, 0.75, 0.7 * dot(nf, LDIR) / max(dot(up, LDIR), 0.15))) * (AMBC * 0.95 + SUNC * (0.22 + 0.9 * max(dot(nf, LDIR), 0.0)))), cover);   // (in the light as snow is: see realShade)
+    }
+  }
+  // the lap of small waves on the sand
+  float lap = smoothstep(0.55, 1.0, sin(off * 95.0 - u_time * 1.9 + 4.0 * noise(x * 3.0))) * (1.0 - smoothstep(0.0, 0.09, off)) * fine;
+  col = mix(col, foam, min(spray, 1.0) * (0.35 + 0.65 * noise(x * 30.0 + u_time * 3.0)) * 0.85);
+  // Surf: on the stretches of coast that lie open to the swell, lines of breakers a little way out, rolling in one
+  // after another and broken along their length — more of them the more gently the sea shoals — and the white line
+  // on a reef's edge. It is fine work, and goes with distance.
+  // (off: the sea's depth here, 1 to sixty metres: the breakers stand over the last hundred metres of it, three or four lines of them)
+  float surf = 0.0;
+  if (off > 0.05 && off < 1.2 && dist < 45.0) {      // (only where they can be: the open sea, which is nearly all of it, pays nothing for them)
+    float roll = sin(off * 13.0 + u_time * 0.85 + 3.0 * noise(x * 1.7)), swell = 0.35 + 0.65 * smoothstep(0.30, 0.62, noise(x * 0.33 + 3.0));
+    surf = smoothstep(0.78, 0.97, roll) * smoothstep(0.05, 0.22, off) * (1.0 - smoothstep(0.6, 1.2, off)) * swell * smoothstep(0.34, 0.58, noise(x * 3.1 + vec2(u_time * 0.07, 5.0))) * (0.5 + 0.5 * noise(x * 8.0 + u_time * 0.3)) * (1.0 - smoothstep(30.0, 45.0, dist));   // (each line is broken along its length: no wave breaks for miles at once)
+  }
+  col = mix(col, foam, 0.85 * max(surf / (1.0 + 0.012 * dist * dist), 0.8 * reefEdge / (1.0 + 0.004 * dist * dist)));
+  return mix(col, foam, 0.75 * max(lap, (1.0 - smoothstep(0.0, 0.012, off)) / (1.0 + 0.03 * dist * dist)));   // (the line of foam at the shore goes with height, as the surf does)
+}
+// An island's ground. P: its place in the map (y its height); n: its normal, and upv: straight up there, in the
+// world; d: how far inland; k: where its turf begins, how much canopy shades it, how much of it is in flower, and
+// its stone (0 coral sand and pale limestone, 1 black sand and basalt); far: how much its plants are painted on
+// it, for want of being drawn.
+vec3 groundShade(vec3 P, vec3 n, vec3 upv, float d, vec4 k, float far){
+  vec2 x = P.xz;
+  float ny = dot(n, upv), up = P.y - u_sea, steep = 1.0 - ny, bare = step(2.0, k.x);
+  // sand: coral, the palest and least yellow, or black where the island is volcanic; darker where it is wet; rippled by the wind
+  float grain = 0.5 + 0.9 * (0.5 * noise(x * 9.0) + 0.5 * noise(x * 2.1) - 0.5);
+  vec3 sand = mix(mix(vec3(0.70, 0.635, 0.50), vec3(0.865, 0.815, 0.69), grain), mix(vec3(0.075, 0.07, 0.066), vec3(0.15, 0.141, 0.133), grain), k.w);
+  sand *= 0.965 + 0.035 * sin(dot(x, WIND) * 190.0 + 9.0 * noise(x * 4.0));
+  sand *= mix(0.62, 1.0, smoothstep(0.0, 0.07, d));
+  // rough grass: its colour from the lie of the land, its grain from the painted turf, and paler where a gust lays it over
+  float g = gust(x);
+  float deep = deepAt(x);
+  vec3 grass = roughTint(x, deep) * (0.60 + 0.50 * texture2D(u_turf, x * 2.6).r) * (0.86 + 0.14 * texture2D(u_turf, x * 0.73 + 0.3).r);
+  grass *= (0.80 + 0.45 * g * g) * mix(1.0, 0.84, deep);                        // deep rough stands in its own shade
+  float inland = d + 0.10 * (noise(x * 5.0) - 0.5);
+  grass = mix(grass, vec3(0.030, 0.050, 0.022), 0.75 * k.y * smoothstep(k.x + 0.10, k.x + 0.45, inland));   // under a canopy: shade, and leaf litter
+  // turf begins a way inland, or wherever the ground rises off the beach
+  vec3 alb = mix(sand, grass, max(smoothstep(k.x - 0.02, k.x + 0.12, inland), smoothstep(0.09, 0.16, up)) * (1.0 - bare));
+  // From far off its plants are a texture: crowns catching the sun and the shade between them, and flower by the drift.
+  float grown = far * (1.0 - bare) * smoothstep(k.x + 0.05, k.x + 0.35, d), crowns = noise(x * 5.5) * 0.6 + noise(x * 13.0 + 4.0) * 0.4;
+  alb = mix(alb, mix(vec3(0.012, 0.062, 0.02), vec3(0.075, 0.24, 0.04), smoothstep(0.30, 0.75, crowns)) * 1.2, grown * k.y * smoothstep(0.62 - 0.5 * k.y, 0.70 - 0.4 * k.y, crowns + 0.25));
+  float drift = noise(x * 0.45 + 9.0);
+  vec3 petal = drift < 0.5 ? mix(vec3(0.86, 0.04, 0.05), vec3(0.90, 0.26, 0.34), step(0.25, drift)) : mix(vec3(0.74, 0.035, 0.40), vec3(0.92, 0.36, 0.06), step(0.75, drift));
+  alb = mix(alb, petal, 0.55 * grown * k.z * smoothstep(0.45, 0.60, noise(x * 9.0 + 1.0)));
+  // Stone, weathered in patches: bare on anything steep, on the heights, over a lava field, and all of a rock in the sea.
+  vec3 stone = mix(vec3(0.42, 0.40, 0.36), vec3(0.075, 0.072, 0.07), k.w) * (0.84 + 0.20 * noise(vec2(x.x * 0.9 + x.y * 0.5, up * 2.3))) * (0.78 + 0.44 * noise(x * 6.0));
+  float rocky = max(smoothstep(0.20, 0.36, steep + 0.10 * (noise(x * 4.0) - 0.5)), smoothstep(2.3, 2.9, up + 0.5 * noise(x * 1.1)));
+  rocky = max(rocky, bare * smoothstep(0.03, 0.10, up));
+  rocky = max(rocky, k.w * smoothstep(0.52, 0.66, 0.6 * noise(x * 0.9 + 5.0) + 0.4 * noise(x * 2.3)) * smoothstep(0.15, 0.40, up));
+  alb = mix(alb, stone, rocky);
+  vec3 light = AMBC * (0.75 + 0.25 * ny) + SUNC * (0.22 + 0.9 * max(dot(n, LDIR), 0.0));
+  return show(alb * light);
+}
+` + COUNTRY_GLSL + `// The real land. P: its place in the map (y its height); n: its normal, and upv: straight up there; d: how far
+// inland; lake: how much of a lake it is; dist: how far off it is seen from; mn: its normal in the map's own axes
+// (y up); plain: 1 to have only the plain colour of the country, which is much less work (for the sea's picture of
+// land that its built ground is about to be drawn over). What grows on it is told by how green the real place is, what kind of country the real place is, where
+// it is on the globe and how high: sand and bare rock, dry grass, green grass and ploughland, forest — dark
+// conifers in the north, rain forest in the tropics — tundra, and snow on high ground and toward the poles, and
+// the ice caps. And it is made, as the ship and the trees are, of flat faces (see facets): a forest far off is its
+// crowns, each its own green, with shade or snow between them; farmland is fields, each its own crop, with hedges
+// between; rock, dunes and snow are facets that catch the sun or lose it. All of that fades out, to the plain
+// colour of the country, before it is too fine to be drawn steadily. By night the towns are lit.
+vec3 realShade(vec3 P, vec3 n, vec3 upv, float d, float lake, float dist, vec3 mn, float plain){
+  vec2 uv = realUv(P.xz);
+  float pxw = ${FINE ? "max(length(dFdx(P.xz)), length(dFdy(P.xz)))" : "0.0012 * dist"};   // how much ground a pixel covers there
+  float ny = dot(n, upv), steep = 1.0 - ny, v3 = texture2D(u_turf, P.xz * 0.61 + 0.37).r;   // (the finest of the three from the turf's picture: less work than noise, and steady far off)
+  vec3 alb = countryAt(P, upv, steep, v3), wood = K_wood;                        // what kind of country it is, and its colour: see COUNTRY_GLSL, which the grass shares
+  vec4 e = K_e;
+  float m = K_m, lat = K_lat, v1 = K_v1, v2 = K_v2, g = K_g, warm = K_warm, conifer = K_conifer, leafy = K_leafy, arid = K_arid, tundra = K_tundra, savanna = K_savanna, level = K_level, rocky = K_rocky, erg = 0.0, beach = K_beach, snow = K_snow;
+  if (u_life < 0.5 || plain > 0.5) {                   // without the Earth's life, as it was: forest wherever it is greenest — or, plain, wherever the country is forest
+    alb = mix(alb, wood * (0.85 + 0.3 * v3), mix(smoothstep(0.52, 0.80, g), 0.8 * max(conifer, leafy) * ramp(0.20, 0.42, g), u_life));
+    alb = mix(alb, mix(vec3(0.45, 0.41, 0.37), vec3(0.53, 0.38, 0.27), 0.80 * warm * arid) * (0.8 + 0.4 * v2), rocky);
+    alb = mix(mix(alb, mix(vec3(0.52, 0.50, 0.45), vec3(0.78, 0.69, 0.51), warm), beach), vec3(0.90, 0.93, 0.97), snow);
+    alb = mix(alb, vec3(0.08, 0.22, 0.33), smoothstep(0.45, 0.75, lake) * (1.0 - snow));
+    return show(alb * (AMBC * (0.75 + 0.25 * ny) + SUNC * (0.22 + 0.9 * max(dot(n, LDIR), 0.0))));
+  }
+  // The facets, at two sizes: on the flat as the map lies; on a steep face, up the face. They are laid from the
+  // middle of each face of the world's maps, a whole number of the picture's tiles to a face's width (29 of the
+  // finer; of the coarser, which lies turned, 8 along and 6 across), and the picture is the same turned a quarter
+  // turn (see /earth-life.js): so where one face ends and the next begins the cells of one run on into the other.
+  vec2 loc = faceLoc(P);
+  vec2 c = mn.y < 0.70 ? vec2(abs(mn.x) > abs(mn.z) ? loc.y : loc.x, P.y) : loc;
+  float w1, w2, a1, a2;
+  vec4 f1 = facets(c * ${(29 * 32 / (2 * planet.half)).toFixed(7)}, 1.0, w1, a1), f2 = facets(coarse(c), 1.0, w2, a2);
+  float dune = arid * smoothstep(0.34, 0.70, v1 + 0.30 * (v2 - 0.5)) * (1.0 - rocky);   // (how much of a sand sea's dunes the place is: it dies away over a wide and ragged margin, by the country's own noise)
+${FINE ? `  { float pr = 0.5 * (a1 - 0.004), wq = u_life * (1.0 - ramp(0.009, 0.018, pr));   // (rock's faces, worked out, wherever a face is many pixels across: they are of the finer facets' size, and give way to those where the picture is sharp enough. On a steep face they stand tall. See rockFace)
+    if (rocky > 0.05 && wq > 0.0) { K_rk = rockFace((mn.y < 0.70 ? c * vec2(1.0, 0.55) : mat2(0.8, 0.6, -0.6, 0.8) * c) * ${(29 * 32 / (2 * planet.half)).toFixed(7)}, pr + 0.0015); K_close = wq; } }
+` : ""}  alb = countryDrawn(alb, steep, texture2D(u_turf, P.xz * 1.9).r, f1, f2, w1, w2, a1, a2, dist);   // pasture, fields, dunes, rock, beach, snow, forest: see COUNTRY_GLSL
+  float forest = K_forest, crown = K_crown; erg = K_erg;
+  // the light, on each facet as it lies: rock most of all, then dunes, crowns and snow
+  vec3 nl = n;
+  float drift = snow * (1.0 - rocky) * (1.0 - forest) * (1.0 - ramp(0.012, 0.045, pxw));   // (snow's drifts: only where a pixel covers less ground than they are wide)
+  if (w1 + w2 + K_close + dune > 0.0 || drift > 0.0) {
+    vec3 t1 = normalize(cross(upv, vec3(0.31, 0.83, 0.46))), t2 = cross(upv, t1);
+    float far = 1.0 - K_close;
+    vec2 tilt = K_rk.xy * (0.55 * rocky * K_close) + (f2.xy - 0.5) * (w2 * (1.1 * rocky * far + (1.0 - rocky) * (0.42 * snow + (0.12 + 0.35 * arid * erg) * mix(1.0, ramp(9.0, 18.0, dist), arid * erg))))
+              + (f1.xy - 0.5) * (w1 * (0.7 * rocky * far + 0.9 * forest * crown * (1.0 - rocky)));
+    // Snow lying level is in long soft drifts, which catch the light or lose it: the plainest noise there is, drawn out
+    // long one way. (Two of the finer kind, in the round, cost a third of a millisecond a frame over a snowfield; the
+    // turf's picture drawn out is scratches, not drifts.)
+    if (drift > 0.0) tilt += drift * 1.35 * (noise(loc * vec2(2.3, 5.5) + 11.0) - 0.5) * vec2(0.8, 0.6);
+    // A sand sea's dunes, on its level ground: long ridges lying across the wind, each rising gently to a crest and
+    // falling away from it, so that the light runs smoothly over a dune's back and breaks at its crest: a line as sharp
+    // as the screen however near, and wandering (by the broad noise the country already has: nothing new is worked out
+    // but the ridge itself). They are told by the light alone. A ridge thinner than a few pixels fades out (it does not
+    // become a thin line), and from high above they are gone: the whole desert hatched with them was a fingerprint.
+    // Their light goes with the sun: a dune's back leans toward wherever the sun stands, level with the ground, and its
+    // lee away. (By a lie of their own, fixed, the dunes were plain where the low sun fell across them and all but gone
+    // where it fell along them. The same side of a dune is the lit one at every hour, so nothing swings as the sun moves.)
+    float ridged = dune * level * u_life * (1.0 - ramp(9.0, 18.0, dist));
+    vec3 rd = vec3(0.0);
+    if (ridged > 0.0) {
+      float rs = fract((mat2(0.8, 0.6, -0.6, 0.8) * loc).x * 4.0 + 2.6 * v1), ra = max(4.0 * pxw, 0.0015);
+      rs = rs < 0.62 ? rs * 0.8064516 : 0.5 + (rs - 0.62) * 1.3157895;                     // (the crest stands nearer a dune's lee side)
+      vec3 sl = LDIR - upv * dot(LDIR, upv);
+      rd = sl * (0.24 * ridged * (1.0 - ramp(0.10, 0.30, ra)) * (0.55 + 0.9 * v2) * (2.0 * rs - 1.0) * clamp(min(rs, 1.0 - rs) / ra, 0.0, 1.0) / max(length(sl), 0.001));
+    }
+    nl = normalize(n + t1 * tilt.x + t2 * tilt.y + rd);
+  }
+  // Snow in its light: white where the sun is full on it, blue in its own shade, and a little under white everywhere
+  // (it was the colour of the screen's own white wherever the sun shone at all, so nothing on it could be seen).
+  if (snow > 0.0) alb = mix(alb, alb * 0.80 * mix(mix(vec3(0.66, 0.77, 0.97), vec3(0.84, 0.89, 0.97), ramp(6.0, 30.0, dist)), vec3(1.0, 0.985, 0.95), smoothstep(0.05, 0.75, 0.7 * dot(nl, LDIR) / max(dot(upv, LDIR), 0.15))), snow);
+  // From far off, the land's true colour (NASA's Blue Marble, for March: under the biomes in u_biome's picture, half
+  // as fine): the ochres of the Sahara, Australia's red heart, the dark of the Congo. It comes in with distance —
+  // from 18 units off to 60 — over the ground as drawn, which is all there is close by; so there is no line where
+  // one gives way to the other. The snow as drawn, and the water, keep their own colour.
+  float true_ = u_tint * ramp(18.0, 60.0, dist) * (1.0 - 0.75 * snow);
+  if (true_ > 0.0) {
+    vec3 gc = realCell(P.xz);
+    vec3 seen = texture2D(u_biome, vec2((gc.z * 193.0 + 0.5 + gc.x * 0.5) / 2310.0, (385.5 + gc.y * 0.5) / 578.0)).rgb;
+    alb = mix(alb, pow(seen, vec3(2.2)) * 1.30 + 0.012, 0.82 * true_);
+  }
+  alb *= 1.0 + 0.30 * lieOf(upv) * mix(0.35, 1.0, ramp(6.0, 30.0, dist));        // the lie of the land: most of all from above, where the ground's own shape is too small to see
+  vec3 col = show(alb * (AMBC * (0.75 + 0.25 * ny) + SUNC * (0.22 + 0.9 * max(dot(nl, LDIR), 0.0))));
+  // Fresh water: the rivers, the real lakes (the third of u_lights' pictures: how far it is to a lake's shore),
+  // and the lakes the land cover tells of. It lies level whatever the ground under it does, dark, and gives back the
+  // sky's colour — so that at dusk a river is a bright thread — and where the country is under snow it is frozen
+  // over, and white. A river thinner than a pixel fades out; none is drawn on a steep face.
+  // The sea's edge on the sand: the swash runs up it and back, white, its edge wandering — and, with the sea's own
+  // line of foam beyond it, hides the straight line where the ground's facets meet the water.
+  if (beach > 0.0 && K_run < 0.012) {
+    float reach = 0.0040 + 0.0026 * sin(u_time * 0.8 + 7.0 * v2 + 5.0 * v3) + 0.0030 * (v3 - 0.5);
+    col = mix(col, show(vec3(0.915, 0.86, 0.80) * min(AMBC * 1.2 + SUNC * 0.75, vec3(1.0))), 0.80 * beach * (1.0 - smoothstep(0.55 * reach, reach, K_run)) * (1.0 - ramp(0.0035, 0.0100, pxw)));   // (fine work: gone from high up, where it would be a white line drawn round the land)
+  }
+  float cellw = u_R * 1.5707963 / 384.0, wet = smoothstep(0.45, 0.75, lake);
+  if (u_life > 0.5) {
+    float px = max(pxw, 1e-4) / cellw, lakes, rv = riverAt(P.xz, 0.14 * (vec2(v2, v1) - 0.5), lakes);   // (bent by the broad noise: by the turf's grain a river's edge was a saw's)
+    if (rv < px + 0.045) col = mix(col, col * vec3(0.66, 0.71, 0.58), (1.0 - ramp(px, px + 0.045, rv)) * (1.0 - ramp(0.30, 0.55, steep)) * (1.0 - ramp(0.012, 0.045, px)) * (1.0 - snow));   // its bank: the ground darkens toward the water
+    if (u_lit > 0.5 && (lakes > 0.5 || px > 0.3)) wet = max(wet, 1.0 - ramp(-px, px, lakeShore(uv) + 0.03 * (v3 - 0.5)));
+    if (rv < px) wet = max(wet, (1.0 - ramp(-px, px, rv)) * (1.0 - ramp(0.30, 0.55, steep)) * clamp(0.16 / px, 0.0, 1.0));
+  }
+  if (wet > 0.0) {
+    vec3 water = show(vec3(0.030, 0.120, 0.200) * (AMBC + 0.45 * SUNC)) * 0.62 + mix(HAZE, ZEN, 0.35) * 0.40;
+    vec3 frozen = show(vec3(0.80, 0.87, 0.93) * (AMBC * 0.95 + SUNC * (0.22 + 0.9 * max(dot(upv, LDIR), 0.0))));
+    col = mix(col, mix(water, frozen, smoothstep(0.45, 0.80, snow)), wet);
+  }
+  // By night, the lights of the towns: close to, lamps — a cell of the facets here and there lit at its middle, more
+  // of them the brighter the real place is, each with its pool of light on the ground — and from far off the glow of them all.
+  float night = u_life * max(ramp(0.07, -0.09, dot(upv, u_sun)), 1.0 - ramp(0.02, 0.12, ECL)) * (1.0 - ramp(0.15, 0.40, steep)) * (1.0 - beach);   // (by night — or in the Moon's shadow; and not on a beach's sand)
+  if (night > 0.0) {
+    float lit = texture2D(u_lights, bandUv(uv, 0.0)).r * night;   // (the first of that picture's bands: under it are the sea's ice, the lakes, the reefs)
+    float many = clamp(lit * 1.9, 0.0, 1.0), on = step(fract(f1.a * 13.7), many) * (0.6 + 0.6 * fract(f1.a * 5.3));
+    float pool = ramp(0.40, 0.96, f1.b), lamp = on * (3.2 * ramp(0.91 - a1, 0.91 + a1, f1.b) + 0.55 * pool * pool * pool);   // (a lamp is a point, with a small soft pool of light about it: not its cell lit, nor a bright tile)
+    // (not at one's feet: there is nothing there that could be their source, and the grass does not take their light, so they showed between its blades as sparks)
+    col += (vec3(1.00, 0.70, 0.36) * (step(0.004, lit) * (0.35 + 0.65 * lit) * mix(0.30 * many, lamp, w1)) + vec3(0.30, 0.19, 0.09) * (lit * lit)) * smoothstep(0.5, 2.4, dist);
+  }
+  return col;
+}
+`;
+// The sea: a cap of the globe, rings of it round the point under the eye and out to the edge of the world, fine
+// close by. And on it every island whose ground is not built yet: painted from the chart.
+const SEA_VS = `attribute vec2 a_p;       // how far out a ring is (0 under the eye, 1 at the edge), and which way round
+uniform vec3 u_capE, u_capN; uniform float u_cap;   // two ways across the sea under the eye; the angle, at the planet's centre, out to the edge
+varying vec3 v_P;
+` + WORLD + HEAD + `void main(){
+  float th = u_cap * (0.35 * a_p.x + 0.65 * a_p.x * a_p.x * a_p.x * a_p.x);
+  v_P = u_R * (cos(th) * normalize(u_eye) + sin(th) * (cos(a_p.y) * u_capE + sin(a_p.y) * u_capN));
+  gl_Position = project((v_P - u_eye) * u_cam);
+}`;
+const SEA_FS = FS_HEAD + `varying vec3 v_P;
+uniform sampler2D u_map;    // the chart: the planet's six maps side by side
+` + WORLD + SURFACE + `// Where a place on the globe is in the maps: which face it is on, and where on that face's map.
+vec2 mapOf(vec3 d){
+  vec3 a = abs(d); float f; vec2 t;
+  if (a.x >= a.y && a.x >= a.z) { if (d.x > 0.0) { f = 0.0; t = vec2(-d.z, d.y) / d.x; } else { f = 1.0; t = vec2(d.z, d.y) / -d.x; } }
+  else if (a.y >= a.z)          { if (d.y > 0.0) { f = 2.0; t = vec2(d.x, -d.z) / d.y; } else { f = 3.0; t = vec2(d.x, d.z) / -d.y; } }
+  else                          { if (d.z > 0.0) { f = 4.0; t = d.xy / d.z; } else { f = 5.0; t = vec2(-d.x, d.y) / -d.z; } }
+  return vec2((f - 2.5) * ${PITCH.toFixed(1)} + u_R * atan(t.x), u_R * atan(t.y));
+}
+void main(){
+  vec3 up = normalize(v_P), P = up * u_R, rel = P - u_eye;
+  vec2 x = mapOf(up);
+  vec4 m = texture2D(u_map, vec2(x.x / ${(6 * PITCH).toFixed(1)} + 0.5, x.y / ${(2 * planet.half).toFixed(1)} + 0.5));
+  float d = m.r * 5.12 - 2.56;
+  ECL = sunLeft(P);
+  daylight(up);
+  SUNC *= sunThrough(P) * ridgeShade(P);
+  vec3 lampOn = lamp(P, up); AMBC += LAMP_SEA * lampOn;   // (the ship's lamps: water takes less of them than land does)
+  vec3 col;
+  if (d < 0.0) col = seaShade(P, x, rel, -d) + lampOn * LAMP_BACK;   // (…and what its own body throws back of them: see LAMP_BACK)
+  else {
+    float a = m.a * 255.0, stone = step(127.5, a);
+    if (m.g > 0.78 && a > 204.0 * m.g) {                 // the real land: its own colours, and its relief told by the light (a little larger than life, from so far)
+      vec3 t1 = normalize(cross(up, vec3(0.31, 0.83, 0.46))), t2 = cross(up, t1);
+      float m0 = max(metresAt(x), 0.0), k = 2.2 * ${EARTH_UP.toExponential(6)} / (0.0045 * u_R);
+      if (m0 <= 0.0) m0 = (d - 0.06) / (9.0 * ${EARTH_UP.toExponential(6)});   // (an island of the finer ground: the Earth's own picture has sea there, and the chart tells its height — up to 440 m of it)
+      float s1 = (max(metresAt(mapOf(normalize(up + t1 * 0.0045))), 0.0) - m0) * k, s2 = (max(metresAt(mapOf(normalize(up + t2 * 0.0045))), 0.0) - m0) * k;
+      col = realShade(vec3(x.x, u_sea + m0 * ${EARTH_UP.toExponential(6)}, x.y), normalize(up - t1 * s1 - t2 * s2), up, d, m.b, length(rel), vec3(0.0, 1.0, 0.0), 1.0 - step(${(FAR_REACH - 12).toFixed(1)}, length(rel)));   // (plain, where the built ground will cover it)
+    } else
+    col = groundShade(vec3(x.x, u_sea, x.y), up, up, d, vec4(m.g * 2.55, m.b, (a - 128.0 * stone) / 100.0, stone), 1.0);
+  }
+  gl_FragColor = vec4(haze(col, P, rel), 1.0);
+}`;
+// A world's ground, built, with (on the planet) the shallows round it: a_d is how far inland (+) or offshore (−) each point lies.
+const LAND_VS = `attribute vec3 a_p; attribute vec3 a_n; attribute float a_d; attribute vec4 a_k;
+varying vec3 v_P; varying vec3 v_n; varying vec3 v_w; varying float v_d; varying vec4 v_k; varying vec3 v_m; varying float v_ec;
+uniform float u_tall;       // how much of its relief the ground is drawn with: all of it, but for the moon from far off, which is a true ball
+uniform float u_reach;      // the planet: how far from the eye its ground is built at all (0, as for the moon: everywhere)
+` + WORLD + HEAD + `void main(){
+  vec3 e, n;
+  v_P = onGlobe(vec3(a_p.x, u_sea, a_p.z), e, n);
+  // The planet's ground is built only so far from the eye (see tendLand); beyond, the land is the sea's own flat
+  // picture of it. So that the built ground does not end in an edge — a slab of mountains or of ice standing over
+  // the flat land beyond it — its relief is drawn lower and lower with distance, and has run out to nothing before
+  // the built ground does. (From far enough out the whole planet is so: a ball, its relief told by the light.)
+  float tall = u_tall * (u_reach > 0.0 ? 1.0 - smoothstep(0.64 * u_reach, 0.86 * u_reach, length(v_P - u_eye)) : 1.0);
+  v_P *= 1.0 + (a_p.y - u_sea) * tall / u_R;
+  v_n = e * a_n.x + normalize(v_P) * a_n.y + n * a_n.z; v_w = a_p; v_d = a_d; v_k = a_k; v_m = a_n;
+  v_ec = sunLeft(v_P);                                   // (the Moon's shadow, worked out at the ground's corners: they are close set beside the shadow's edge)
+  gl_Position = project((v_P - u_eye) * u_cam);
+}`;
+const LAND_FS = FS_HEAD + `varying vec3 v_P; varying vec3 v_n; varying vec3 v_w; varying float v_d; varying vec4 v_k; varying vec3 v_m; varying float v_ec;
+` + WORLD + SURFACE + `void main(){
+  // Beyond its own shallows the sea is the sea's to draw: what lies in the sea's surface there is left to it. But only
+  // what lies in the sea's surface. A triangle that runs from a high corner of the land down to a corner in deep water
+  // is "far offshore" by a_d over most of its length while it still stands high above the sea, and it is the face of
+  // the cliff: thrown away, it left the land open underneath, so that one saw in under a tall coast from the water.
+  if (v_d < -0.30 && v_w.y - u_sea < 0.006) discard;
+  vec3 up = normalize(v_P), rel = v_P - u_eye;
+  ECL = v_ec;
+  daylight(up);
+  SUNC *= sunThrough(v_P) * ridgeShade(v_P);
+  // The waterline is where the ground comes up out of the sea, found here, at each point of the picture, by the
+  // ground's own height: what lies in the sea's surface is water (shallow over the sand near the shore), and whatever
+  // stands above it is land, however near the shore it is — so against a cliff the sea runs level along its foot.
+  bool sea = v_d < 0.0 && v_w.y - u_sea < 0.006;
+  vec3 lampOn = lamp(sea ? up * u_R : v_P, sea ? up : normalize(v_n)); AMBC += (sea ? LAMP_SEA : 1.0) * lampOn;   // (the ship's lamps: on the land; and on the water, as the sea's own shader has them)
+  float d = max(v_d, 0.0);
+  if (!sea && v_d < 0.30) K_shore = d / 14.0;            // (near a shore: the ground's height as its corners' numbers have it, which comes to nothing at the waterline: for the beach — see countryAt)
+  gl_FragColor = vec4(haze(sea ? seaShade(up * u_R, v_w.xz, rel, -v_d) + lampOn * LAMP_BACK : v_k.x < -0.5 ? realShade(v_w, normalize(v_n), up, d, v_k.y, length(rel), normalize(v_m), 0.0) : groundShade(v_w, normalize(v_n), up, d, v_k, smoothstep(14.0, 26.0, length(rel))), v_P, rel), 1.0);
+}`;
+// The light in the Earth's full shadow (see ECLIPSE, and shipLight, which share it): toward the shadow's edge, on its axis, the grey-blue at the very edge, and how deep that band is.
+const BENT = { edge: [0.66, 0.22, 0.075], core: [0.30, 0.036, 0.016], blue: [0.20, 0.22, 0.25], band: 0.14 };
+// The moon's ground, and its boulders. v_d: how much of a crater's rim a place is; v_k: how deep in a crater's
+// bowl or a canyon, how much of a sea of lava, how bright with a young crater's rays, and 1 for a boulder. Pale
+// dust on the highlands and dark basalt in the seas, under a hard white sun and a black sky — and, on its night
+// side, the faint blue light of the planet.
+// An eclipse. From any place the sun is a disc on the sky, and so is a world that comes before it, each of its true
+// size: sunSeen is the share of the sun's disc that is left showing — 1 all of it, 0 none (the world's full shadow,
+// its umbra; between, its penumbra) — so a shadow's edge is the curve and the softness the two discs make it.
+// `deep`: how far into the full shadow the place is, 0 at its edge, 1 on its axis. (For the Moon it is worked out
+// at each corner of its ground, MOON_VS, a quarter of a unit apart where the shadow's edge is some forty wide:
+// done for every point of the picture it gave the same picture, at a millisecond and a half a frame with the Moon
+// filling a large screen.)
+const ECLIPSE = `uniform vec4 u_shSun, u_shBy;   // the sun, and the world that can come before it: where each is from this world's centre, in this world's axes, and its radius (u_shBy.w 0: nowhere near, and nothing is worked out)
+uniform float u_shRed;          // how much of the red light in the full shadow is seen (see moonRed): little while any of this world is still in the sun, all of it when none is
+float sunSeen(vec3 P, out float deep){
+  vec3 s = u_shSun.xyz - P, b = u_shBy.xyz - P;
+  float rs = asin(u_shSun.w / length(s)), rb = asin(min(u_shBy.w / length(b), 1.0)), d = max(atan(length(cross(s, b)), dot(s, b)), 1e-5);   // how big each looks, and how far apart their centres are, as angles
+  deep = (rb - rs - d) / max(rb - rs, 1e-4);
+  float over = rs * rs * acos(clamp((d * d + rs * rs - rb * rb) / (2.0 * d * rs), -1.0, 1.0)) + rb * rb * acos(clamp((d * d + rb * rb - rs * rs) / (2.0 * d * rb), -1.0, 1.0))
+             - 0.5 * sqrt(max((rs + rb - d) * (d + rs - rb) * (d - rs + rb) * (d + rs + rb), 0.0));   // the part of the sun's disc the other covers: where two circles overlap
+  return clamp(1.0 - over / (3.14159265 * rs * rs), 0.0, 1.0);
+}
+// The Earth's full shadow is not black. Its air bends sunlight round into it — the light of every sunrise and sunset
+// there is, at once — and that is what the Moon is seen by in an eclipse: copper red, deepest on the shadow's axis,
+// paler and more orange toward its edge; and just inside the edge a thin grey-blue, the light that came through
+// the ozone high up, which takes the red out of it. (It is faint beside any of the sun itself: only as the last of
+// the disc goes is it seen at all.) And beside a Moon part of which is still in the sun it is not seen: the part in
+// the shadow is a dark bite out of it, as the eye and a photograph have it, and the red comes up as the last of the
+// Moon goes in (u_shRed).
+vec3 sunlight(vec3 white, vec3 P){
+  if (u_shBy.w <= 0.0) return white;
+  float deep, seen = sunSeen(P, deep), g = clamp(deep, 0.0, 1.0);
+  vec3 bent = mix(vec3(BENT_BLUE), mix(vec3(BENT_EDGE), vec3(BENT_CORE), pow(g, 0.7)), smoothstep(0.0, BENT_BAND, deep));
+  return white * seen + bent * u_shRed * pow(1.0 - seen, 6.0);
+}
+`.replace("BENT_EDGE", BENT.edge + "").replace("BENT_CORE", BENT.core + "").replace("BENT_BLUE", BENT.blue + "").replace("BENT_BAND", BENT.band.toFixed(3));
+// The Moon's ground and boulders are placed as the land's are (LAND_VS), and given their sunlight: all of it, but in an eclipse.
+const MOON_VS = `attribute vec3 a_p; attribute vec3 a_n; attribute float a_d; attribute vec4 a_k;
+varying vec3 v_P; varying vec3 v_n; varying vec3 v_w; varying float v_d; varying vec4 v_k; varying vec3 v_sun;
+uniform float u_tall;
+` + WORLD + HEAD + ECLIPSE + `void main(){
+  vec3 e, n;
+  v_P = onGlobe(vec3(a_p.x, u_sea + (a_p.y - u_sea) * u_tall, a_p.z), e, n);
+  v_n = e * a_n.x + normalize(v_P) * a_n.y + n * a_n.z; v_w = a_p; v_d = a_d; v_k = a_k;
+  v_sun = sunlight(vec3(1.60, 1.52, 1.40), v_P);
+  gl_Position = project((v_P - u_eye) * u_cam);
+}`;
+const MOON_FS = `precision highp float;
+varying vec3 v_P; varying vec3 v_n; varying vec3 v_w; varying float v_d; varying vec4 v_k; varying vec3 v_sun;
+uniform float u_through;   // by day, in the planet's air: how far the unlit part is seen through (the lit air before it is all there is to see); 0 by night, in space, and in an eclipse of the sun
+uniform sampler2D u_moonTex; uniform float u_realMoon, u_far; uniform vec3 u_tint, u_glow;   // the real Moon's picture (its brightness in the blue), and whether there is one; how far off it is seen from (0 near, 1 far); and what the planet's air does to it, seen through that: a slight warmth when it is very low at dusk, and a little of the sky's light added in front of it
+` + WORLD + REAL + `void main(){
+  vec3 up = normalize(v_P), n = normalize(v_n), q = v_P;
+  float h = v_w.y - u_sea, close = 1.0 / (1.0 + 0.004 * dot(v_P - u_eye, v_P - u_eye)), rock = v_k.w, steep = 1.0 - dot(n, up);
+  // close to, the dust is rough: small pits and stones, as slopes in the light
+  if (close > 0.02 && rock < 0.5) {
+    vec3 e1 = normalize(cross(up, vec3(0.31, 0.83, 0.46))), e2 = cross(up, e1);
+    float a0 = noise3(q * 5.0) + 0.5 * noise3(q * 19.0), ax = noise3((q + e1 * 0.05) * 5.0) + 0.5 * noise3((q + e1 * 0.014) * 19.0), ay = noise3((q + e2 * 0.05) * 5.0) + 0.5 * noise3((q + e2 * 0.014) * 19.0);
+    n = normalize(n - close * (e1 * (ax - a0) + e2 * (ay - a0)) * 0.8);
+  }
+  float tone = 0.88 + 0.22 * (noise3(q * 0.9) - 0.5) + 0.20 * (noise3(q * 3.3 + 7.0) - 0.5) + close * (0.16 * (noise3(q * 13.0) - 0.5) + 0.12 * (noise3(q * 47.0) - 0.5));
+  vec3 alb = mix(vec3(0.80, 0.78, 0.74) * 0.50, vec3(0.62, 0.65, 0.72) * 0.19, v_k.y) * tone * (0.84 + 0.22 * smoothstep(-0.6, 1.6, h));
+  alb *= 1.0 + 0.40 * smoothstep(0.10, 0.45, steep);        // bare rock on the steep places: paler than the dust
+  alb *= (1.0 + 0.55 * v_d * v_d) * (1.0 - 0.42 * smoothstep(0.0, 0.7, v_k.x));   // craters: bright rims of thrown-out dust, dark floors
+  alb = mix(alb, vec3(0.66, 0.65, 0.62) * tone, 0.62 * v_k.z);                    // and the rays of the young ones
+  if (u_realMoon > 0.5) {                              // the real Moon: as bright, place by place, as the real one is — dark seas, pale highlands, the rays of Tycho
+    float a = texture2D(u_moonTex, realUv(v_w.xz)).b;
+    alb = mix(vec3(0.60, 0.63, 0.70), vec3(0.82, 0.80, 0.76), smoothstep(0.30, 0.62, a)) * (0.05 + 0.62 * a * a + 0.10 * a) * mix(tone, 1.0, u_far);
+    alb *= 1.0 + (1.0 - u_far) * (0.30 * smoothstep(0.10, 0.45, steep) + 0.30 * v_d * v_d - 0.25 * smoothstep(0.0, 0.7, v_k.x));
+  }
+  alb = mix(alb, mix(vec3(0.34, 0.33, 0.32), vec3(0.20, 0.21, 0.23), v_k.y) * (0.8 + 0.5 * noise3(q * 9.0)), rock);
+  n = normalize(n + (n - up * dot(n, up)) * mix(1.2, 0.0, rock) * (1.0 - u_far));   // (close to, the lie of the land is told a little larger than life, as low light tells it)
+  { float ny = dot(n, up); vec3 g = (n - up * ny) / max(ny, 0.05) * (u_realMoon > 0.5 ? ${(MOON_WAS / MOON_TALL).toFixed(4)} : 1.0);   // (the real Moon's slope here as it was drawn at MOON_WAS: the far Moon is shaded as it was then)
+    n = normalize(mix(n, up + g / sqrt(1.0 + dot(g, g)) * 0.22, u_far)); }                   // (from far off it is a smooth ball, its relief only a soft shading where the light is low)
+  float sun = mix(max(dot(n, u_sun), 0.0), pow(max(dot(n, u_sun), 0.0), 0.62), u_far) * smoothstep(-0.03, 0.05, dot(up, u_sun));
+  vec3 col = alb * (v_sun * sun + 0.012 + vec3(0.05, 0.075, 0.12) * max(dot(n, u_other), 0.0) * (0.5 + 0.5 * dot(u_other, -u_sun)) + lamp(v_P, n));   // (v_sun: the sun's light here — all of it, but in an eclipse)
+  float lit = smoothstep(0.0, 0.50, sun * max(v_sun.r, max(v_sun.g, v_sun.b))) * step(0.0, dot(up, u_eye - v_P));   // (how well the sun is on the place: where it barely is, the place is no brighter than the sky, and is not seen against it either. And the far side of the ball, which the near side hid when it was solid, is not to show through it)
+  gl_FragColor = vec4(show(col) * u_tint + u_glow, 1.0 - u_through * (1.0 - lit));
+}`;
+// The shadows the land itself throws when the sun is low: a peak's across a plain, a crater wall's across its floor.
+// They are found at the ground's corners, not at each pixel (which was tried: ten looks at the heights for every pixel
+// of the Moon cost two to three thousandths of a second a frame close to the ground). At a corner the sun's ray is
+// followed out over the world's own picture of its heights (the real ones: twelve looks, each farther than the last, as
+// far as the highest ground could reach; round the globe and across the edges of the maps, landHigh finding the face
+// it is over, so no shadow stops at one), and what is kept is how clear of the land the ray passes: the least, over
+// the looks, of its height over the ground for each unit it has gone — the tangent of the angle by which the sun
+// clears the land's skyline that way; under nought, the land is in the way. That number is laid across each triangle
+// and the shadow's edge drawn where it crosses nought: a sharp edge, straight across each triangle, as everything
+// here is faceted. Only what the real data holds throws these; the small craters and the boulders throw their own.
+// (Fine ground slides its number to the coarser ground's with its shape — the coarser triangle's three corners are
+// looked from as well — so a shadow's edge does not step where fine ground meets coarse.)
+const MOON_REAL_TOP = 10200 * MOON_UP;   // the highest the Moon's real ground stands (its data's highest point is 10,128 m)
+let landShadows = 1;                     // (a test may ask for the ground without them)
+// Light thrown back into the Moon's shadows by the sunlit ground about them (a crater's wall that faces away from the
+// sun looks at the wall the sun is full on). OFF: 0. It has not been asked for; 0.12 is the strength it was tried
+// and pictured at. With it off the shader is, to the letter, without it.
+const BOUNCE = 0;
+const VTF = gl.getParameter(gl.MAX_VERTEX_TEXTURE_IMAGE_UNITS) > 0;   // can a vertex shader read a picture? (where not, the land throws no shadows)
+// landClearGlsl(o): that search, as a chunk for any world's vertex shader (the Moon's own, below; the other planets take
+// it through /planets.js's tools). It declares `uniform highp sampler2D <tex>` (the world's heights as /terrain.js
+// lays them: six faces side by side, o.cells cells to a face's edge, metres + 12000 in R and G) and `uniform vec4
+// <land>` (units to a metre of the real thing; the highest its real ground stands, in units; whether these shadows
+// are wanted, 1; and the metres its datum lies over the picture's), and defines `float <name>(vec3 up, vec3 sun)`:
+// how clear of the land the sun's ray from that place passes, -0.1 to 0.1, under nought in shadow. up and sun: unit
+// vectors in the picture's own axes (those terrain's height(x, y, z) is asked in) — or, with o.mirror, in the axes
+// of a world drawn as in a mirror, z for -z, as the Earth and the Moon are here (see realUv). reach, first, grow:
+// how far it looks, in units, where its first look is, and how much further each next one (o.looks of them).
+function landClearGlsl(o){
+  o = o || {};
+  const name = o.name || "landClear", tex = o.tex || "u_moonTex", land = o.land || "u_land", n = o.cells || 384, high = name + "High";
+  const fl = v => Number.isInteger(v) ? v.toFixed(1) : String(v), reach = fl(o.reach || 5.2), first = fl(o.first || 0.16), grow = fl(o.grow || 1.37), looks = o.looks || 12, span = fl(o.span || 0.1), lift = fl(o.lift || 0.004);   // (span: the clearance kept, each way; lift: how far over the ground the ray begins)
+  if (!VTF) return `float ${name}(vec3 up, vec3 sun){ return ${span}; }\n`;
+  return `uniform highp sampler2D ${tex};
+uniform vec4 ${land};
+float ${high}(vec3 D){
+  vec3 a = abs(D), l; float f;
+` + [[0, 1, "x"], [2, 3, "y"], [4, 5, "z"]].map(([fp, fm, ax], k) => {
+    const one = f => `{ f = ${f}.0; l = vec3(${[0, 1, 2].map(i => "dot(D, vec3(" + FACES[f][i].map(v => v.toFixed(1)).join(", ") + "))").join(", ")}); }`;
+    return `  ${k ? "else " : ""}${k === 0 ? "if (a.x >= a.y && a.x >= a.z) " : k === 1 ? "if (a.y >= a.z) " : ""}{ if (D.${ax} > 0.0) ${one(fp)} else ${one(fm)} }\n`;
+  }).join("") + `  vec2 st = clamp(atan(l.xy / l.z) / 1.5707963 + 0.5, 0.0, 1.0);   // (where in that face's picture: as realUv has it)
+` + (o.mirror ? `  if (f < 1.5) st.x = 1.0 - st.x; else if (f < 3.5) st.y = 1.0 - st.y; else { st.x = 1.0 - st.x; f = 9.0 - f; }
+` : "") + `  vec4 t = texture2D(${tex}, (vec2(f * ${fl(n + 1)} + st.x * ${fl(n)}, st.y * ${fl(n)}) + 0.5) / vec2(${fl(6 * (n + 1))}, ${fl(n + 1)}));
+  return (t.r * 65280.0 + t.g * 255.0 - 12000.0 - ${land}.w) * ${land}.x;
+}
+float ${name}(vec3 up, vec3 sun){
+  float su = dot(up, sun);
+  if (${land}.z < 0.5 || su > 0.55 || su < -0.06) return ${span};
+  float h0 = ${high}(up) + ${lift}, far = min((${land}.y - h0) / max(su, 0.02), ${reach}), t = ${first}, s = ${span};
+  vec3 O = up * (u_R + h0);
+  for (int i = 0; i < ${looks}; i++) {
+    if (t > far || s < -${span}) break;
+    vec3 Q = O + sun * t;
+    s = min(s, (length(Q) - u_R - ${high}(Q)) / t);
+    t *= ${grow};
+  }
+  return max(s, -${span});   // (kept between a span each way, a tenth unless said: so that between a corner in shadow and one out of it the edge falls half way, not by how deep in or how far out they are)
+}
+`;
+}
+const LAND_CLEAR = landClearGlsl({ mirror: true, span: 0.1 * MOON_TALL / MOON_WAS, lift: 0.004 * MOON_TALL / MOON_WAS });   // (a tenth and 0.004 were for the Moon MOON_WAS times tall)
+// The Moon's ground close to, once /airless.js is in (which see): the same real brightness and the same sunlight,
+// and on them the craters the real map is too coarse to hold — each a facet's tilt, a shadow of its own rim, a tone —
+// lit as dust with no air over it is: as bright seen aslant as seen square on (so a slope does not darken toward
+// its edge), brighter still looking straight down-sun (every grain hides its own shadow), and black in shadow but
+// for the Earth's light and a little of the sun's thrown back off the ground about. All of that is close to: from
+// far off (u_far 1) this is MOON_FS to the last bit.
+// Its vertices are MOON_VS's, with one thing more: the ground near the ship is drawn again finer (buildTile), and each
+// corner of that finer ground knows where the coarser ground it lies in would have put it (a_c: that ground's normal
+// and height). Out toward the edge of what is drawn fine a corner slides to the coarser ground's place, so the fine
+// ground meets the coarse with no step and nothing ever jumps. (Where the fine ground lies the coarse is not drawn:
+// see cutGrid, which leaves it out of what is sent to be drawn. The shader leaves nothing out: one that does cannot be
+// hidden behind nearer ground without being worked out, and all the Moon's ground would pay for it.)
+const moonVs = `attribute vec3 a_p; attribute vec3 a_n; attribute float a_d; attribute vec4 a_k; attribute vec4 a_c;
+varying vec3 v_P; varying vec3 v_n; varying vec3 v_w; varying vec2 v_d; varying vec4 v_k; varying vec3 v_sun;
+uniform float u_tall;
+uniform vec4 u_fine;        // the middle of this ring of fine ground, which lies a little ahead of the ship (the way to it from the world's centre); and how far round it this ground is drawn fine (0: this is not the fine ground)
+uniform float u_cell;       // fine ground: how wide the cells of the coarser ground it lies on are
+` + WORLD + HEAD + ECLIPSE + LAND_CLEAR + `void main(){
+  bool rock = a_k.w > 0.5;                              // (a boulder: a_c is its foot, and it is drawn growing out of that as the fine ground it lies on comes)
+  vec3 e, n, at = rock ? a_c.xyz : a_p, dir = onGlobe(vec3(at.x, u_sea, at.z), e, n) / u_R;
+  float far = length(dir - u_fine.xyz) * u_R, f = u_fine.w > 0.0 ? smoothstep(0.60 * u_fine.w, 0.82 * u_fine.w, far) : 0.0, y = mix(a_p.y, a_c.w, f);
+  vec3 nn = mix(a_n, a_c.xyz, f);
+  if (rock) {
+    float by = 1.0 - smoothstep(0.30, 0.75, length(dir * (u_R + a_c.y - u_sea) - u_eye));   // (the camera right up against it: it sinks into its foot, and is not a wall of flat grey across the picture)
+    at = mix(a_p, a_c.xyz, max(f, by)); dir = onGlobe(vec3(at.x, u_sea, at.z), e, n) / u_R; y = at.y; nn = a_n;
+  }
+  v_P = dir * (u_R + (y - u_sea) * u_tall);
+  // Fine ground is built in whole tiles, which run on past the ring that is wanted, and out there it has wholly taken
+  // the coarser ground's shape and that ground is drawn too (cutGrid leaves a coarser cell out only where all of it
+  // is inside the ring): one surface, drawn and lit twice. So a corner of fine ground that far out — past the ring's
+  // edge by the coarser cell and a half cutGrid allows, and by one more cell's width across, so that all of every
+  // triangle it belongs to has coarser ground drawn over it — is put deep under the ground instead, where the
+  // coarser ground hides it and what is hidden is never lit.
+  if (!rock && u_fine.w > 0.0 && far > 0.82 * u_fine.w + 3.4 * u_cell) v_P = dir * (0.9 * u_R);
+  // how clear of the land's shadows it is (a boulder: where it stands); fine ground's slides to the coarser ground's, as its shape does
+  float clear = f < 1.0 || rock ? landClear(dir, u_sun) : 0.0;
+  if (f > 0.0 && !rock) {
+    vec2 g = vec2(at.x - u_faceX, at.z) / u_cell, i = floor(g + 1e-4), uv = clamp(g - i, 0.0, 1.0); bool low = uv.x + uv.y <= 1.0; vec3 e2, n2;
+    vec2 ca = low ? i : i + 1.0; float w0 = low ? 1.0 - uv.x - uv.y : uv.x + uv.y - 1.0, wb = low ? uv.x : 1.0 - uv.y, wc = low ? uv.y : 1.0 - uv.x;   // (the coarser ground's triangle here, and this place's share of each of its corners: as lattice has them)
+    float coarse = w0 * landClear(onGlobe(vec3(ca.x * u_cell + u_faceX, u_sea, ca.y * u_cell), e2, n2) / u_R, u_sun)
+                 + wb * landClear(onGlobe(vec3((i.x + 1.0) * u_cell + u_faceX, u_sea, i.y * u_cell), e2, n2) / u_R, u_sun)
+                 + wc * landClear(onGlobe(vec3(i.x * u_cell + u_faceX, u_sea, (i.y + 1.0) * u_cell), e2, n2) / u_R, u_sun);
+    clear = mix(clear, coarse, f);
+  }
+  v_n = e * nn.x + dir * nn.y + n * nn.z; v_w = vec3(at.x - u_faceX, y, at.z); v_d = vec2(a_d, clear); v_k = a_k;   // (v_w: the place in the map, from the middle of its own face — the faces' maps lie hundreds of units apart along x, and a place carried to each pixel as so large a number is not carried finely enough to find the smallest craters by: they shimmer)
+  v_sun = sunlight(vec3(1.60, 1.52, 1.40), v_P);
+  gl_Position = project((v_P - u_eye) * u_cam);
+}`;
+// A boulder's shadow: the boulder itself, drawn again laid flat on the ground under it along the sun's ray — each
+// corner slid down the ray to the ground's plane there (a_k: the way that ground faces) — and drawn dark over what
+// is there. Its true outline, hard-edged and as long as the sun is low; but no longer than five times the boulder's
+// size, nor than the ground about it keeps to the plane it lies on (a_c.w, found as the boulder is built), and thinning
+// to nothing toward that, since it is laid flat and the ground is only so flat.
+const SHADE_VS = `attribute vec3 a_p; attribute vec3 a_n; attribute vec4 a_k; attribute vec4 a_c;
+uniform vec4 u_fine; varying float v_a;
+` + WORLD + HEAD + `void main(){
+  vec3 e, n, C = onGlobe(a_c.xyz, e, n), up = normalize(C);
+  float far = length(up - u_fine.xyz) * u_R, f = u_fine.w > 0.0 ? smoothstep(0.60 * u_fine.w, 0.82 * u_fine.w, far) : 0.0;
+  f = max(f, 1.0 - smoothstep(0.30, 0.75, length(C - u_eye)));   // (as the boulder does, right by the camera)
+  vec3 rel = (a_p - a_c.xyz) * (1.0 - f), W = e * rel.x + up * rel.y + n * rel.z;
+  vec3 N = normalize(e * a_k.x + up * sqrt(max(1.0 - a_k.x * a_k.x - a_k.y * a_k.y, 0.05)) + n * a_k.y);
+  float h = dot(W, N), sN = dot(u_sun, N); vec3 sT = u_sun - N * sN; float lT = max(length(sT), 1e-4), cap = 5.0 * a_c.w * (1.0 - f) + 1e-5;
+  float run = min(max(h, 0.0) / max(sN, 0.02) * lT, cap);
+  vec3 P = C + W - N * (h - 0.0006) - sT / lT * run;
+  if (dot(e * a_n.x + up * a_n.y + n * a_n.z, u_sun) < 0.0) P = C;   // (only the faces turned to the sun are laid down: they cover the whole shadow once, where all its faces would cover it many times over)
+  v_a = 0.88 * smoothstep(0.0, 0.05, sN) * smoothstep(-0.03, 0.05, dot(up, u_sun)) * (1.0 - run / cap);
+  gl_Position = project((P - u_eye) * u_cam);
+}`;
+const SHADE_FS = `precision mediump float; varying float v_a; void main(){ gl_FragColor = vec4(0.0, 0.0, 0.0, v_a); }`;
+// The ship's own shadow on the ground: whether the sun's ray from a place meets the ship — its hull and engines, its
+// nose, the fins at its wingtips and its tail, each taken for a box, and its wings for the swept plates they are.
+// Sharp under a ship that is close to the ground; softer the higher it is, the sun being a disc.
+const SHIP_SHADE = `uniform vec4 u_ship; uniform mat3 u_shipAx;   // where the ship is, and whether its shadow is wanted; and its axes (a place from the ship, in the ship's own model)
+float shipBox(vec3 o, vec3 d, vec3 lo, vec3 hi){
+  vec3 a = (lo - o) / d, b = (hi - o) / d, t0 = min(a, b), t1 = max(a, b);
+  float near = max(max(t0.x, t0.y), max(t0.z, 0.0)), far = min(t1.x, min(t1.y, t1.z));
+  return 1.0 - smoothstep(0.0, 0.004 + 0.07 * near, far - near);
+}
+float shipShade(vec3 P){
+  vec3 rel = P - u_ship.xyz;
+  if (u_ship.w <= 0.0 || dot(rel, rel) > 9.0 || dot(rel, u_sun) > 0.3) return 1.0;
+  vec3 o = u_shipAx * rel, d = u_shipAx * u_sun, c = o - d * (dot(o, d) / dot(d, d));
+  if (dot(c, c) > 2.2) return 1.0;                      // (the ray passes clear of all of it: most of the ground does)
+  d += step(abs(d), vec3(1e-4)) * 2e-4;
+  float lit = shipBox(o, d, vec3(-0.36, -0.11, -0.87), vec3(0.36, 0.12, 0.27)) * shipBox(o, d, vec3(-0.11, -0.06, 0.27), vec3(0.11, 0.19, 1.12));
+  lit *= shipBox(o, d, vec3(0.94, -0.215, -0.50), vec3(1.06, 0.085, -0.12)) * shipBox(o, d, vec3(-1.06, -0.215, -0.50), vec3(-0.94, 0.085, -0.12));
+  lit *= shipBox(o, d, vec3(0.25, 0.08, -0.80), vec3(0.37, 0.335, -0.40)) * shipBox(o, d, vec3(-0.37, 0.08, -0.80), vec3(-0.25, 0.335, -0.40));
+  float t = (-0.03 - o.y) / d.y;                        // its wings: where the ray crosses their plane
+  if (t > 0.0) { vec3 h = o + d * t; float ax = abs(h.x), u = (ax - 0.30) / 0.67;
+    lit *= 1.0 - smoothstep(0.0, 0.03 + 0.7 * t, min(min(ax - 0.30, 0.97 - ax), min(h.z + 0.50 - 0.05 * u, 0.25 - 0.40 * u - h.z))); }
+  return lit;
+}
+`;
+const moonFs = fx => FS_HEAD + `varying vec3 v_P; varying vec3 v_n; varying vec3 v_w; varying vec2 v_d; varying vec4 v_k; varying vec3 v_sun;
+uniform highp sampler2D u_moonTex; uniform float u_far; uniform vec3 u_tint, u_glow;
+uniform float u_through;   // by day, in the planet's air: how far the unlit part is seen through (the lit air before it is all there is to see); 0 by night, in space, and in an eclipse of the sun
+uniform vec4 u_land;
+` + WORLD + REAL + fx.glsl + SHIP_SHADE + `void main(){
+  vec3 up = normalize(v_P), nb = normalize(v_n), q = v_P, V = u_eye - v_P;
+  float dist = length(V), near = 1.0 - u_far, rock = v_k.w, steep = 1.0 - dot(nb, up);
+  V /= dist;
+  vec2 m = v_w.xz;                                      // (the place in its face's map, from the face's middle: see moonVs)
+  ${FINE ? "vec2 mx = dFdx(m), my = dFdy(m); float px = sqrt(max(dot(mx, mx), dot(my, my)));" : "float px = dist * 0.0016 / max(dot(V, up), 0.2);"}
+  if (rock < 0.5) axBegin(m, px, nb, up, u_sun); else axNone(nb);
+  float a = texture2D(u_moonTex, realUv(vec2(v_w.x + u_faceX, v_w.z))).b, tone = u_far < 1.0 ? 0.88 + 0.22 * (noise3(q * 0.9) - 0.5) + 0.20 * (noise3(q * 3.3 + 7.0) - 0.5) : 1.0;
+  vec3 alb = mix(vec3(0.60, 0.63, 0.70), vec3(0.82, 0.80, 0.76), smoothstep(0.30, 0.62, a)) * (0.05 + 0.62 * a * a + 0.10 * a) * mix(tone, 1.0, u_far);
+  alb *= (1.0 + near * (0.30 * smoothstep(0.10, 0.45, steep) + 0.30 * v_d.x * v_d.x - 0.25 * smoothstep(0.0, 0.7, v_k.x))) * AX_alb;
+  if (rock > 0.0) alb = mix(alb, mix(vec3(0.60, 0.63, 0.70), vec3(0.82, 0.80, 0.76), smoothstep(0.30, 0.62, a)) * (0.05 + 0.62 * a * a + 0.10 * a) * (0.80 + 0.30 * noise3(q * 9.0)), rock);   // (a boulder is the ground's own stone: as bright as the dust it lies in, a little more or less — it is its faces and its shadow that show it)
+  vec3 n = normalize(AX_n + (nb - up * dot(nb, up)) * mix(1.2, 0.0, rock) * near);   // (close to, the lie of the land is told a little larger than life, as low light tells it)
+  { float ny = dot(n, up); vec3 g = (n - up * ny) / max(ny, 0.05) * ${(MOON_WAS / MOON_TALL).toFixed(4)};   // (the slope here as it was drawn at MOON_WAS: the far Moon is shaded as it was then)
+    n = normalize(mix(n, up + g / sqrt(1.0 + dot(g, g)) * 0.22, u_far)); }                    // (from far off it is a smooth ball, its relief only a soft shading where the light is low)
+  float mu0 = max(dot(n, u_sun), 0.0), mu = max(dot(n, V), 0.0), day = smoothstep(-0.03, 0.05, dot(up, u_sun));
+  float lunar = mix(mu0, min(2.0 * mu0 / (mu0 + mu + 0.001), 1.35), 0.45) * (1.0 + 0.5 * exp(-7.0 * sqrt(max(2.0 - 2.0 * dot(V, u_sun), 0.0))));
+  float direct = lunar * AX_lit;
+  // the land's own shadows: where the number its corners carry (how clear of the land the sun's ray is: see landClear) crosses nought, sharp to a pixel or two
+  // (under a high sun what shadows are left are slivers at the foot of the steepest ground, which sharp and black read as cracks: from a sun 22 degrees up they pale, and by 33 are gone, which is where the corners stop looking for them)
+  float land = u_land.z > 0.5 ? mix(clamp(v_d.y / ${FINE ? "max(" + (0.006 * MOON_TALL / MOON_WAS).toFixed(5) + ", 1.5 * fwidth(v_d.y))" : (0.02 * MOON_TALL / MOON_WAS).toFixed(5)} + 0.5, 0.0, 1.0), 1.0, smoothstep(0.38, 0.55, dot(up, u_sun))) : 1.0;
+  if (direct > 0.002) direct *= shipShade(v_P) * mix(1.0, land, near);
+${BOUNCE ? `  vec3 sh = u_sun - up * dot(up, u_sun);   // (light thrown back into shadow by the sunlit ground about it: most on a face turned from the sun, which looks at ground the sun is full on; less in a mountain's shadow, where the lit ground is far off)
+  float bounce = ${BOUNCE.toFixed(3)} * (0.25 + 0.75 * clamp(-2.5 * dot(n, sh) / max(length(sh), 0.05), 0.0, 1.0)) * smoothstep(0.0, 0.25, dot(up, u_sun)) * (1.0 - smoothstep(0.0, 0.25, direct)) * mix(0.35, 1.0, land);
+` : ""}  float sun = mix(direct + 0.04 * (0.3 + 0.7 * max(dot(up, u_sun), 0.0))${BOUNCE ? " + bounce" : ""}, pow(mu0, 0.62), u_far) * day;
+  vec3 col = alb * (v_sun * sun + 0.012 + vec3(0.05, 0.075, 0.12) * max(dot(n, u_other), 0.0) * (0.5 + 0.5 * dot(u_other, -u_sun)) + lamp(v_P, n));   // (v_sun: the sun's light here — all of it, but in an eclipse)
+  float lit = smoothstep(0.0, 0.50, sun * max(v_sun.r, max(v_sun.g, v_sun.b))) * step(0.0, dot(up, u_eye - v_P));
+  gl_FragColor = vec4(show(col) * u_tint + u_glow, 1.0 - u_through * (1.0 - lit));
+}`;
+// Palms, banana, shrubs, broad crowns, conifers and stones: each a shape of the library (a_p, a_n, a_c, a_b, a_a: see
+// leaf) drawn where one plant stands — a_i: its foot in the map, and its size; a_j: which way it is turned, how
+// light or dark its leaves are, one thing more (what colour its flowers, or how much snow lies on it), and a
+// number of its own. a_b: how far the wind carries a corner (a tree's sway: the whole plant bends from
+// its foot, more the higher up, and rocks), and how much it flutters besides.
+// Far off there are fewer of them (u_thin: from where, to where, and the share left there): a plant whose own
+// number is over the share kept at its distance is not there, and one that is near that share is small — it
+// sinks into the ground as the ship leaves it and grows out of it as the ship comes, and none appears at once.
+const PLANT_VS = `attribute vec3 a_p; attribute vec3 a_n; attribute vec3 a_c; attribute vec3 a_b; attribute vec4 a_a; attribute vec4 a_i; attribute vec4 a_j;
+uniform vec3 u_thin;
+uniform vec4 u_form;        // the shape being drawn, at size 1: how far out from its stem it reaches, how high its leaves begin, how high it ends; and 1 if it is a tree that stands leafless where snow lies
+uniform float u_hush;       // how much of the leaves' mottle is hidden: none with the eye at rest, all of it with the eye moving (see FLOW, at the plants' draw)
+uniform vec2 u_near;        // detail: none beyond this distance, and all of it once so much nearer (1 over that)
+varying vec3 v_c; varying vec4 v_t;
+` + WORLD + HEAD + SHADOWS_VS + `void main(){
+  vec3 foot = a_i.xyz, e, n, at = onGlobe(foot, e, n), up = normalize(at);
+  float dist = length(at - u_eye), keep = mix(1.0, u_thin.z, smoothstep(u_thin.x, u_thin.y, dist)), there = clamp((keep - a_j.w) / 0.06, 0.0, 1.0);
+  v_c = vec3(0.0); v_t = vec4(0.0); gl_Position = vec4(0.0, 0.0, 2.0, 1.0);    // (not there: outside the view)
+  if (there <= 0.0) return;
+  float ct = cos(a_j.x), st = sin(a_j.x), size = a_i.w * there * (2.0 - there);
+  // How much of itself it shows (see leaf): its detail grows from where it comes from, rank by rank, as the ship
+  // comes near; the plain form that stood for it draws in under it and darkens; its flowers ride out on it.
+  float lvl = clamp((u_near.x - dist) * u_near.y, 0.0, 1.0), dim = 1.0;
+  vec3 Q = a_p;
+  if (a_a.w > 2.5 && a_a.w < 3.5) Q = mix(a_a.xyz, a_p, smoothstep(0.2, 0.4, lvl));
+  else if (a_b.z > 0.0) { float gr = clamp((lvl - a_b.z) * 5.0 + 1.0, 0.0, 1.0); if (gr <= 0.0) return; Q = mix(a_a.xyz, a_p, gr * gr * (3.0 - 2.0 * gr)); }
+  else if (a_b.z < 0.0) { float in_ = smoothstep(0.25, 0.55, lvl); Q = mix(a_p, a_a.xyz, -a_b.z * in_); dim = 1.0 - 0.45 * in_; if (a_a.w > 4.5) Q = mix(Q, a_a.xyz, smoothstep(0.45, 0.62, lvl)); }   // (…and a lump that stood for a mass of leaf goes to nothing inside it, once the mass is full grown)
+  // The camera is never inside a plant, and none hides the ship where it stands. A plant the eye comes into is made
+  // smaller, whole (never a corner of it alone: it stays a tree, a smaller one), so that its crown stops just short of
+  // the eye: by how near its stem the eye is against how far out it reaches (u_form), while the eye is at the height
+  // its leaves stand (for the line below: the line, where it passes within the crown's reach of the stem); and any plant whose stem the eye all but touches (0.12 units; gone at 0.03) likewise. In flight
+  // that is all: a tree between the eye and the ship stands as it is, and the ship passes behind it. With the ship
+  // standing or rolling slowly (under 0.25 units a second; not at all from 0.75: its speed is read off its own track)
+  // the same holds for the whole line from the eye most of the way to the ship: a ship at rest is not left behind a tree.
+  {
+    vec3 he = u_eye - at, hs = u_wake[0].xyz - at;
+    vec2 pa = vec2(dot(he, e), dot(he, n)), ab = vec2(dot(hs, e), dot(hs, n)) - pa;   // (the eye, and from it to the ship, as the map lies, from the plant's foot)
+    float slow = 1.0 - smoothstep(0.25, 0.75, length(u_wake[1].xyz - u_wake[2].xyz) / 0.15);
+    float run = max(dot(ab, ab), 1e-6), t = clamp(dot(-pa, ab) / run, 0.0, 0.9 * slow), d = length(pa + ab * t), reach = u_form.x * a_i.w + 0.02;   // (how near that line comes to its stem)
+    float eh = mix(dot(he, up), dot(hs, up), t), in_ = mix(dot(he, up), dot(hs, up), max(t - sqrt(max(reach * reach - d * d, 0.0) / run), 0.0));   // (how high the line is there, and where it comes within the crown's reach)
+    float over = smoothstep(u_form.z * a_i.w + 0.04, u_form.z * a_i.w + 0.20, eh), among = smoothstep(u_form.y * a_i.w - 0.10, u_form.y * a_i.w - 0.02, in_) * (1.0 - over);
+    Q *= min(mix(1.0, clamp((d - 0.04) / reach, 0.0, 1.0), among), max(smoothstep(0.03, 0.12, d), over));
+  }
+  vec3 L = Q * size, N = vec3(a_n.x * ct - a_n.z * st, a_n.y, a_n.x * st + a_n.z * ct);
+  // A mass of leaf is a closed lump: the side of it turned away from the eye is never seen, and is not drawn. Judged from
+  // the plant's middle, with room to spare, so that every corner of a face is judged alike; not when the eye is close in among its masses.
+  if (a_a.w > 4.5 && dist > 1.2 * a_i.w + 0.3 && dot(e * N.x + up * N.y + n * N.z, normalize(at + up * (0.25 * a_i.w) - u_eye)) > 0.30) return;
+  vec3 P = foot + vec3(L.x * ct - L.z * st, L.y, L.x * st + L.z * ct), P0 = P;   // the corner's place in the map
+  float bend = a_b.x * size, flut = a_b.y;
+  float g = gust(foot.xz), rock = sin(u_time * 1.3 + foot.x * 3.1 + foot.z * 1.7);
+  P.xz += WIND * (bend * (0.30 + 0.70 * g) * (0.86 + 0.14 * rock));
+  P.xz += WIND * (flut * 0.010 * sin(u_time * 3.1 + P0.x * 40.0 + P0.z * 33.0) * (0.4 + 0.6 * g));
+  P.y  += flut * 0.007 * sin(u_time * 2.3 + P0.x * 29.0 + P0.z * 17.0) * (0.4 + 0.6 * g) - bend * 0.25 * g;
+  // the ship going by: thrown over away from it, and thrashing
+  vec2 blown = wash(at + up * (P0.y - foot.y), e, n);
+  float whole = 1.1 * bend, leaves = 0.03 * flut;                               // the plant as a whole, from its foot; and its leaves besides
+  P.xz += blown * (whole + leaves) + vec2(-blown.y, blown.x) * (0.35 * whole * sin(u_time * 17.0 + foot.x * 31.0 + foot.z * 17.0) + 0.6 * leaves * sin(u_time * 23.0 + P0.x * 60.0 + P0.y * 90.0));
+  P.y  -= 0.45 * whole * length(blown);
+  vec3 W = at + e * (P.x - foot.x) + up * (P.y - foot.y) + n * (P.z - foot.z), rel = W - u_eye, view = normalize(rel);
+  ECL = sunLeft(at);
+  daylight(up);
+  SUNC *= sunThrough(at) * ridgeShade(at);
+  AMBC += lamp(W, e * N.x + up * N.y + n * N.z);     // (the ship's lamps)
+  float facing = dot(e * N.x + up * N.y + n * N.z, LDIR);
+  float winter = u_form.w * smoothstep(0.25, 0.60, a_j.z) * step(0.05, flut);   // a leaf of a tree that stands leafless where snow lies, and how much lies there
+  if (winter > 0.0 && a_a.w > 4.5 && fract(sin(dot(a_n, vec3(39.346, 11.135, 83.155)) + a_j.w * 91.0) * 24634.6345) < 0.38 * winter) return;   // (…and its crown airy: about three faces in eight of its masses are not there)
+  float through = pow(max(dot(view, LDIR), 0.0), 3.0) * flut * (1.0 - winter);  // leaves glow with the sun behind them
+  vec3 light = AMBC * (0.70 + 0.30 * N.y) + SUNC * (0.18 + 0.50 * abs(facing) + 0.35 * max(facing, 0.0) + 0.9 * through);
+  vec3 col = a_c * dim;
+  if (a_a.w > 3.5 && a_a.w < 4.5) col = mix(col, vec3(0.80, 0.84, 0.90), 0.8 * step(fract(sin(dot(a_n, vec3(12.9898, 78.233, 37.719)) + a_j.w * 37.0) * 43758.5453), a_j.z * (0.25 + 0.95 * max(a_n.y, 0.0)) * mix(0.40, 1.0, smoothstep(0.15, 0.85, a_p.y / max(u_form.z, 0.01)))));   // snow lying on its needles: on this face or that, more of them the more lies, the upward ones first; thick at its top, thinning down it
+  else if (a_a.w > 2.5 && a_a.w < 3.5) col *= a_j.z < 0.5 ? vec3(0.86, 0.04, 0.05) : a_j.z < 1.5 ? vec3(0.90, 0.26, 0.34) : a_j.z < 2.5 ? vec3(0.74, 0.035, 0.40) : a_j.z < 3.5 ? vec3(0.92, 0.36, 0.06) : vec3(0.90, 0.88, 0.80);   // its flowers: hibiscus red and pink; bougainvillea magenta and orange; plumeria white
+  else if (flut > 0.05) {
+    col *= 0.86 + 0.28 * a_j.y;                                                 // its leaves, lighter or darker than its neighbours'
+    if (winter > 0.0) {                                                         // on snow: no leaves, its crown the pale haze of its frosted twigs, with snow lying on them as on the conifers' needles
+      col = mix(col, vec3(0.185, 0.160, 0.160) * (0.80 + 0.40 * a_j.y) * dim, winter);
+      col = mix(col, vec3(0.80, 0.84, 0.90), 0.8 * winter * step(fract(sin(dot(a_n, vec3(12.9898, 78.233, 37.719)) + a_j.w * 37.0) * 43758.5453), 0.15 + 0.80 * max(a_n.y, 0.0)));
+    }
+  }
+  v_c = haze(show(col * light), W, rel);
+  { vec3 M = Q * a_i.w + vec3(7.0, 3.0, 5.0) * fract(foot.x * 3.7 + foot.z * 2.3), an = abs(a_n);   // (where on the plant, for its leaves' mottle: no two plants' alike; seen along the axis the face most faces, so that no face has it edge on and in stripes)
+    // …and how much of the mottle is seen: all of it with the eye at rest, none with the eye moving (a crown passing at cruise goes further in a frame than a fleck is wide: every pixel
+    // of it would be another fleck each frame). One number for every leaf in the picture, so that it comes and goes as one, never crown by crown.
+    v_t = vec4(an.y >= an.x && an.y >= an.z ? M.xz : an.x >= an.z ? M.zy : M.xy, u_hush, flut); }
+  gl_Position = project(rel * u_cam);
+}`;
+// Grass: blades, leaning and rocking with the wind. Each is one of a sod's (see SOD),
+// set on its cell of ground: a_b — where in the cell, its rank, a number of its own; a_c — which corner of the blade,
+// and two numbers more; a_o — the cell's corner and size, and whether it is the real land's; a_h — the cell's four
+// heights; a_n — how thickly grass stands at its four corners; a_k — how long its blades are, how much has run to
+// seed, and (an island's) how much canopy shades it and how far inland of its turf's edge it is.
+// How many blades stand goes by distance (u_lod: see SWARD): a blade whose rank is over the share shown is not
+// there, and grows out of the ground as the share reaches it; the fewer that stand the wider each is, so that the
+// grass covers its ground as well from far as from near. And a blade is the colour of the ground it stands on, as
+// the ground's own shader would have it there, darker at its foot and lighter at its tip: far off, where few stand,
+// they are the ground's colour altogether, and so are never seen to end.
+const VTEX = gl.getParameter(gl.MAX_VERTEX_TEXTURE_IMAGE_UNITS) >= 6;   // (the real land's grass asks six of the Earth's pictures what its ground is: where a vertex shader cannot, it is not drawn)
+const GRASS_VS = `attribute vec4 a_b; attribute vec4 a_c; attribute vec4 a_o; attribute vec4 a_h; attribute vec4 a_n; attribute vec4 a_k;
+uniform vec4 u_lod;         // within this distance every blade stands; the power by which they thin beyond; where the last fade begins, and ends
+uniform float u_rank;       // ground twice as fine has cells a quarter the size: each shows a quarter of the sod (4)
+uniform vec4 u_meadow;      // a lush meadow: its middle, from the planet's centre, and how far it reaches at full (0: none); it fades over one unit more
+uniform float u_pass;       // 1: the second sod, laid over the first in a meadow near the eye
+uniform float u_blowOn;     // the engines' blow on the grass (see BLOW): 0 and none of what follows is worked out
+uniform vec4 u_ship;        // the point on the ground under the ship, from the planet's centre; and how hard its lift engines blow there
+uniform vec4 u_jet;         // the way its main engines' wash runs along the ground (backward from it); and how hard
+uniform vec4 u_pressAt;     // where it stands, or last stood; and how much the grass under it is still pressed
+uniform vec4 u_ring[6];     // gusts running out over the grass: where each began; and how far it has run
+uniform vec2 u_ringK[6];    // …how strong each still is (0: none), and one over its width
+uniform float u_ripple;     // 1; 0 where the visitor has asked for less motion
+uniform vec4 u_front;       // how far the lift engines' bloom has spread from under the ship, and how strong its edge still is; the same for the main engines' fan
+uniform float u_slow;       // 1 about a ship standing or barely moving, when the wash that follows a ship in flight gives way to its engines' own
+varying vec3 v_c;
+` + WORLD + HEAD + REAL + SHADOWS_VS + `uniform sampler2D u_earth, u_biome, u_detail, u_lights, u_waters; uniform float u_life, u_tint, u_lit;
+#define ramp(a, b, x) clamp(((x) - (a)) / ((b) - (a)), 0.0, 1.0)
+` + LIGHTS_GLSL + RIVERS_GLSL + COUNTRY_GLSL + `void main(){
+  float size = a_o.z, t = a_c.y;
+  vec2 own = vec2(hash(a_o.xy * 13.7 + 2.3 + 5.1 * u_pass), hash(a_o.yx * 9.1 + 7.9 + 3.3 * u_pass)), uv = fract(a_b.xy + own), rr = fract(a_c.zw + own.yx * 7.0);   // (every cell lays the sod its own way round)
+  float tx = uv.x, tz = uv.y, lower = step(tx + tz, 1.0), turn = fract(a_b.w + own.x * 5.0);
+  float y = mix(a_h.w - (a_h.w - a_h.z) * (1.0 - tx) - (a_h.w - a_h.y) * (1.0 - tz), a_h.x + (a_h.y - a_h.x) * tx + (a_h.z - a_h.x) * tz, lower);   // on the ground as it is drawn: each cell two flat triangles
+  vec3 gn = normalize(mix(vec3(a_h.z - a_h.w, size, a_h.y - a_h.w), vec3(a_h.x - a_h.y, size, a_h.x - a_h.z), lower));   // which way that ground faces, in the map's axes
+  vec3 root = vec3(a_o.x + tx * size, y, a_o.y + tz * size), fe, fn, root3 = onGlobe(root, fe, fn), fu = normalize(root3), away = root3 - u_eye;
+  float dist = length(away), thick = mix(mix(a_n.x, a_n.y, tx), mix(a_n.z, a_n.w, tx), tz), real = a_o.w;
+  float fall = ${SWARD.grow.toFixed(5)} * pow(u_lod.x / max(dist, u_lod.x), u_lod.y), share = fall * (1.0 - smoothstep(u_lod.z, u_lod.w, dist));
+  float rich = u_meadow.w > 0.0 ? 1.0 - smoothstep(u_meadow.w, u_meadow.w + 1.0, distance(root3, u_meadow.xyz)) : 0.0;
+  if (u_pass > 0.5) share *= rich * (1.0 - smoothstep(3.0, 4.5, dist));
+  v_c = vec3(0.0); gl_Position = vec4(0.0, 0.0, 2.0, 1.0);                      // (not there: outside the view)
+  if (thick < 0.02 || a_b.z * u_rank > share) return;
+  vec3 alb; float lush = 0.6, hedge = 0.0, shade = 0.0, deep, seedy = a_k.y;
+  if (real > 0.5) {
+${VTEX ? `    // the real land: its colour as the ground's own shader has it there (COUNTRY_GLSL), the fields' facets read at the blade's root
+    float steep = 1.0 - gn.y;
+    alb = countryAt(root, fu, steep, 0.5);
+    alb = countryDrawn(alb, steep, 0.5, vec4(0.5, 0.5, 1.0, 0.5), texture2DLod(u_detail, coarse(faceLoc(root)) * 0.03125, 0.0), 1.0, 1.0, 0.02, 0.02, 0.0);
+    alb *= 1.0 + 0.30 * lieOf(fu) * mix(0.35, 1.0, ramp(6.0, 30.0, dist));
+    lush = K_g; hedge = K_hedge; shade = K_forest;
+    // and how thickly grass stands on it: by how green the place is; none on snow, sand or rock, little on ploughland or in dry country
+    // …and none with its root in water. A real lake: clear of its shore by as much as the ground's roughening of the shore can reach (0.015).
+    // A river: the ground bends it by the turf's grain, which is not to be had here, by up to 0.07 of a cell: so clear of its bank by that.
+    if (u_lit > 0.5) thick *= smoothstep(0.02, 0.07, lakeShore(realUv(root.xz)));
+    if (u_life > 0.5) { float lakesNear; thick *= smoothstep(0.075, 0.11, riverAt(root.xz, vec2(0.14 * (K_v2 - 0.5), 0.0), lakesNear)); }
+    { float bare = (1.0 - smoothstep(0.25, 0.60, K_snow)) * (1.0 - smoothstep(0.30, 0.60, K_beach)) * (1.0 - smoothstep(0.30, 0.70, K_rocky)), dry = thick / max(mix(mix(a_n.x, a_n.y, tx), mix(a_n.z, a_n.w, tx), tz), 1e-3);   // (dry: 0 in water, 1 clear of it)
+      thick *= bare * smoothstep(0.10, 0.34, lush) * (1.0 - 0.6 * K_arid) * (1.0 - 0.9 * K_tilled * (1.0 - hedge));
+      thick = mix(thick, max(thick, dry * bare), rich); hedge *= 1.0 - rich; }                // in a meadow: as thick as grass stands anywhere, whatever the country
+    if (thick < 0.03) return;
+    deep = clamp(0.30 + 0.9 * (a_k.x - 0.75) + 0.5 * (lush - 0.5), 0.0, 1.0);` : `    return;`}
+    deep = mix(deep, 1.0, rich); seedy = mix(seedy, max(seedy, 0.05), rich);
+    alb = mix(alb, dot(alb, vec3(0.30, 0.60, 0.10)) * vec3(0.38, 1.14, 0.32), 0.60 * (u_meadow.w > 0.0 ? 1.0 - smoothstep(u_meadow.w, u_meadow.w + 3.0, distance(root3, u_meadow.xyz)) : 0.0));   // a meadow's green: deeper, not yellower
+  } else {
+    deep = deepAt(root.xz);
+    alb = roughTint(root.xz, deep) * 0.79 * mix(1.0, 0.84, deep);
+    shade = a_k.z * smoothstep(0.10, 0.45, a_k.w);
+    alb = mix(alb, vec3(0.030, 0.050, 0.022), 0.6 * shade);                        // under a canopy: shade
+    seedy *= step(0.5, deep);
+  }
+  float rank = a_b.z * u_rank / thick;
+  float grow = clamp((share - rank) / (${SWARD.band.toFixed(2)} * share + 1e-5), 0.0, 1.0);
+  grow *= grow * (3.0 - 2.0 * grow);
+  if (grow <= 0.0) return;
+  float widen = inversesqrt(clamp(fall * ${(1 - 0.5 * SWARD.band).toFixed(3)}, 0.04, 1.0)), sparse = smoothstep(0.30 * u_lod.w, 0.85 * u_lod.w, dist);
+  vec3 view = vec3(dot(away, fe), dot(away, fu), dot(away, fn)) / dist;        // the way it is seen, along the map's own axes
+  // Short grass or long: long grass is three times the length, gives more to the wind, rocks more slowly, and
+  // some of it has run to seed and stands above the rest, straw at the head. A hedge is taller than either.
+  float seeded = step(1.0 - seedy, fract(turn * 7.31 + rr.x * 3.77)) * (1.0 - smoothstep(3.0, 7.0, dist));
+  float hollow = 0.0;
+  float len = mix(0.0060 + 0.0040 * rr.y, 0.0110 + 0.0080 * rr.y, deep) * mix(1.0, a_k.x, real) * (1.0 + 0.25 * seeded + 0.9 * hedge) * (0.65 + 0.35 * smoothstep(0.05, 0.5, thick)) * grow * mix(1.0, widen, 0.7);   // (the fewer that stand, far off, the taller each as well as the wider: a blade stays a few pixels of grass, not a speck)
+  float tuft = tuftAt(root.xz); len *= 1.0 + rich * (0.25 + 0.55 * tuft); hollow = rich * (1.0 - tuft);   // a meadow: taller, in tussocks
+  float yaw = turn * 6.2831853;
+  vec3 side = vec3(cos(yaw), 0.0, sin(yaw)), across = vec3(view.z, 0.0, -view.x);
+  vec2 droop = vec2(-side.z, side.x);
+  side = normalize(side + across * (dot(side, across) * 1.5));                  // turn its flat side partly to the eye
+  float g = mix(gust(root.xz), 0.5 + 0.5 * sin(dot(root.xz, WIND) * 9.0 - u_time * 2.4 + 2.0 * sin(dot(root.xz, vec2(-WIND.y, WIND.x)) * 3.0 + u_time * 0.3)), 0.35 * rich), give = mix(0.7, 1.0, deep) * (1.0 - 0.6 * hedge), press = (0.25 + 0.75 * g) * give, calm = 1.0 - smoothstep(4.0, 9.0, dist);   // (far off a blade is too thin to be seen to rock: it only leans)
+  float beat = u_time * mix(4.0, 2.8, deep) * mix(0.85 + 0.30 * turn, 1.0, rich) + 9.0 * g + 1.6 * rr.y * (1.0 - 0.8 * rich);   // (in a meadow the blades of a place rock together)
+  vec2 blown = wash(root3 + fu * len, fe, fn) * (1.0 - u_slow); float crest = 0.0, lee = 0.0;                                 // the ship going by lays it flat, away from it, and thrashing
+  vec2 blast = vec2(0.0);                                                      // …and its engines, near the ground, blow it away from under them
+  if (u_blowOn > 0.5) {
+    vec3 d3 = root3 - u_ship.xyz; vec2 d = vec2(dot(d3, fe), dot(d3, fn)); float r = length(d) + 1e-4;
+    if (r < 1.8) {
+    if (u_ship.w > 0.004) {
+    float reach = u_front.x, x0 = (r - reach) / 0.13, edge = u_front.y, b0 = bump(x0);                // the lift engines: a round bloom, hardest close in, its edge a front running out from under the ship
+    blast = (d / r) * (u_ship.w * (0.45 + 0.75 * (1.0 - smoothstep(0.05, 0.40, r))) * (1.0 - smoothstep(0.30, 1.05, r)) * (1.0 - smoothstep(reach - 0.12, reach + 0.02, r)) + 0.5 * edge * b0);
+    crest += edge * b0; lee += edge * bump(x0 + 1.7);
+    }
+    if (u_jet.w > 0.004) {
+    vec2 back = vec2(dot(u_jet.xyz, fe), dot(u_jet.xyz, fn)); float along = dot(d, back); vec2 off = d - back * along;
+    float reachM = u_front.z, wide = 1.0 - smoothstep(0.08 + 0.30 * along, 0.20 + 0.50 * along, length(off)), xm = (along - reachM) / 0.14, edgeM = u_front.w * wide;
+    float fan = u_jet.w * smoothstep(-0.02, 0.10, along) * (1.0 - smoothstep(0.45, 1.5, along)) * wide * (1.0 - smoothstep(reachM - 0.14, reachM + 0.02, along));
+    crest += edgeM * bump(xm); lee += edgeM * bump(xm + 1.7);
+    blast += (back + off * (0.8 / max(0.25, along))) * (fan * (0.55 + 0.75 * (1.0 - smoothstep(0.10, 0.60, along))));   // the main engines: a fan laid back behind them, spreading, hardest at the nozzles
+    }
+    for (int i = 0; i < 6; i++) {                                                // the gusts: each a ring running out, quick at first, and fading
+      if (u_ringK[i].x <= 0.0) continue;
+      vec3 c3 = root3 - u_ring[i].xyz; vec2 c = vec2(dot(c3, fe), dot(c3, fn)); float rr = length(c) + 1e-4;
+      float x = (rr - u_ring[i].w) * u_ringK[i].y, gk = u_ringK[i].x * (1.0 - smoothstep(0.9, 1.5, rr)), gb = gk * bump(x);
+      blast += (c / rr) * (0.85 * gb); crest += 0.8 * gb; lee += 0.8 * gk * bump(x + 1.7);
+    }
+    float near = 1.0 - smoothstep(1.4, 1.8, r); blast *= near; crest *= near; lee *= near;
+    }
+    vec3 p3 = root3 - u_pressAt.xyz;
+    if (dot(p3, p3) < 0.03) {
+        vec2 pd = vec2(dot(p3, fe), dot(p3, fn)); float pressed = u_pressAt.w * (1.0 - smoothstep(0.05, 0.12, length(pd)));
+      len *= 1.0 - (0.45 + 0.25 * rich) * pressed; blast += normalize(pd + 1e-4) * (0.3 * pressed);   // under the standing ship: pressed short and outward
+    }
+    blown += blast;
+  }
+  vec2 bend = droop * ((0.16 + 0.44 * rr.x) / (1.0 + press + 3.0 * length(blown)))
+            + WIND * (0.52 * press + 0.13 * give * (1.0 + 0.6 * seeded) * sin(beat) * calm * (1.0 - 0.65 * rich))
+            + vec2(-WIND.y, WIND.x) * (0.08 * give * cos(beat * 0.83 + 5.0 * rr.y) * calm * (1.0 - 0.65 * rich))
+            + blown * 1.6 + vec2(-(blown.y - blast.y), blown.x - blast.x) * (0.45 * sin(u_time * 23.0 + 40.0 * turn))
+            + vec2(-blast.y, blast.x) * (0.32 * u_ripple * sin(u_time * 11.0 + 40.0 * turn));   // (under the engines it trembles, more slowly than it thrashes in the ship's wake)
+  float bl = length(bend), extra = max(bl - 0.60, 0.0), amount = min(bl, 0.60) + 0.36 * extra / (0.36 + extra);
+  vec3 over = side * (a_c.x * mix(0.0011, 0.0016, deep) * (0.8 + 0.4 * rr.x) * (1.0 - 0.6 * seeded * t) * widen * grow * (1.0 + 0.12 * rich) * (1.0 - 0.40 * rich * (1.0 - smoothstep(0.25, 0.85, dist))));
+  vec3 P = root + over;
+  P.xz += bend / max(bl, 1e-4) * (amount * t * t * len);
+  P.y  += t * mix(1.0, sqrt(1.0 - amount * amount), t) * len - 0.0008 - (1.0 - t) * dot(gn.xz, over.xz) / max(gn.y, 0.3);   // (its foot a hair under the ground, and on it where the ground slopes)
+  vec3 hue = mix(vec3(0.94, 0.98, 1.02), vec3(1.08, 1.04, 0.90), turn);
+  // Short grass ends in fresh green; long grass bleaches toward straw at the top, and its seed heads are straw and russet.
+  vec3 low = alb * mix(0.74, 1.0, sparse) * mix(vec3(1.0), hue, 0.30), tip = alb * hue * mix(mix(vec3(1.27, 1.25, 1.04), vec3(1.35, 1.29, 0.99), deep), vec3(1.12), max(shade, hedge)) + mix(vec3(0.008, 0.012, 0.0), vec3(0.016, 0.020, 0.001), deep) * (1.0 - max(shade, hedge));
+  low *= 1.0 - (0.22 * rich + 0.25 * hollow) * (1.0 - sparse); tip = mix(tip, alb * vec3(1.10, 1.26, 0.90) + vec3(0.003, 0.009, 0.0), 0.7 * rich) * (1.0 - 0.15 * hollow);   // (deep grass: dark between the blades and in the hollows, fresh green at the tips)
+  tip = mix(tip, mix(vec3(0.40, 0.31, 0.12), vec3(0.55, 0.46, 0.22), rr.y), seeded);
+  tip *= 1.0 + 0.55 * g * g + 0.5 * min(length(blown), 1.0);                    // laid over, the blades show their paler side
+  low *= 1.0 + 0.30 * g * g;
+  { float laid = min(length(blast), 1.0); crest = min(crest, 1.0); lee = min(lee, 1.0); tip *= 1.0 + 0.30 * laid + 1.2 * crest - 0.25 * lee; low *= 1.0 - 0.06 * laid + 0.6 * crest - 0.42 * lee; }   // (under the engines: laid grass is pale tips on darker feet, still blades; a front is a pale crest with a darker lee behind it)
+  tip = mix(tip, alb * (1.12 + 0.30 * g * g), 0.55 * sparse);
+  ECL = sunLeft(root3);
+  daylight(fu);
+  SUNC *= sunThrough(root3) * ridgeShade(root3);
+  AMBC += lamp(root3, fe * gn.x + fu * gn.y + fn * gn.z);   // (the ship's lamps: the light its ground has)
+  float through = 0.8 * pow(max(dot(away / dist, LDIR), 0.0), 3.0);
+  vec3 light = AMBC * (0.75 + 0.25 * gn.y) + SUNC * (0.22 + 0.9 * max(dot(fe * gn.x + fu * gn.y + fn * gn.z, LDIR), 0.0));   // the light its ground has
+  if (rich > 0.0) {                                                              // a meadow in a low sun: the light on the blades themselves
+    vec2 s2 = vec2(dot(LDIR, fe), dot(LDIR, fn)); s2 /= length(s2) + 1e-4; float lowSun = 1.0 - smoothstep(0.25, 0.60, dot(LDIR, fu));
+    float facing = abs(dot(vec2(-side.z, side.x), s2)), lee = smoothstep(0.05, 0.45, tuftAt(root.xz + s2 * 0.022) - tuft);   // how squarely its face stands to the sun; and whether a taller tussock stands sunward of it
+    light += SUNC * (rich * lowSun * (0.28 * facing * (0.35 + 0.65 * t) - 0.16 * lee));
+    light *= 1.0 - 0.22 * rich * lowSun * lee * (1.0 - t);
+  }
+  float up = t * (0.4 + 0.6 * t);
+  vec3 W = root3 + fe * (P.x - root.x) + fu * (P.y - root.y) + fn * (P.z - root.z), rel = W - u_eye;
+  v_c = haze(show(mix(low, tip, up) * light + SUNC * (alb * 1.8 + vec3(0.06, 0.10, 0.0)) * (through * up * (0.35 + 0.12 * rich))), W, rel);
+  gl_Position = project(rel * u_cam);
+}`;
+const FLAT_FS = `precision mediump float; varying vec3 v_c; void main(){ gl_FragColor = vec4(v_c, 1.0); }`;
+// Leaves are not one flat green: seen close, a face of leaf is mottled with light and shade, as today's are (it fades out with
+// distance before it is too fine to draw steadily). A crown's leafiness is in its shape — masses of leaf, each of many
+// small faces of their own greens, with leaves standing out of them and the limbs showing between — not in holes cut
+// in it: nothing is thrown away here. v_t: where on the face (the plant's own space, flattened along the axis the face
+// most faces), and how much of a leaf it is (0 for bark and stone).
+const PLANT_FS = `precision highp float;
+varying vec3 v_c; varying vec4 v_t;
+` + WORLD + `void main(){
+  vec3 c = v_c;
+  if (v_t.w > 0.05) {
+    float close = (1.0 - smoothstep(3.0, 7.0, 1.0 / gl_FragCoord.w)) * (1.0 - v_t.z);   // (v_t.z: crossing the line of sight too fast for it: see PLANT_VS)
+    if (close > 0.0) { vec2 q = v_t.xy * 70.0; c *= mix(1.0, 0.72 + 0.56 * (0.6 * noise(q) + 0.4 * noise(q * 2.7 + 9.0)), close); }
+  }
+  gl_FragColor = vec4(c, 1.0);
+}`;
+function program(vs, fs, attribs){
+  const p = gl.createProgram();
+  for (const [type, src] of [[gl.VERTEX_SHADER, vs], [gl.FRAGMENT_SHADER, fs]]) {
+    const s = gl.createShader(type); gl.shaderSource(s, src); gl.compileShader(s);
+    if (!gl.getShaderParameter(s, gl.COMPILE_STATUS)) console.error("ship.js shader:", gl.getShaderInfoLog(s));
+    gl.attachShader(p, s);
+  }
+  attribs.forEach((a, i) => gl.bindAttribLocation(p, i, a));
+  gl.linkProgram(p);
+  if (!gl.getProgramParameter(p, gl.LINK_STATUS)) { console.error("ship.js link:", gl.getProgramInfoLog(p)); return null; }
+  const u = {};
+  for (let i = 0, n = gl.getProgramParameter(p, gl.ACTIVE_UNIFORMS); i < n; i++) { const name = gl.getActiveUniform(p, i).name; u[name.replace(/^u_/, "")] = gl.getUniformLocation(p, name); }
+  return { p, u };
+}
+// A program asked for in the middle of the flight: made without the frame waiting for it, where the browser can do
+// that (it nearly always can). done() gives it once it is made — undefined until then, null if it cannot be;
+// done(true) waits for it.
+const PARALLEL = gl.getExtension("KHR_parallel_shader_compile");
+function later(vs, fs, attribs){
+  const p = gl.createProgram(), parts = [];
+  for (const [type, src] of [[gl.VERTEX_SHADER, vs], [gl.FRAGMENT_SHADER, fs]]) { const sh = gl.createShader(type); gl.shaderSource(sh, src); gl.compileShader(sh); gl.attachShader(p, sh); parts.push(sh); }
+  attribs.forEach((a, i) => gl.bindAttribLocation(p, i, a));
+  gl.linkProgram(p);
+  return { done(now){
+    if (PARALLEL && !now && !gl.getProgramParameter(p, PARALLEL.COMPLETION_STATUS_KHR)) return undefined;
+    if (!gl.getProgramParameter(p, gl.LINK_STATUS)) { console.error("ship.js link:", gl.getProgramInfoLog(p), parts.map(sh => gl.getShaderInfoLog(sh)).join("\n")); return null; }
+    const u = {};
+    for (let i = 0, n = gl.getProgramParameter(p, gl.ACTIVE_UNIFORMS); i < n; i++) { const name = gl.getActiveUniform(p, i).name; u[name.replace(/^u_/, "")] = gl.getUniformLocation(p, name); }
+    return { p, u };
+  } };
+}
+// The lamps' beam, where there is something in the air to show it: mist, cloud, dust, a thick air. Not a shape:
+// at each point of the picture, the light the air throws to the eye along the ray through that point — summed from
+// where the ray enters the beam to where it leaves it (or meets the ground, or the lamps' reach). The beam has the
+// soft edge the pool on the ground has, the light is strongest by the lamps and falls off with the square of the
+// distance from them, and the air puts it out on its way there and back: so it is a glow round the nose that thins
+// forward into a soft cone, with no edge anywhere. The cone is narrow (bright within four degrees of its line, gone
+// by twelve), and the glow right at the lamps is thinned (to half at LAMP_THIN from them): seen from behind the
+// ship the eye is nearly on the beam's own line, and it is that near glow, not the beam ahead, that would fill the
+// view. The sum is of five points, placed where the light is (evenly in
+// the angle the ray turns through as seen from the lamps: so the bright part by the lamps is not missed, and there
+// is nothing to shimmer). The two lamps are a quarter of the ship's width apart and their beams are one a ship's
+// length ahead: they are summed as one, from midway between. In empty space, and in clear thin air, there is
+// nothing to show it and nothing is drawn.
+const BEAM_VS = `attribute vec2 a_p; uniform vec4 u_box; uniform float u_at; varying vec2 v_s;
+` + HEAD + `void main(){ v_s = u_box.xy + a_p * u_box.zw; gl_Position = vec4(v_s * u_at, u_at * u_depth.x + u_depth.y, u_at); }`;
+const BEAM_FS = `precision highp float;
+varying vec2 v_s;
+uniform vec4 u_proj;
+uniform vec3 u_a;           // the lamps, from the eye, in the camera's axes
+uniform vec3 u_to;          // the way they point
+uniform vec4 u_gnd;         // the ground about them, as a ball: its centre from the eye, and its radius (0: none near)
+uniform vec4 u_k;           // the colour and strength of what the air shows; and how far the lamps reach
+uniform vec2 u_thick;       // how fast the air puts the light out, for each unit it goes; and the square of how far from the lamps their glow is thinned to half
+vec3 w, v; float H, vw;
+float lit(float u){                                     // the light at one point of the ray: u, the angle (see above)
+  float t = H * tan(u) - vw; vec3 d = w + v * t; float r = length(d) + 1e-4;
+  float b = smoothstep(0.9781, 0.9976, dot(d, u_to) / r), r2 = r * r;
+  return b * b * r2 / (r2 + u_thick.y) * (1.0 - smoothstep(0.55 * u_k.w, u_k.w, r)) * exp(-u_thick.x * (r + t));
+}
+void main(){
+  v = normalize(vec3(v_s.x / u_proj.x, (v_s.y - u_proj.z) / u_proj.y, 1.0)); w = -u_a;
+  float t0 = 0.0, t1 = 1e4;
+  if (u_gnd.w > 0.0) { float b = dot(u_gnd.xyz, v), d = b * b - dot(u_gnd.xyz, u_gnd.xyz) + u_gnd.w * u_gnd.w; if (d > 0.0 && b > 0.0) t1 = max(b - sqrt(d), 0.0); }
+  // where the ray is within twelve and a half degrees of the way the lamps point, as seen from them: outside that the air shows no light
+  float va = dot(v, u_to), wa = dot(w, u_to), ww = dot(w, w); vw = dot(v, w);
+  float A = va * va - 0.9531, B = va * wa - 0.9531 * vw, C = wa * wa - 0.9531 * ww, D = B * B - A * C;
+  if (abs(A) < 1e-5) A = A < 0.0 ? -1e-5 : 1e-5;
+  // (the two places the ray meets that cone, the way that keeps its figures where the ray runs along the cone's side and one of them is far off)
+  float q = sqrt(max(D, 0.0)), qq = -(B + (B < 0.0 ? -q : q)), r1 = qq / A, r2 = abs(qq) > 1e-9 ? C / qq : r1;
+  if (A > 0.0) {                                        // the ray runs the beam's own way (or straight back up it): once in, it stays in
+    if (D > 0.0) { if (va > 0.0) t0 = max(t0, max(r1, r2)); else t1 = min(t1, min(r1, r2)); }
+    if (va > 0.0) t0 = max(t0, -wa / va); else t1 = min(t1, -wa / va);   // (ahead of the lamps, not behind them)
+  } else {                                              // across it: in at one side, out at the other
+    if (D <= 0.0) discard;
+    t0 = max(t0, min(r1, r2)); t1 = min(t1, max(r1, r2));
+    if (wa + 0.5 * (t0 + min(t1, 1e3)) * va <= 0.0) discard;
+  }
+  float h2 = max(ww - vw * vw, 0.0), far2 = u_k.w * u_k.w;
+  if (h2 >= far2) discard;
+  float reach = sqrt(far2 - h2); t0 = max(t0, -vw - reach); t1 = min(t1, -vw + reach);
+  if (t1 <= t0) discard;
+  H = sqrt(0.09 + h2);                                  // (0.09: the lamps are not points; it keeps the glow at them from being a spike)
+  float u0 = atan((t0 + vw) / H), du = atan((t1 + vw) / H) - u0;
+  float sum = 0.118463 * (lit(u0 + 0.046910 * du) + lit(u0 + 0.953090 * du)) + 0.239314 * (lit(u0 + 0.230765 * du) + lit(u0 + 0.769235 * du))
+            + 0.284444 * lit(u0 + 0.5 * du);
+  gl_FragColor = vec4(vec3(1.0, 0.93, 0.80) * (0.5 * u_k.y * (1.0 - exp(-u_k.x * sum * du / H))), 1.0);   // (never more than a glow: what is behind it is still seen through it)
+}`;
+const shipProg = program(SHIP_VS, SHIP_FS, ["a_p", "a_n", "a_c"]);
+const seaProg = program(SEA_VS, SEA_FS, ["a_p"]);
+const landProg = program(LAND_VS, LAND_FS, ["a_p", "a_n", "a_d", "a_k"]);
+let moonProg = program(MOON_VS, MOON_FS, ["a_p", "a_n", "a_d", "a_k"]);   // (let: the real Moon's close-up program, with its craters, takes its place when the Moon comes near — see tendMoon)
+const plantProg = program(PLANT_VS, PLANT_FS, ["a_p", "a_n", "a_c", "a_b", "a_a", "a_i", "a_j"]);
+const grassProg = program(GRASS_VS, FLAT_FS, ["a_b", "a_c", "a_o", "a_h", "a_n", "a_k"]);
+let beamProg = null;                                 // (the lamps' beams in the air: made when they are first wanted)
+const beamBuf = gl.createBuffer();
+gl.bindBuffer(gl.ARRAY_BUFFER, beamBuf); gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([0, 0, 1, 0, 0, 1, 1, 0, 1, 1, 0, 1]), gl.STATIC_DRAW);
+const INST = gl.getExtension("ANGLE_instanced_arrays");   // (one sod drawn for every cell of grass: without it there are no blades, only the ground's own picture of grass)
+// The engines' blow on the grass: what the sward's shader is told each frame (see GRASS_VS), and what is remembered from
+// frame to frame to tell it — how hard each engine blows on the ground, eased; the gusts that have run out and when
+// each began; where the ship stands or last stood, and how pressed the grass there still is.
+// A lush meadow, where one has been named (see GRASS_VS: u_meadow): q, a point of the planet's own; r, how far it reaches at full.
+const LEA = { p: null, r: 0, twice: !(typeof matchMedia !== "undefined" && matchMedia("(pointer: coarse)").matches) };   // (twice: a second sod over the first near the eye; not on a phone or tablet)
+function meadowAt(q, r){ if (!q) { LEA.p = null; return; } const k = groundR(planet, outof(planet, q)) / len(q); LEA.p = [q[0] * k, q[1] * k, q[2] * k]; LEA.r = r === undefined ? 1.5 : r; inMap(planet, q); if (LEA.x === undefined || Math.hypot(inMap.x - LEA.x, inMap.z - LEA.z) > 0.01) LEA.sea = null; LEA.x = inMap.x; LEA.z = inMap.z; }   // (and where it is in the maps, for the planting: see plantReal's part of buildGround)
+const BLOW = { t: -9, lift: 0, main: 0, press: 0, at: [0, 1e4, 0], ring: new Float32Array(24), born: new Float32Array(6).fill(-99), k: new Float32Array(6), kw: new Float32Array(12), next: 0, last: -9, was: 0, up: -9, liftWas: 0, upM: -9, mainWas: 0, slow: 0, q: null };
+const LESS_MOTION = typeof matchMedia !== "undefined" && matchMedia("(prefers-reduced-motion: reduce)").matches;   // (the visitor has asked for less motion: the grass leans under the engines, no gust runs over it)
+const sodBuf = gl.createBuffer(); gl.bindBuffer(gl.ARRAY_BUFFER, sodBuf); gl.bufferData(gl.ARRAY_BUFFER, SOD, gl.STATIC_DRAW);
+if (!shipProg || !seaProg || !landProg || !moonProg || !plantProg || !grassProg) return;
+// The sea's cap: rings round the point under the eye (see SEA_VS), each vertex how far out and which way round.
+const seaBuf = gl.createBuffer(), seaN = (() => {
+  const v = [], SECT = 96, RINGS = 72, way = k => (k % SECT) * 2 * Math.PI / SECT;
+  for (let i = 0; i < RINGS; i++) for (let k = 0; k < SECT; k++) {
+    const t0 = i / RINGS, t1 = (i + 1) / RINGS, a0 = way(k), a1 = way(k + 1);
+    v.push(t0, a0, t1, a0, t1, a1, t0, a0, t1, a1, t0, a1);
+  }
+  gl.bindBuffer(gl.ARRAY_BUFFER, seaBuf);
+  gl.bufferData(gl.ARRAY_BUFFER, new Float32Array(v), gl.STATIC_DRAW);
+  return v.length / 2;
+})();
+const turfTex = gl.createTexture();
+gl.activeTexture(gl.TEXTURE1);
+gl.bindTexture(gl.TEXTURE_2D, turfTex);
+gl.pixelStorei(gl.UNPACK_ALIGNMENT, 1);
+gl.texImage2D(gl.TEXTURE_2D, 0, gl.LUMINANCE, 256, 256, 0, gl.LUMINANCE, gl.UNSIGNED_BYTE, paintTurf(256));
+gl.generateMipmap(gl.TEXTURE_2D);
+gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR_MIPMAP_LINEAR);
+gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+gl.pixelStorei(gl.UNPACK_ALIGNMENT, 4);
+const mapTex = gl.createTexture();                  // the chart (see tendChart)
+gl.activeTexture(gl.TEXTURE2);
+gl.bindTexture(gl.TEXTURE_2D, mapTex);
+gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR_MIPMAP_LINEAR);
+gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, 1, 1, 0, gl.RGBA, gl.UNSIGNED_BYTE, new Uint8Array(4));   // all open sea, until the chart is drawn
+gl.activeTexture(gl.TEXTURE0);
+const meshBuf = gl.createBuffer();
+gl.bindBuffer(gl.ARRAY_BUFFER, meshBuf);
+gl.bufferData(gl.ARRAY_BUFFER, new Float32Array(mesh), gl.STATIC_DRAW);
+const trailGl = gl.createBuffer();
+gl.bindBuffer(gl.ARRAY_BUFFER, trailGl);
+gl.bufferData(gl.ARRAY_BUFFER, trailBuf.byteLength, gl.DYNAMIC_DRAW);
+const fineIdxBuf = gl.createBuffer();
+gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, fineIdxBuf);
+gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, fineIdx, gl.STATIC_DRAW);
+const farFineIdxBuf = gl.createBuffer();
+gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, farFineIdxBuf);
+gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, farFineIdx, gl.STATIC_DRAW);
+const idxBuf = gl.createBuffer();
+gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, idxBuf);
+gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, gridIdx, gl.STATIC_DRAW);
+const farIdxBuf = gl.createBuffer();
+gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, farIdxBuf);
+gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, farIdx, gl.STATIC_DRAW);
+const moonIdxBuf = gl.createBuffer();
+gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, moonIdxBuf);
+gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, moonIdx, gl.STATIC_DRAW);
+
+// ── Flight ──────────────────────────────────────────────────────────────────
+// One simulation, Newton's: the ship has a place, a velocity and an attitude, in the planet's axes. Gravity pulls
+// it toward the planet and toward the moon (and the sun's tide tugs at it, which matters only far out); its engines
+// push the way they are built to, whichever way it points — the two main engines at its tail drive it forward, the
+// two retro boosters at its nose slow it, and the two lift engines at its wingtips push it up, along its own top; the planet's air drags on it, by its thickness, and above the
+// air nothing does. So there is no top speed and no ceiling: fast enough across the sky, out of the air, is an
+// orbit, and it stays one. The moon rides the orbit that the planet's pull gives a body at its distance.
+// Time goes in fixed steps (leapfrog: kick, drift, kick), so a free orbit neither gains energy nor loses it.
+const SCALE = 0.10;                 // model → world: a 0.2-wide ship
+const LOOK_DOWN = 0.10;             // the camera's resting tilt (rad), which puts the horizon above the ship
+const CAM_UP = 0.105;               // camera height above the ship's path
+const STEP = 1 / 120;               // the physics' step, seconds
+const MAIN = 0.9, RETRO = 0.9, LIFT = 2.0;         // what its engines can do, units/s²: the main engines, forward; the retro boosters, back; the lift engines, up
+const FAR_DRIVE = 2, FAR_MOST = 120, FAR_HOLD = 520;   // the autopilot's deep-space drive: how many times their push the main engines and the retro boosters give while the autopilot flies the ship far from every world; the most speed it then makes; and how far from the Earth's centre "far" begins — beyond the Moon's track and its hold, so that nothing flown between the Earth and the Moon ever has it (a planet's own hold is as far for it; and so near the sun, for a leg that ends there)
+// The same drive lit BY HAND (an optional thrust for manual flight: "activating warp
+// drive"): F, or WARP by touch, lights it and cuts it. While it is lit Space and S still say WHEN the engines burn;
+// the drive says how hard: WARP times their whole push, main engines and retro boosters alike (a hand's engines out
+// of the air give a quarter of their push, so at the default this is eight times what Space gave a moment before).
+// ?warp=N in the page's address tries another strength.
+// IT MAY BE LIT ANYWHERE (as it was flown in its trial: F lights it anywhere, 4 times push, nothing cuts it but the pilot; trying to
+// handle it on the Earth is the fun of it): in the air at any height, skimming the sea, standing on the ground, and out of cruise or the page's
+// own untouched flight (F takes the ship, as any flying key does). Nothing puts it out but F, a wreck, Enter (the
+// autopilot has its own), C (cruise) and the away rule; only beside a small moon the ship keeps station by is it
+// refused (the rock is a ship's length off). The air's drag, the wings, the height hold and the landing rule are
+// as they are: the pilot fights them. In the air a hand's engines already give their whole push, so there F is WARP times
+// that; out of the air, where they give a quarter, it is four times WARP what Space gave. It comes up over a
+// quarter of a second, so that the push and the lurch that is seen (drive.js) are one event.
+const WARP = (() => { const v = parseFloat(new URLSearchParams(location.search).get("warp")); return isFinite(v) ? clamp(v, 1.5, 6) : 4; })();   // (4: chosen by flying it, about 47 s to Mars; ?warp=N is for tests)
+function warpOut(){ if (s.boom) return planet; const at = sphereOf(s.pos); return at && at.of && !at.mu ? at : null; }   // the world that forbids the drive, or null: only a small moon the ship is beside
+const warpBarred = warpOut;
+const FAR_TURN = 0.2;   // …and its turn guard. On that drive the ship is never asked to close on its world faster than leaves it able to turn onto its way to it: its speed across that way has to be shed before it is there, and the faster it closes the more of it there is (rounding the sun at 60 with its world not far behind it, it came out 16 a second off its way and swept past: at the old 40 it came out 9 off and turned in time). The share of its push counted on for the turning; 0: no guard
+const SLIP = [1.0, 6.0], VANE = 6.0;   // in air it flies as a plane does. Its wings: how fast its going sideways, and its going flat-on, are turned into going forward (per second); its fins: how fast its nose swings to the way it is going
+const TURN = [1.1, 1.1, 2.0];       // how fast it can turn, rad/s: nose up or down, nose left or right, roll
+const DRAG = 0.15;                  // the air's drag at sea level, per second: gentle, and in step with the speed, so that coming into the air — which thickens smoothly from nothing — is smooth at any speed
+const airy = a => sstep(0.004, 0.05, a);   // how much of a hold its fins have on air this thick, and its wings on its path: all of it below a height of 6.6, none above 12
+const TURN_G = 4.0;                 // the most its wings will turn its path, units/s²
+const WING_V = 1.2;                 // its wings: the speed at which they carry its whole weight, at sea level. Their lift goes as the square of its speed and as the air's thickness — so the faster it goes the higher it flies, and slower than this it sinks
+// Its wings. What they can do goes as the square of the ship's speed through the air and as the air's thickness: at
+// WING_V at sea level it is the ship's weight, and never more than 2.6 times that. Within it they give, by themselves,
+// what level flight needs at the speed it is going — its weight less what its going round the world already carries:
+// upward when it is slow, nothing at orbital speed, DOWNWARD when it is faster than that — so that in air the ship
+// flies where it points, however fast; they turn it when it is banked (BANK_G at a full bank); and they hold its
+// height (see holdHeight). Slower than they need, they cannot carry it, and it sinks.
+const BANK_G = 1.6;
+// Every planet flies like the Earth, low down (a rule of the game, not of physics: every planet is given how it feels to fly
+// around the Earth). A world that flies (the Earth; and any world marked fly: Mercury, Venus and Mars
+// in /planets.js; not the Moon) has the Earth's own air for the ship to fly in, whatever air it really has: as
+// thick at its ground as the Earth's at the sea, thinning the same way, and ending in proportion to the world's size
+// (and under the height the autopilot orbits it at). In it the ship has the wings it has at the Earth — the same
+// lift at the same speed, so it turns, pulls up and is caught out of a fall as it is there (on a lighter world they
+// carry it at a lower speed); under a hand its lift engines, and its other engines out of the air, push as hard
+// against its weight as at the Earth (handAt); and they stop breathing at the same share of the world's orbital
+// speed. Nothing else is made up:
+// every world's pull is its own, and above its air a ship is in orbit or it is not, by its speed and its height.
+let AW = planet;                                     // the world whose air the ship is in (the Earth, when it is in none)
+const FLIES = b => b === planet || b.fly === true;
+function flyOf(b){                                   // a flying world against the Earth: its air's depth, its pull, its orbital speed
+  if (!b.flyK) b.flyK = b === planet ? { air: 1, g: 1, v: 1, stall: 1, deep: 1 } : { deep: b.flyDeep || 1, stall: Math.sqrt(b.g / planet.g), air: b.flyAir || Math.min(b.R / PLANET_R, 0.75 * (b.up || 14) / AIR_TOP), g: b.g / planet.g, v: Math.sqrt(b.g * b.R / (planet.g * PLANET_R)) };
+  return b.flyK;
+}
+// The Moon flies low as the Earth does, too (one switch). Its ground stands tall for so small a world, so its flight
+// air is not scaled to its size but ends, as every flying world's may at the most, three quarters of the way up to the
+// orbit the autopilot leaves the ship in (14 up: at 10.5). And its pull is strong for its size (0.58 of the Earth's
+// on a world a fifth as wide), so under that top the air thins as slowly as its pull is strong (flyDeep: the height
+// over which it thins is the Earth's times 0.58, not times 0.375) — as it does, near enough, on every planet, whose
+// size and pull go together: else a ship lifting off is out of the air its wings need before they have it, and what
+// holds a ship low over the Earth does not hold it there. It looks as airless as ever: only the flying is the Earth's.
+const MOON_FLIES = true;
+if (MOON_FLIES) { moon.fly = true; moon.flyAir = 0.75 * 14 / AIR_TOP; moon.flyDeep = (moon.g / planet.g) / moon.flyAir; }
+const stallOf = (b, h) => WING_V * flyOf(b).stall * Math.exp(Math.max(h, 0) / (2 * AIR_H * flyOf(b).air * flyOf(b).deep));   // the least speed that carries it, at a height over a world's datum
+const stallAt = h => stallOf(AW, h);
+// The height hold. In air thick enough for its wings to do it (HOLD_AIR: up to 15 over the sea), with no hand on the
+// pitch, the ship keeps the height over the ground that it was left at: its wings make whatever lift that takes, up or
+// down, and look ahead to ride over what is coming. The pitch keys change the height: it holds wherever they leave it,
+// if its nose is left within HOLD_NOSE of level. A nose left higher than that is a climb out: the hold lets go, and
+// stays let go for as long as the ship is climbing. It never touches the heading, the speed or the engines.
+const HOLD_AIR = 0.03, HOLD_MIN = 0.25, HOLD_NOSE = 0.12;
+// The main engines and the retro boosters breathe the air: they give their whole push where it is thick (to a height
+// of 7), and less and less as it thins, down to VAC of it in space — where a burn is a fine and gentle thing, and
+// leaving a world's hold takes a long one. (The autopilot runs them on their own reserve, at their whole push
+// anywhere.) The lift engines are rockets, and push the same everywhere.
+// And what the air gives them it gives less of as the ship outruns it (RAM: all of it up to the first speed through
+// the air, none past the second) — so in air the ship tops out near the speed of a low orbit, well short of escape.
+const VAC = 0.25, RAM = [8.0, 11.5];
+const breathAt = (air, v) => VAC + (1 - VAC) * sstep(0, 0.2, air) * (1 - sstep(RAM[0], RAM[1], v));
+const LOW = 0.42, LOW_V = 1.26;     // untouched, it flies this high over the ground; and its speed there, a little more than its wings need
+const CRUISE = LOW_V;
+const REST = 0.045;                 // how far above the ground its middle is, standing on it
+const ROLL_T = 1.1;                 // seconds a barrel roll takes
+const ROLL_SIDE = 0.85, ROLL_RISE = 0.30;   // how far it carries the ship sideways, and how high the corkscrew swings
+
+const add = (a, b, k) => [a[0] + b[0] * k, a[1] + b[1] * k, a[2] + b[2] * k];
+const len = a => Math.hypot(a[0], a[1], a[2]);
+// Turn a vector about an axis by the axis's own length, in radians.
+function spin(v, w){
+  const th = len(w);
+  if (th < 1e-9) return v;
+  const k = [w[0] / th, w[1] / th, w[2] / th], c = Math.cos(th), sn = Math.sin(th), kv = dot(k, v), kx = cross(k, v);
+  return [v[0] * c + kx[0] * sn + k[0] * kv * (1 - c), v[1] * c + kx[1] * sn + k[1] * kv * (1 - c), v[2] * c + kx[2] * sn + k[2] * kv * (1 - c)];
+}
+// The sun stands still (its year is hours long); the moon goes round the planet, a little off the plane of the sun.
+const SUN_DIR = norm([0.42, 0.10, 0.90]);
+// (the Moon's orbit: see below, with the frame of the sky)
+const WATCH2 = (/[?&](?:transit=(mercury)|eclipse=(venus|mars))\b/.exec(location.search) || []).slice(1).find(Boolean);   // (?transit=mercury, ?eclipse=venus, ?eclipse=mars: one of the other planets' own events — see the end of this file)
+const WATCH = (/[?&]eclipse=(moon|sun|corona)\b/.exec(location.search) || [])[1];   // (?eclipse=moon in the page's address: the Moon starts 45 seconds short of the middle of the Earth's shadow, and the ship standing on it. ?eclipse=sun: it starts 30 seconds short of the middle of an eclipse of the sun, and the ship flying where its shadow will pass. ?eclipse=corona: 35 seconds short of one, and the ship standing where its shadow will pass, facing the sun. See below put. Nothing else differs: the eclipses are the geometry's own, as they are every time round)
+const MOON_W = Math.sqrt(planet.mu / (moon.far * moon.far * moon.far)), MOON_AT = WATCH === "moon" ? 4.712389 - 45 * MOON_W : WATCH === "sun" ? 1.570796 - 30 * MOON_W : WATCH === "corona" ? 1.570796 - 35 * MOON_W : 2.2;   // how fast it goes round, rad/s; where on its orbit it starts
+sun.pos = SUN_DIR.map(v => v * sun.far);
+// The Earth turns: once a day about its pole, the way the real one does (eastward, so that the sun rises in the
+// east). Its axis points where the real Earth's does, at the north pole of the sky, and the season is fixed, since
+// nothing here goes round the sun: it is the March equinox for good, the sun over the equator. (So both poles have
+// their day and their night as the Earth turns, and everywhere the sun sets due west.) Its ground, its sea,
+// its air and its clouds all turn with it; the sun, the Moon's orbit and the stars do not, and nor does anything in
+// orbit — the ground slides by under that. The day is as long as it takes the ship of the load flight, flying west
+// along its latitude at its own speed (PACE), to be carried back by the turning as far as it flies: so that ship
+// stays where it is under the sun, and its sun stays where it is in the sky — low, ahead and to the left.
+const SIDE_YAW = -1.50;                             // cruising, seen from the side: how far round from behind the camera stands, radians (the sign: so that the ship flies from left to right)
+let camLift = 0, sideOn = 0, moonSide = 0, moonYaw = 0;   // (by a small moon: which side of the ship the camera keeps it on, and how far round it stands for that)
+const SUN_LEFT = 0.23;                              // the load flight's framing: how far left of the middle of the view the setting sun is kept, radians
+const DAY = 330, TILT = 0;                          // seconds; and how far south of the equator the sun stands, in radians: not at all (see below)
+const EARTH_W = 6.283185307 / DAY;
+const POLE = (() => { const q = norm(sub([0, 1, 0], SUN_DIR.map(v => v * SUN_DIR[1]))); return norm(add(q.map(v => v * Math.cos(TILT)), SUN_DIR, -Math.sin(TILT))); })();
+const NOON1 = norm(sub(SUN_DIR, POLE.map(v => v * dot(SUN_DIR, POLE)))), NOON2 = cross(NOON1, POLE);   // round the pole: toward the sun (where it is noon), and a quarter turn east of that
+// (East is north × up here, not up × north: this world is drawn as in a mirror — see realUv — so everything in it
+// that has a hand turns the other way from the true thing, and what is seen turns the true way.)
+const LAT = 22 * 0.0174532925, LON0 = 113 * 0.0174532925;   // the load flight's latitude; and the place under it as the page opens: the south coast of China, by the Pearl River's mouth
+// Where the page begins, and begins again after a wreck: the ship STANDING on grass by the sea, its engines off, the
+// sun low ahead of it and a little to the left. (It takes off from a scenic grassy patch
+// instead of dropping into the atmosphere, from a spot that takes it very quickly over the sea; and it
+// opens in the last light: the sun sinks to the horizon over the first 7 seconds, dusk by 12, stars by
+// 20.) One record: the place (a west-facing shore, grass down to it, open ocean beyond: the bluffs of Marin, north
+// of San Francisco); how far north of west its nose points (so that the sun, which sets due west, stands left of
+// the ship and not behind it); how many seconds the sun takes to reach the level from where it stands as the page
+// opens; and how long the ship stands before, with no hand on it, it takes off by itself. In the page's address
+// ?start=sky is the old beginning (the dive at the cloud tops over the south coast of China), ?start=LAT,LON tries
+// another place (for looking; nothing in the page offers it), and ?sunset=DEGREES sets the sun's height as it begins.
+const PLACES = { florida: [27.80, -82.58] };       // the place: Florida's Gulf coast (chosen of two dozen shores tried: the ship passes over the Gulf before it reaches Texas)
+// A page opened by a link that puts the ship somewhere itself (?at=…, ?eclipse=…, ?transit=…) begins as it always
+// did, at the old beginning, and is left there for the link to place: the standing start is not for it. (Without
+// this the standing start, which puts the ship on its grass once the real Earth has come, took it back from every
+// link that had placed it sooner: ?at=moon and ?at=sun always, the planets' links whenever their data came first.)
+const LINKED = /[?&](?:at|eclipse|transit)=/.test(location.search);
+planet.linked = LINKED;                             // (for tests)
+const START = (() => {
+  const q = new URLSearchParams(location.search), at = (q.get("start") || "").toLowerCase(), m = /^(-?\d+(?:\.\d+)?),(-?\d+(?:\.\d+)?)$/.exec(at), sun = parseFloat(q.get("sunset")), p = PLACES[at] || (m ? [clamp(+m[1], -72, 72), +m[2]] : PLACES.florida);   // (Florida's Gulf coast: 11 s of Gulf, then Texas near Corpus Christi)
+  return at === "sky" || LINKED ? null : { lat: p[0] * 0.0174532925, lon: p[1] * 0.0174532925, turn: 0.23, sink: 7, stand: 10, sun: isFinite(sun) ? clamp(sun, -6, 30) * 0.0174532925 : null };
+})();
+// The untouched ship's route is the START'S OWN LATITUDE, due west (from a start in Florida it passes over
+// the Gulf before it reaches Texas): it keeps the sunset by flying west at just the pace the ground turns east under
+// it, and that pace falls with the cosine of the latitude, so the furthest from the equator a route can lie is where
+// that pace is still more than its wings need OVER HIGH GROUND, where the air is thin and it must fly faster
+// (ROUTE_MOST: 28 degrees, by trial — left for two laps at 30 it ran 7 degrees ahead of the sunset after Tibet, at
+// 37 it ran clean out into the day; at 28 it keeps within 2). Begun further from the equator than that, it slants to
+// that latitude and holds it. (The old beginning, ?start=sky, keeps its own: 22 north.)
+const ROUTE_MOST = 28 * 0.0174532925;
+const RLAT = START ? clamp(START.lat, -ROUTE_MOST, ROUTE_MOST) : LAT;
+const PACE = EARTH_W * PLANET_R * Math.cos(RLAT);   // how fast the ground goes east there — and so how fast that ship flies west over it
+// Where that ship keeps station: at that latitude, on the evening side, where the sun stands SUNSET high.
+const SUNSET = (() => { const q = new URLSearchParams(location.search).get("sunset"), d = q === null ? NaN : parseFloat(q); return (isFinite(d) ? clamp(d, -6, 20) : 0.0) * 0.0174532925; })();   // (degrees over the level; ?sunset=… in the page's address tries another)
+const DUSK = Math.acos(clamp((Math.sin(SUNSET) + Math.sin(RLAT) * Math.sin(TILT)) / (Math.cos(RLAT) * Math.cos(TILT)), -1, 1));   // how far round from noon that is
+const STATION = [0, 1, 2].map(i => Math.sin(RLAT) * POLE[i] + Math.cos(RLAT) * (Math.cos(DUSK) * NOON1[i] + Math.sin(DUSK) * NOON2[i]));
+// THE HORIZON IT KEEPS THE SUN BY IS THE WORLD'S OWN EDGE, which from any height stands below the level by the
+// dip — five and a half degrees over the sea from its low flight, twenty from where the old dive begins; over land,
+// the land's own skyline toward the sun. (The horizon fault, cured in the sky's files: they drew the horizon at
+// the eye's level and keyed the sunset to that. With the cure a ship kept by the LEVEL would fly in plain day.) The
+// sky says what dip it draws (sky.horizonDip, from the camera's height, a frame behind) and the ship's station is
+// where the sun's centre stands UNDER degrees below that edge (half its disc showing): further round into the evening by the dip, which it
+// follows as it climbs and comes down and as the sea opens ahead of it — smoothly, over DIP_T seconds, and then
+// only as fast as it can fly faster or slower than the ground turns; it drifts and catches up, it does not chase.
+// Only where the sky says it draws its horizon so (sky.horizonDip a number: 0 from the moment such a sky loads): with older
+// sky files everything is as it was, the sun's centre 2.2 under the level. Standing at the beginning it does not
+// come into it: there the sun's height is set outright. (?under=DEGREES in the page's address is for tests.)
+const DIP_T = 10, DIP_EYE = 0.11, dips = () => typeof sky.horizonDip === "number";   // (DIP_EYE: how far over the ship the camera rides, standing and in low flight — by what the sky's dip reads there: the sky's dip is the camera's)
+const UNDER = (() => { const v = parseFloat(new URLSearchParams(location.search).get("under")); return (isFinite(v) ? clamp(v, -4, 8) : 0.5) * 0.0174532925; })();   // (0.5: half the disc on the water — the disc is 2.6 across; at 2.2 under, where the level's hold was, it would be a sunset with no sun in it)
+const SUN_NEAR = Math.asin(PLANET_R / sun.far);   // (how much lower the sun stands seen from the ground than from the Earth's centre: 2.2 degrees — which is all the old hold "under the level" ever was)
+const dipAt = h => dips() ? Math.acos(PLANET_R / (PLANET_R + Math.max(h, 0))) : 0;   // (over the sea, from a height: what the sky will say once it has drawn a frame)
+const duskAt = dip => Math.acos(clamp((Math.sin(SUNSET - (dips() ? dip + UNDER - SUN_NEAR : 0)) + Math.sin(RLAT) * Math.sin(TILT)) / (Math.cos(RLAT) * Math.cos(TILT)), -1, 1));
+const stationAt = dusk => [0, 1, 2].map(i => Math.sin(RLAT) * POLE[i] + Math.cos(RLAT) * (Math.cos(dusk) * NOON1[i] + Math.sin(dusk) * NOON2[i]));
+// What the sky will say from a place, before it has drawn a frame from there (for placing the ship at its
+// beginnings): its own reckoning (sunwardDip, in /sky.js), unsmoothed — the skyline toward the sun's bearing,
+// twenty-four looks at the ground from where the sea's edge would be inward, each a sixth nearer than the last, never
+// above the level and never under the sea's edge.
+function dipFrom(p, toSun){                          // p: from the Earth's centre, the world's axes; toSun: any direction toward the sun's bearing
+  if (!dips()) return 0;
+  const r = len(p), H = Math.max(r - PLANET_R, 0), sea = Math.acos(Math.min(1, PLANET_R / (PLANET_R + H))), up = p.map(v => v / r);
+  const t0 = sub(toSun, up.map(v => v * dot(toSun, up))), tl = len(t0); if (tl < 1e-3 || H <= 0) return sea;
+  const far = Math.sqrt(H * (2 * PLANET_R + H)); let top = -sea;
+  for (let i = 0; i < 24; i++) {
+    const a = far * Math.pow(0.833, i) / (PLANET_R + H), c = Math.cos(a), n = Math.sin(a), g = Math.max(groundR(planet, add(up.map(v => v * c), t0, n / tl)), PLANET_R);
+    top = Math.max(top, Math.atan2(g * c - (PLANET_R + H), g * n));
+  }
+  return Math.max(0, Math.min(sea, -top));
+}
+let dipHeld = 0;                                     // the dip it is keeping the sun under, as it follows it
+planet.dipHeld = () => dipHeld;                      // (for tests)
+// It keeps to no more dip than its low flight has, and a little: high in the old dive, or carried up over a range,
+// the edge it sees is far below it and the sun stands over that edge for a while — coming down sets it, as it
+// does. (Keyed to the dive's own height the sun was 15 degrees under the edge by the time it had come down: night.)
+const dipMost = () => dipAt(1.5);
+let earthAt = DUSK - LON0;                           // how far the Earth had turned at time 0: so that LON0 is under the station as the page opens (and again whenever it begins again)
+planet.spin = POLE.map(v => v * -EARTH_W);
+// The frame of the sky, all of it from two things: the Earth's pole is the north pole of the real sky, and the sun
+// stands where the real one does at the March equinox. So the pole of the ecliptic — of the plane the Earth goes
+// round the sun in — leans OBLIQ from the Earth's pole, about the line to the sun; and the Moon's orbit lies 5.1°
+// off that plane, as the real one does. (/stars.js is given the same two directions, and draws the real stars to
+// them. In this mirrored world the third axis of the sky is sun × pole.)
+const OBLIQ = 0.409105, ECLIPTIC = norm(add(POLE.map(v => v * Math.cos(OBLIQ)), cross(SUN_DIR, POLE), -Math.sin(OBLIQ)));
+const MOON_N = norm(add(ECLIPTIC, cross(SUN_DIR, ECLIPTIC), 0.0892)), MOON_E1 = norm(cross(MOON_N, SUN_DIR)), MOON_E2 = norm(cross(MOON_E1, MOON_N));   // (MOON_N: the north of its orbit; it goes round eastward, as the Earth turns)
+function turnEarth(t){
+  const a = earthAt + EARTH_W * t, c = Math.cos(a), sn = Math.sin(a), X = planet.ax[0], Y = planet.ax[1], Z = planet.ax[2];
+  for (let i = 0; i < 3; i++) { X[i] = c * NOON1[i] + sn * NOON2[i]; Y[i] = POLE[i]; }      // (the place at longitude L is L + a round from noon)
+  Z[0] = X[1] * Y[2] - X[2] * Y[1]; Z[1] = X[2] * Y[0] - X[0] * Y[2]; Z[2] = X[0] * Y[1] - X[1] * Y[0];
+}
+// How the air is moving at a place in the planet's air: round with the planet.
+const windAt = p => AW === planet ? cross(planet.spin, p) : add(AW.vel, cross(AW.spin || [0, 0, 0], sub(p, AW.pos)), 1);
+// How strong some of the engines are under a hand, against what they are at the Earth: at a flying world, the
+// world's pull against the Earth's. It is the measure of the lift engines there, and of the share of the main
+// engines and retro boosters that is left out of the air (VAC) — so that a hop on the lift engines is the hop it is
+// at the Earth, and a burn that is a touch in orbit round the Earth is not, round a light world, a way out of its
+// reach. In the air the main engines are what they are at the Earth. All of it deep in the world's hold, none at
+// the hold's edge. (The autopilot and the cruise fly on the whole of every engine, as everywhere.)
+function handAt(p){
+  if (typeof PLANETS !== "undefined") for (const b of PLANETS) if (b.fly && b.hold) { const q = Math.hypot(p[0] - b.pos[0], p[1] - b.pos[1], p[2] - b.pos[2]); if (q < b.hold) return 1 + (flyOf(b).g - 1) * (1 - sstep(0.5 * b.hold, 0.9 * b.hold, q)); }
+  if (moon.fly) { const q = Math.hypot(p[0] - moon.pos[0], p[1] - moon.pos[1], p[2] - moon.pos[2]); if (q < MOON_HOLD) return 1 + (flyOf(moon).g - 1) * (1 - sstep(0.5 * MOON_HOLD, 0.9 * MOON_HOLD, q)); }   // (the Moon, the same)
+  return 1;
+}
+// Which world's air the ship is in, its height over that world's datum, and how thick the air is there (s.falt,
+// s.fair: what it flies by). s.alt and s.air stay what they were, the Earth's, for all that is drawn by them.
+const airOf = (b, h) => { const K = flyOf(b); return K.deep === 1 ? airAt(h / K.air) : h >= AIR_TOP * K.air ? 0 : Math.exp(-Math.max(h, 0) / (AIR_H * K.air * K.deep)) * (1 - sstep(22 * K.air, AIR_TOP * K.air, h)); };   // how thick a flying world's air is at a height over its datum
+function airNow(){
+  AW = planet;
+  if (typeof PLANETS !== "undefined") for (const b of PLANETS) if (b.fly && Math.hypot(s.pos[0] - b.pos[0], s.pos[1] - b.pos[1], s.pos[2] - b.pos[2]) < b.R + AIR_TOP * flyOf(b).air) { AW = b; break; }
+  if (AW === planet && moon.fly && Math.hypot(s.pos[0] - moon.pos[0], s.pos[1] - moon.pos[1], s.pos[2] - moon.pos[2]) < moon.R + AIR_TOP * flyOf(moon).air) AW = moon;
+  s.alt = len(s.pos) - PLANET_R; s.air = airAt(s.alt);
+  if (AW === planet) { s.falt = s.alt; s.fair = s.air; } else { s.falt = len(sub(s.pos, AW.pos)) - AW.R; s.fair = airOf(AW, s.falt); }
+}
+function setMoon(t){
+  turnEarth(t);
+  const a = MOON_AT + MOON_W * t, c = Math.cos(a), sn = Math.sin(a), v = moon.far * MOON_W;
+  for (let i = 0; i < 3; i++) { moon.pos[i] = moon.far * (c * MOON_E1[i] + sn * MOON_E2[i]); moon.vel[i] = v * (c * MOON_E2[i] - sn * MOON_E1[i]); }
+  // It keeps its near side to the planet, as the real one does: its own x axis (the middle of that face) points at
+  // the planet, its y is the north of its orbit, and so it turns once each time round.
+  const X = moon.ax[0], Z = moon.ax[2];
+  for (let i = 0; i < 3; i++) X[i] = -moon.pos[i] / moon.far;
+  moon.ax[1] = MOON_N; Z[0] = X[1] * MOON_N[2] - X[2] * MOON_N[1]; Z[1] = X[2] * MOON_N[0] - X[0] * MOON_N[2]; Z[2] = X[0] * MOON_N[1] - X[1] * MOON_N[0];
+  for (const b of PLANETS) b.move(t);                  // (the other planets, each along its own track: see /planets.js)
+}
+moon.spin = MOON_N.map(v => v * -MOON_W);
+setMoon(0);
+// Gravity at p. Each world has its sphere of influence, as the worlds of Outer Wilds have: near the planet the
+// ship feels the planet alone, so that an orbit round it is an ellipse that keeps; inside the moon's sphere it feels
+// the moon, and of the planet only what the moon feels too — so it falls round the planet with the moon, and an orbit
+// round the moon keeps as well. Between the two the one gives way smoothly to the other. Far out the sun's tide
+// comes in (the planet falls toward the sun too, so only the difference in the sun's pull is felt).
+// Every pull is Newton's, falling off as the square of the distance: so round each world there is one speed for a
+// circular orbit at each height, slower the higher, and √2 times it is escape. The worlds are small and heavy for
+// their size (as that game's are), so those speeds are several seconds of the engines apart.
+const SUN_REACH = [450, 900];                        // inside 450 of the sun's centre the ship feels the sun alone; beyond 900, the planet (and the moon) and only the sun's tide
+const MOON_REACH = [60, 100], MOON_FADE = 85;   // inside 60 of the moon's centre the ship falls round the planet just as the moon does; its own pull is whole out to 85 and gone at 100
+const MOON_HOLD = 90, PLANET_HOLD = 1e9, SUN_HOLD = 1100;   // whose gravity the ship is said to be in: the moon's, this near its centre; the planet's, this near its own; beyond both, open space
+const SUN_G = sun.pos.map(v => v * sun.mu / (sun.far * sun.far * sun.far));
+function gravity(p, out){
+  const r = len(p), k = -planet.mu / (r * r * r);
+  const mx = p[0] - moon.pos[0], my = p[1] - moon.pos[1], mz = p[2] - moon.pos[2], md = Math.hypot(mx, my, mz), w = 1 - sstep(MOON_REACH[0], MOON_REACH[1], md);
+  out[0] = p[0] * k; out[1] = p[1] * k; out[2] = p[2] * k;
+  if (w > 0) {
+    const km = -moon.mu / (md * md * md) * (1 - sstep(MOON_FADE, MOON_REACH[1], md)), kp = -planet.mu / (moon.far * moon.far * moon.far);
+    out[0] += (moon.pos[0] * kp - out[0]) * w + mx * km; out[1] += (moon.pos[1] * kp - out[1]) * w + my * km; out[2] += (moon.pos[2] * kp - out[2]) * w + mz * km;
+  }
+  const sx = p[0] - sun.pos[0], sy = p[1] - sun.pos[1], sz = p[2] - sun.pos[2], sd = Math.hypot(sx, sy, sz);
+  const ks = -sun.mu / (sd * sd * sd);                 // the sun's pull, less what the planet itself feels of it: far from the sun, only its tide; near it, all but the whole of it
+  // (Near the sun the ship is the sun's alone: there the sun is a world at rest, and an orbit round it is an ellipse
+  // that keeps — neither the planet's pull nor the planet's own fall toward the sun is counted.)
+  const far = sstep(SUN_REACH[0], SUN_REACH[1], sd);
+  // (And by the Moon it is the Moon's alone, in the same way: the Moon goes round the Earth on its own circle and
+  // does not feel the sun, so neither does a ship in its hold — an orbit round the Moon is an ellipse that keeps.)
+  const tide = far * (1 - Math.max(w, 0)), keep = 1 - far;
+  out[0] = out[0] * far + sx * ks * keep + (sx * ks - SUN_G[0]) * tide; out[1] = out[1] * far + sy * ks * keep + (sy * ks - SUN_G[1]) * tide; out[2] = out[2] * far + sz * ks * keep + (sz * ks - SUN_G[2]) * tide;
+  // The other planets, each as the Moon is. Inside a planet's sphere (b.reach) the ship is that planet's: it feels
+  // its pull, and is carried along the planet's track with it (b.acc: how that track is bending), so that an orbit
+  // round it is an ellipse that keeps; toward the sphere's edge the one gives way smoothly to the other. Outside
+  // every planet's sphere nothing here is done at all, and what is felt is to the last digit what it was.
+  for (const b of PLANETS) {
+    const bx = p[0] - b.pos[0], by = p[1] - b.pos[1], bz = p[2] - b.pos[2], bd = Math.hypot(bx, by, bz);
+    if (bd >= b.reach[1]) continue;
+    const wb = 1 - sstep(b.reach[0], b.reach[1], bd), kb = -b.mu / (bd * bd * bd) * (1 - sstep(b.fade, b.reach[1], bd));
+    out[0] += (b.acc[0] - out[0]) * wb + bx * kb; out[1] += (b.acc[1] - out[1]) * wb + by * kb; out[2] += (b.acc[2] - out[2]) * wb + bz * kb;
+  }
+  return out;
+}
+// How far from a world's centre its ground (or its sea) stands under the place p, which is measured from that centre.
+function groundR(b, p){
+  if (b === sun) return b.R + b.floor;                 // (the sun has no ground: only its surface, where it is drawn)
+  if (b.ball) return b.land ? b.R + b.land(into(b, p)) : b.R;   // (one of the other planets: its own ground — a smooth ball until that has come: see /planets.js)
+  if (!real) return b.R;                               // (nor has any world, until it is known what its ground is)
+  p = into(b, p);                                      // (in the world's own axes, which turn with it)
+  inMap(b, p);
+  if (b === moon) { const x = inMap.x, z = inMap.z, f = inMap.f; return b.R - SEA + (moon.fx ? moonNear(f, x - faceX(f), z, p) : moonLand(p)) + rockAt(x, z, f); }
+  const isle = land(inMap.x, inMap.z) - SEA;
+  return b.R + (real === 1 ? Math.max(isle, earthLand(p), 0) : isle);
+}
+
+// The route it flies with no hand on it: west along its latitude, round the Earth and round again, low over the
+// land and the sea — from the south coast of China over Guangxi and the north of Vietnam, Laos, Burma, Bengal and
+// the breadth of India; then the Arabian Sea, Arabia, the Sahara, the Atlantic, Cuba and Mexico, and the Pacific.
+// In the planet's own axes; phi is how far west of where the page opens.
+const routeAt = (phi, out) => { const lon = LON0 - phi, c = Math.cos(RLAT); out[0] = c * Math.cos(lon); out[1] = Math.sin(RLAT); out[2] = c * Math.sin(lon); return out; };
+
+const wake = new Float32Array(32), wakeAt = new Float32Array(8).fill(-99), wakeBlow = new Float32Array(8);   // the ship's wash (see step)
+for (let i = 0; i < 8; i++) wake[i * 4 + 1] = 1e4;
+const sprayBuf = new Float32Array(21 * 18 * 10), sprayGl = gl.createBuffer();
+gl.bindBuffer(gl.ARRAY_BUFFER, sprayGl);
+gl.bufferData(gl.ARRAY_BUFFER, sprayBuf.byteLength, gl.DYNAMIC_DRAW);
+
+const s = {
+  mode: "intro",                    // intro → auto ⇄ manual
+  pos: [0, 0, 0], vel: [0, 0, 0],   // where it is, from the planet's centre, and how it is moving
+  ax: [[1, 0, 0], [0, 1, 0], [0, 0, 1]],   // its attitude: its right, its up and its nose
+  rate: [0, 0, 0],                  // how it is turning: nose up, nose right, right wing down (rad/s)
+  push: [0, 0, 0],                  // what its engines are giving, along its own axes (units/s²)
+  drop: 0.62,                       // intro: how far above its place on screen the ship still is (camera units)
+  idle: 0, t: 0, look: 0, fog: 0, fogWant: 0, route: true,
+  wing: [0, 0, 0, 0],               // what its wings are giving: up its path's own upright, to its right; what they could; what it weighs
+  rcs: [0, 0, 0],                   // its attitude jets: how hard a turn is being started (or, the other way, stopped): nose up, nose right, right wing down
+  arrived: null,                    // the world the autopilot has just put it in orbit round, and when
+  hold: null, holdA: 0, free: false, pitched: false,   // the height hold: { h: the height over the ground it keeps }; the lift it asks for; let go by a pull-up; a hand was on the pitch
+  boost: 0,                         // the main engines: 0 off … 1 full
+  air: 0, alt: 0, v: 0,             // how thick the air is where it is; its height over the sea; its speed
+  on: null,                         // the world it is standing on, if it is
+  barrel: null,                     // a barrel roll in progress: { dir, t, f }
+  rolled: 0,                        // how far that has turned it, which the camera does not follow
+  lag: [0, 0, 0],                   // how far the roll has carried the ship that the camera has yet to follow
+  keys: {}, ptr: null, shipAx: null,
+  lamps: false,                     // its lamps, on or off (L): as the visitor leaves them — nothing else switches them, and nothing that flies the ship reads them
+  touched: false,                   // whether a hand has ever been on its controls: from then on nothing else flies it (but see AWAY)
+  lock: false,                      // the main engines locked on (Shift + Space)
+  idle: 0, away: false,             // how long since any control was touched, seconds; and whether, left alone at the planet, it is flying itself
+  stay: false,                      // set down to watch something (an eclipse): left alone there, however long nothing is touched
+  seenTop: -9,                      // the highest ground lately seen ahead of a ship that flies itself (over its world's datum)
+  lit: 1, parked: 0, aloft: 0,      // its engines: running (1) or off, standing on a world (0); how long it has stood still with nothing asked of them; how long it has been off the ground
+  cruise: false, cruiseT: 0, cruiseLaw: "",   // cruise (see cruise): on; since when; and which way it is being flown, on its wings or on its engines
+  boom: null,                       // an explosion under way: { t, b: the world it struck, at: where, in that world's own axes }
+  onN: null, splash: -9, splashK: 0, // the lie of the surface it is standing on; when it last hit the sea, and how hard
+  caution: 0,                       // 1 when it is coming at a surface too fast to land on it
+  closing: null, closingSaid: false, // the world it is closing on faster than its own engines could stop it, if any (see closingOn); whether the readout is saying so
+  thr: 0,                           // how far open its main engines are (they take a moment to come up), or — below zero — its retro boosters
+  target: null,                     // the world locked on to, if any
+  pilot: null,                      // the world the autopilot is flying to, while it is
+  drive: 1,                         // …and how many times their push its main engines and retro boosters are giving (1, but on the autopilot's deep-space drive: see FAR_DRIVE)
+  held: false,                      // …and whether it has arrived, and is holding there
+  matching: false,                  // whether the engines are matching a world's velocity
+  acc: 0, g: [0, 0, 0],             // time owed to the physics; gravity where it is
+};
+const cam = { m: new Float32Array(9), pos: [0, 0, 0], alt: 0, focal: 1.0, local: new Float32Array(9), localB: new Float32Array(9), posB: [0, 0, 0], moon: [0, 1e4, 0, 0], sun: 0.046, sunFx: 0, starFx: 0, behind: false };
+let camAx = [[1, 0, 0], [0, 1, 0], [0, 0, 1]], camPos = [0, PLANET_R + 5, 0], dist = 0.75, camYaw = null;   // camYaw: how far round the ship the camera stands (null: wherever it wants to, at once)
+let camSide = 0;                                    // (for tests: stand the camera further round the ship)
+let camView = camAx;                               // the axes it looks along: right, up, forward
+const trailAir = new Float32Array(TRAIL_N);         // how much air each point of the trails was laid in
+const camW = new Float32Array(9);                   // the camera's axes in the planet's, for the world's shaders
+let lightUp = [0, 1, 0], nearPlane = NEAR, farPlane = 600;
+
+// Put the ship where the page finds it: high over the cloud tops on its route, diving at them.
+function reset(){
+  dipHeld = dipAt(LOW + DIP_EYE);                     // (the dip of the low flight the dive ends in: see dipMost)
+  const dusk0 = duskAt(dipHeld);
+  earthAt = dusk0 - LON0 - EARTH_W * s.t;             // (it begins where it began: over the same land, at the same sunset)
+  turnEarth(s.t);
+  const p = stationAt(dusk0), fwd = norm(cross(POLE, p)), right = norm(cross(p, fwd));   // (west)
+  const nose = spin(fwd, right.map(v => v * 0.50));             // 0.5 rad nose down
+  s.pos = p.map(v => v * (PLANET_R + TOP - SEA + 1.6)); s.vel = add(nose.map(v => v * 1.5 * CRUISE), windAt(s.pos), 1);
+  s.ax = [right, cross(nose, right), nose]; s.rate = [0, 0, 0];
+  s.mode = "intro"; s.pilot = null; s.drive = 1; s.held = false; s.drop = 0.62; s.touched = false; s.thr = 0; s.on = null; s.barrel = null; s.rolled = 0;
+  s.hold = null; s.holdA = 0; s.free = false; s.pitched = false; s.arrived = null;
+  s.warp = false; s.warpCut = null; s.target = null; s.lock = false; s.idle = 0; s.away = false; s.cruise = false; s.stay = false; s.lit = 1; s.parked = 0; s.aloft = 0; s.seenTop = -9; s.boom = null; s.onN = null; s.splash = -9; s.caution = 0; s.mute = Object.keys(s.keys || {}).some(q => s.keys[q]) ? Object.assign({}, s.keys) : null; s.ptr = null; s.acc = 0; trailLive = 0;   // (mute: the keys that are down as it is put here — held through a wreck, say: they mean nothing until they have been let go. See pilot())
+  gravity(s.pos, s.g);
+  airNow(); s.v = 1.5 * CRUISE;
+  camAx = [right, p, fwd];
+  camPos = add(add(s.pos, nose, -0.75), p, 0.3); camYaw = null;
+  s.stood = false; s.startT = -1e9;
+  if (START && real !== 2) standHere(); else if (typeof meadowAt === "function") meadowAt(null);               // (the page's beginning now: standing on the grass. Over the stand-in islands, where that place is open sea, the old one)
+}
+// The beginning: the Earth turned so that the sun stands as high as START says over that place, on its evening
+// side; the ship on its ground there, at rest on it, its nose a little north of west, its engines off.
+let stoodAt = -1e9, groundWait = false, begun = false;   // when it was last put there (the page's clock); whether the picture is being held back until the ground round it is built; and whether the page has begun
+function startAt(){ return START ? [Math.cos(START.lat) * Math.cos(START.lon), Math.sin(START.lat), Math.cos(START.lat) * Math.sin(START.lon)] : null; }   // the start's place: its direction from the Earth's centre, in the planet's own axes (null for the old beginning)
+function standHere(){
+  const A = START.lat, L = START.lon;
+  let d = [Math.cos(A) * Math.cos(L), Math.sin(A), Math.cos(A) * Math.sin(L)];
+  earthAt = -L - EARTH_W * s.t; turnEarth(s.t);       // (any turn will do to ask the ground's height there: it is the planet's own)
+  const d0 = outof(planet, d), g0 = standR(planet, d0), dip0 = dipFrom(d0.map(v => v * (g0 + REST + DIP_EYE)), cross(POLE, d0));   // (the dip the sky will draw from its camera there, looking west)
+  const h = (START.sun !== null ? START.sun : START.sink * EARTH_W * Math.cos(A)) - dip0;   // how high the sun stands there as it begins: `sink` seconds from the horizon it will set behind (it sets more slowly the further from the equator) — which, where the sky draws the world's true edge, lies under the level by the dip
+  const e = h + PLANET_R / sun.far, H = Math.acos(clamp(Math.sin(e) / Math.cos(A), -1, 1));   // (seen from the ground, not from the Earth's centre: the sun is near enough for that to be two degrees)
+  earthAt = H - L - EARTH_W * s.t; turnEarth(s.t);
+  d = outof(planet, d); const g = standR(planet, d);   // (the ground it will stand on: as it is drawn)
+  const west = norm(cross(POLE, d)), n0 = cross(d, west), north = dot(n0, POLE) > 0 ? n0 : n0.map(v => -v);
+  const nose = norm(add(west.map(v => v * Math.cos(START.turn)), north, Math.sin(START.turn))), right = norm(cross(d, nose));
+  s.pos = d.map(v => v * (g + REST)); s.vel = cross(planet.spin, s.pos); s.ax = [right, d.slice(), nose]; s.rate = [0, 0, 0];
+  s.mode = "auto"; s.drop = 0; s.on = planet; s.onN = d.slice(); s.lit = 0; s.parked = 1; s.stood = true; s.startT = s.t;   // (on the ground from the first, so that its engines are off from the first)
+  gravity(s.pos, s.g); airNow(); s.v = 0;
+  camAx = s.ax.map(a => a.slice()); camPos = add(add(s.pos, nose, -0.75), d, 0.3); camYaw = null;
+  washHere();
+  if (typeof meadowAt === "function") meadowAt(startAt());   // (the sward made rich round the place it stands: the vegetation's, if it is there)
+  stoodAt = performance.now(); groundWait = begun;   // (put there again after a wreck: the picture waits, under its fade, for the ground and what grows on it — see readout)
+}
+// The wash's track, all of it at the place the ship has just been put: so that nothing reads the put as a flight
+// from where it was (what grows under it reads its speed off this track).
+function washHere(){ const q = into(planet, s.pos); for (let i = 0; i < 8; i++) { wake[i * 4] = q[0]; wake[i * 4 + 1] = q[1]; wake[i * 4 + 2] = q[2]; wake[i * 4 + 3] = 0; wakeAt[i] = s.t; wakeBlow[i] = 0; } }
+reset();
+
+function barrelRoll(dir){ if (!s.barrel && s.mode !== "intro") { s.barrel = { dir, t: 0, f: 0 }; s.touched = true; s.pilot = null; s.held = false; } }
+
+// What is asked of the ship this frame: `want`: its engines — [1] the lift engines, 0..1; [2] the main engines,
+// 0..1, or the retro boosters, down to −1; `turn`: turning, each −1..1 (nose up, nose right, right wing down).
+const want = [0, 0, 0], turn = [0, 0, 0];
+// On the ground and on the sea. Under way on its engines it rolls, or skims, with little to hold it back — so the
+// main engines alone bring it to flying speed, and its wings lift it off; with them off it brakes to a stop.
+// (How fast each slows it, per second: [driving, braking].) Standing or slow, it settles level on its belly.
+const LAND_RUB = [0.25, 2.5], SEA_RUB = [0.5, 1.2];
+// Landing and crashing. It can be set down on land, or splashed down on the sea, if it comes to the surface slowly
+// enough: what counts is its speed INTO the surface, and — as it first touches — its speed altogether. Faster than
+// either limit, on anything solid, and it is destroyed, and the page begins again. (The sun cannot be landed on at
+// any speed: whatever touches its surface is destroyed.)
+const CRASH = { land: [1.0, 3.5], sea: [1.4, 4.5], sun: [0, 0] };   // [into the surface, altogether], units/s
+const BOOM_T = [1.30, 1.70];        // an explosion: when the screen starts to fade, and when the page begins again, seconds
+// Left alone at the planet — in its air, or standing on it — for this long with no hand on anything, the ship takes
+// itself back to the low flight the page opens with (see pilot). Any control takes it back at once.
+const AWAY = 25;
+// A ship falling at a flying world with no hand on it — stopped dead beside the Earth and let go, say — has not AWAY
+// seconds: it is taken after FALL_IDLE, when it is FALL_SOON or less from the top of that world's air and coming at
+// it steeply (FALL_STEEP: the sine of its path's slope there; a ship coming in from orbit comes in shallow, and its
+// wings have it, as they always had), or, in the air, when it is diving at the ground with seconds to go. Left to
+// itself such a ship met the air with its nose across its way and was mostly lost (3 of 8 from 40 up over the Earth).
+const FALL_IDLE = 5, FALL_SOON = 15, FALL_STEEP = 0.34;
+function fallingAt(){
+  const b = refOf(s.pos); if (!FLIES(b)) return false;
+  const d = sub(s.pos, b.pos), r = len(d), rv = sub(s.vel, b.vel), sink = -dot(rv, d) / r; if (sink <= 0) return false;
+  const top = b.R + AIR_TOP * flyOf(b).air;
+  if (r > top) {                                       // above its air: how soon it is there, and how steeply it will come
+    const g = b.mu / (r * r), t = (-sink + Math.sqrt(sink * sink + 2 * g * (r - top))) / g; if (t > FALL_SOON) return false;
+    const v2 = dot(rv, rv) + 2 * b.mu * (1 / top - 1 / r), c = cross(d, rv);
+    return v2 > 0 && 1 - dot(c, c) / (top * top * v2) > FALL_STEEP * FALL_STEEP;
+  }
+  const over = r - groundR(b, d) - REST;              // in its air: diving at the ground, a few seconds from it, faster than can be landed
+  return sink > 0.85 * CRASH.land[0] && over < 4.0 * sink && sink > 0.5 * len(rv);
+}
+// A ship COASTING AT A WORLD from out in space — taken from its autopilot by a key in mid-flight and left, say: at
+// 40 a second there is nothing to be done for it by the time it is in that world's hold. Nothing takes it (it
+// warns only: a caution on the readout, no taking over): coastStrikes() says only what is so, for the readout: the
+// world its coast as it stands ends on, the seconds till then, and whether the autopilot could still stop it — or
+// null. Its coast is the conic it is on about that world (nothing else bends it much in the time that matters); it
+// "strikes" if that passes under the world's ground, or low in its air, where at such a speed the wings cannot turn
+// it (a survey of 90 coasts at the Earth and Mars: every ship lost had its nearest point under 4.2 up, and of those
+// passing 4.6 up or more none was). Only a ship that world does not hold: one in an orbit of it, however low, is
+// never this, nor one falling to it from rest (fallingAt's, and the landing caution's). Never a moon too small to
+// pull. And only once time is short: no more than COAST_MORE times what the autopilot would want to stop it, and
+// COAST_SPARE seconds besides.
+const COAST_MORE = 1.5, COAST_SPARE = 10;
+function coastStrikes(){
+  if (s.mode !== "manual" || s.on || s.boom || s.fair > 0.004) return null;
+  let hit = null;
+  for (const b of typeof WORLDS !== "undefined" ? WORLDS : [planet, moon, sun]) {
+    if (b.of && !b.mu) continue;
+    const d = sub(s.pos, b.pos), rv = sub(s.vel, b.vel), r = len(d), v2 = dot(rv, rv), closing = -dot(d, rv);
+    if (closing <= 0 || v2 < 1) continue;              // going away from it; or hardly moving
+    const E = 0.5 * v2 - b.mu / r; if (E <= 0) continue;   // held by it
+    const c = cross(d, rv), h2 = dot(c, c), near = h2 / (b.mu + Math.sqrt(b.mu * b.mu + 2 * E * h2));   // the nearest its conic comes to that world's centre
+    const floor = b === sun ? b.R + b.floor + 0.3 : b.R + (FLIES(b) ? Math.min(6, 0.45 * AIR_TOP * flyOf(b).air) : (b.top || 0) + 0.3);
+    if (near > floor) continue;                        // it misses
+    const v = Math.sqrt(v2), miss = Math.sqrt(h2) / v, t = Math.max(closing / v - Math.sqrt(Math.max(floor * floor - miss * miss, 0)), 0) / v, stop = v / (2 * 0.7 * RETRO);
+    if (t < COAST_MORE * stop + COAST_SPARE && (!hit || t < hit.t)) hit = { b, t, v, can: t > 0.8 * v / (2 * RETRO) };   // (can: the autopilot, sent to it now, can still stop it. Measured with the far drive landed, Enter at k times v / (2 RETRO) seconds from the strike: at Mars saved down to k = 0.6 at 20, 37, 60 and 90 a second and lost at 0.5; at the Earth saved at 0.8 at 37 and 60, lost at 0.6 at 37. So the offer stands down to 0.8: it errs toward offering, and does not promise what fails)
+  }
+  return hit;
+}
+// A slow arrival is not a crash. A ship let go of its lift engines a little way up comes straight back down, and
+// by the time it is down its fins have begun to put its nose into the fall: under the plain limit (1.0 into the
+// ground) a second or two of the lift key, let go, destroyed it — by a key the readout itself offers. So the limit
+// goes by how fast it is going altogether as it comes down: under DROP[0] it may come down any way up; from there to
+// DROP[1] what it may have into the surface falls to the plain limit, which is the limit for a landing flown at
+// speed; and over the second number of each (3.5 on land) it is destroyed however it comes. Nothing fires to save it.
+CRASH.hard = CRASH.land; CRASH.wet = CRASH.sea; CRASH.now = [1.0, 3.5]; CRASH.nowSea = [1.4, 4.5];
+const DROP = [2.2, 3.2]; CRASH.drop = DROP;
+function landingLimits(speed){                      // the limits in force for a ship going this fast over the surface, altogether
+  const k = clamp((speed - DROP[0]) / (DROP[1] - DROP[0]), 0, 1);
+  CRASH.now[0] = DROP[0] + (CRASH.hard[0] - DROP[0]) * k; CRASH.nowSea[0] = DROP[0] + (CRASH.wet[0] - DROP[0]) * k;
+  CRASH.land = CRASH.now; CRASH.sea = CRASH.nowSea;
+}
+// Thick pack ice holds the ship. Where most of the sea is ice — by the Earth's own picture of it, once that has come
+// (/earth-life.js) — the sea is ground: to land on within the land's limits, to stand on, to take off from. It lies
+// at the sea's own level, so there is no step at its edge; short of ICE_HOLDS it is water, as everywhere else.
+const ICE_HOLDS = 0.8;
+// A lake is water too, at whatever height its ground stands: open fresh water (1) is splashed down on, floated on and
+// taken off from as the sea is; a frozen lake (2) is ground, as pack ice is. (/earth-life.js says where the lakes it
+// draws are, once its pictures have come; until then, and on a planet without them, there are none.)
+// What the ship stands on. The Earth's ground is drawn as a mesh with a corner every MESH of a unit and flat between
+// the corners; its height function (groundR) is true at the corners and, between them, up to a few hundredths of a
+// unit above or below what is drawn — enough, on rough ground, for a resting ship to look sunk in to its belly, or
+// to hang over the grass. So where the ship touches the Earth it is the drawn ground it touches: the height at the
+// four corners of the mesh's cell it is over, joined as the mesh joins them (two triangles, cut corner to corner as
+// quads() cuts them). Only for touching: what flies the ship looks ahead through groundR, which is the same ground
+// to within those hundredths and costs a quarter as much. The Moon's ground near the ship is drawn from its own
+// function already; the sea is the sea.
+const meshCell = (f, x, z) => fineMeshAt(x, z) ? CELL / 2 : CELL;   // the mesh's cell at a place in the maps: a fifth of a unit, or a tenth where the ground is built finer (the small real islands: fineAt, where the build has it)
+const st = { real: -1, cell: 0, i: 0, j: 0, a: 0, b: 0, c: 0, d: 0 }, stP = [0, 0, 0];
+const cornerH = (x, z) => Math.max(land(x, z) - SEA, earthLand(onGlobe(planet, x, SEA, z, stP)), 0);   // (as groundR has the Earth's ground, at a place given in the maps)
+function standR(b, p){                                // p: from the world's centre, in the world's axes (as groundR takes it)
+  if (b !== planet || real !== 1) return groundR(b, p);
+  inMap(b, into(b, p));
+  const cell = meshCell(inMap.f, inMap.x, inMap.z), u = inMap.x / cell, v = inMap.z / cell, i = Math.floor(u), j = Math.floor(v), fx = u - i, fz = v - j;
+  if (st.i !== i || st.j !== j || st.cell !== cell || st.real !== real) {   // (the corners are kept for as long as it is over the same cell: several frames, as a rule)
+    st.i = i; st.j = j; st.cell = cell; st.real = real;
+    st.a = cornerH(i * cell, j * cell); st.b = cornerH((i + 1) * cell, j * cell); st.c = cornerH(i * cell, (j + 1) * cell); st.d = cornerH((i + 1) * cell, (j + 1) * cell);
+  }
+  return b.R + (fx + fz < 1 ? st.a + (st.b - st.a) * fx + (st.c - st.a) * fz : st.d + (st.c - st.d) * (1 - fx) + (st.b - st.d) * (1 - fz));
+}
+planet.stand = p => standR(planet, p);                // (for tests: how far from the Earth's centre the ship stands, at a place)
+const LAKE_HOLDS = 1.5;                               // (units a second across the water)
+function lakeAt(d){                                   // d: from the Earth's centre, in the world's axes
+  const L = window.earthLife; if (real !== 1 || !L || !L.lake) return 0;
+  const q = into(planet, d), l = len(q);
+  return L.lake(q[0] / l, q[1] / l, -q[2] / l);
+}
+function onIce(d){                                    // d: from the Earth's centre, in the world's axes
+  const L = window.earthLife; if (real !== 1 || !L || !L.seaIce) return false;
+  const q = into(planet, d), l = len(q);
+  return L.seaIce(q[0] / l, q[1] / l, -q[2] / l) > ICE_HOLDS;   // (-z: see realUv)
+}
+// Turn toward an attitude: nose along f, top along u (both unit vectors; u need not be square to f).
+function steer(f, u, gain, most){
+  const A = s.ax;
+  let r = cross(u, f);
+  // (the way wanted is straight along the hint for its top, or straight against it: there is no top to hold to, and
+  // the ship keeps its own wings where they are)
+  if (dot(r, r) < 4e-4) { r = sub(A[0], f.map(v => v * dot(A[0], f))); if (dot(r, r) < 0.01) r = cross(A[1], f); }
+  r = norm(r);
+  const u2 = cross(f, r);
+  let e = add(add(cross(A[2], f), cross(A[1], u2), 1), cross(A[0], r), 1);   // the turn still to make, as a vector (twice it, for a small one)
+  // Half a turn from where it is wanted that sum is nothing, every part of it cancelled, and the ship would sit as
+  // it was. (It did: sent to the sun from the Moon's sunward side, its nose along its orbit and the sun straight
+  // overhead, it flew into the sun sideways.) There the nose is brought round first, and the rest follows.
+  if (dot(A[2], f) + dot(A[1], u2) + dot(A[0], r) < -0.95) { const nf = dot(A[2], f); e = nf < -0.9 ? A[0].slice() : nf > 0.9 ? A[2].slice() : norm(cross(A[2], f)); }
+  turn[0] = clamp(-dot(e, A[0]) * 0.5 * gain / TURN[0], -most, most);
+  turn[1] = clamp(dot(e, A[1]) * 0.5 * gain / TURN[1], -most, most);
+  turn[2] = clamp(-dot(e, A[2]) * 0.5 * gain / TURN[2], -most, most);
+}
+// The one of the other planets whose sphere a place is in, if any (b.hold: as MOON_HOLD is the Moon's).
+const planetAt = p => { let at = null; for (const b of PLANETS) if (Math.hypot(p[0] - b.pos[0], p[1] - b.pos[1], p[2] - b.pos[2]) < b.hold && (!at || b.hold < at.hold)) at = b; return at; };   // (the innermost, where one lies in another: a moon's in its planet's)
+// The world whose gravity a place is in, if either's (see MOON_HOLD).
+const sphereOf = p => planetAt(p) || (Math.hypot(p[0] - moon.pos[0], p[1] - moon.pos[1], p[2] - moon.pos[2]) < MOON_HOLD ? moon : Math.hypot(p[0] - sun.pos[0], p[1] - sun.pos[1], p[2] - sun.pos[2]) < SUN_HOLD ? sun : len(p) < PLANET_HOLD ? planet : null);
+// The world the ship is at: the moon, inside the moon's sphere; otherwise the planet.
+const refOf = p => planetAt(p) || (Math.hypot(p[0] - moon.pos[0], p[1] - moon.pos[1], p[2] - moon.pos[2]) < MOON_HOLD ? moon : Math.hypot(p[0] - sun.pos[0], p[1] - sun.pos[1], p[2] - sun.pos[2]) < SUN_HOLD ? sun : planet);
+// Ask the engines for an acceleration, given in the world's axes: each engine gives what it can of it — the main
+// engines what lies along the nose, the retro boosters what lies against it, the lift engines what lies along the top.
+// Cruise: asked for (C, or its button), the ship flies itself low over whatever world it is at, following the lie of
+// the ground, never touching it, at a calm pace, for as long as it is left — something to leave running and watch.
+// It keeps the way it was going. Any flying control, or C again, hands it straight back. It is one thing with the
+// load flight (which is cruise along the sunset, until the first touch) and with the ship left alone in the air
+// (which is cruise begun by nobody being there). At each world: how high over the ground, and how fast over it.
+const CRUISE_AT = { planet: [LOW, 1.9], moon: [0.70, 1.3], sun: [6.0, 3.5] };   // (at the Earth: well over the speed its wings need, so that handed back it has time in hand)
+// From ?at=moon (which begins over the Moon's line of early morning, to show its ground in a low sun) a cruise over
+// the Moon keeps to that line: it is turned, gently and for as long as it is left alone, to go round the Moon where
+// the sun stands some six degrees up — a circle that is day all the way round. (Any other cruise goes straight on,
+// round a great circle, half of which is night.)
+const MORNING = /[?&]at=moon\b/.test(location.search) ? 0.10 : 0;   // the sun's height it keeps to, in radians (0: it does not)
+let cruiseView = "chase";                            // how it is watched while it cruises: "chase", from behind, or "side", from abeam (V, or its button); kept for the visit
+try { if (sessionStorage.getItem("pocket-solar-system-view") === "side") cruiseView = "side"; } catch (e) {}
+let camSwing = -9;                                  // when the camera was last sent round to another place (it goes briskly for a moment)
+// (For a watch — the Moon's shadow followed across the Earth, say — the Earth's cruise can be asked for at another
+// height over the ground and another speed through the air: setCruise(true, { height, speed }). It is the same
+// cruise, and ends the same way.)
+let cruiseAsk = null;
+const cruiseAt = b => b === planet && cruiseAsk ? cruiseAsk : CRUISE_AT[b.name] || b.cruise;   // (one of the other planets brings its own)
+function setCruise(on, ask){
+  if (s.mode === "intro" || s.boom) return s.cruise;
+  const asked = on && ask && isFinite(ask.height) && isFinite(ask.speed) ? [clamp(ask.height, 0.3, 20), clamp(ask.speed, 1.3, 6)] : null;
+  if (on === s.cruise) { if (on && ask !== undefined) cruiseAsk = asked; return s.cruise; }
+  cruiseAsk = asked;
+  { const by = sphereOf(s.pos); if (on && (!by || (by.of && !by.mu))) return false; }   // (between the worlds there is nothing to cruise over; nor beside a moon too small to pull)
+  s.cruise = on; s.cruiseT = s.t; s.cruiseLaw = ""; camSwing = s.t; s.seenTop = -9; s.drive = 1;
+  if (on) { s.touched = true; s.pilot = null; s.held = false; s.lock = false; s.barrel = null; s.arrived = null; s.away = false; s.idle = 0; }
+  s.hold = null; s.holdA = 0; s.free = false; s.pitched = false;
+  return s.cruise;
+}
+function setView(v){ if (v !== cruiseView) { cruiseView = v; camSwing = s.t; try { sessionStorage.setItem("pocket-solar-system-view", v); } catch (e) {} } }
+// Cruise on its engines. Where there is no air (the Moon, the sun), and at the Earth wherever its wings cannot do
+// it — out of the air, high, fast, standing on the ground, or in front of ground too steep to climb on wings — the
+// ship is flown on a wanted velocity: across the ground at the world's cruising speed (slower in front of rising
+// ground), and up or down toward its cruising height no faster than its lift engines can be sure of stopping. Its
+// lift engines carry what weight its speed round the world and its wings do not; its main engines and retro
+// boosters make and lose the speed; in air its nose is put down the slope it should go, and its wings take it.
+// So from orbit it slows, comes down under power, and levels off low. Returns false when, at the Earth, it is low
+// and going fast enough for its wings: then the wings' way of doing it (in pilot, below) has it.
+function cruisePowered(dt){
+  const b = sphereOf(s.pos) || planet, d = sub(s.pos, b.pos), r = len(d), up = d.map(v => v / r);
+  const base = b === planet ? windAt(s.pos) : b.spin ? add(b.vel, cross(b.spin, d), 1) : b.vel;   // how the ground under it (and at the Earth its air) is moving
+  let rel = sub(s.vel, base); const vr = dot(rel, up); let hz = sub(rel, up.map(v => v * vr)); const hs = len(hz);
+  if (MORNING && b === moon && hs > 0.4 && dt > 0) {    // (see MORNING: its way over the ground is turned toward the line of morning, a few degrees a second at the most, and the ship with it)
+    const sd = norm(sub(sun.pos, s.pos)), su = dot(up, sd), toSun = norm(sub(sd, up.map(v => v * su))), go = hz.map(v => v / hs);
+    let line = cross(up, toSun); if (dot(line, go) < 0) line = line.map(v => -v);
+    const wish = norm(add(line, toSun, clamp(3 * (MORNING - Math.asin(clamp(su, -1, 1))), -0.8, 0.8)));
+    const a = clamp(Math.atan2(dot(cross(go, wish), up), dot(go, wish)), -0.10 * dt, 0.10 * dt) * sstep(0, 1.2, s.t - s.cruiseT), ca = Math.cos(a), sa = Math.sin(a);
+    const round = v => { const k = dot(v, up) * (1 - ca), x = cross(up, v); return [v[0] * ca + x[0] * sa + up[0] * k, v[1] * ca + x[1] * sa + up[1] * k, v[2] * ca + x[2] * sa + up[2] * k]; };
+    hz = round(hz); rel = add(hz, up, vr); for (let i = 0; i < 3; i++) s.vel[i] = base[i] + rel[i];
+    s.ax = [round(s.ax[0]), round(s.ax[1]), round(s.ax[2])];
+  }
+  const H = cruiseAt(b)[0], VC = cruiseAt(b)[1], alt = r - b.R, surf = q => (b === sun ? sun.R + sun.floor : groundR(b, q)) - b.R;
+  const nose0 = sub(s.ax[2], up.map(v => v * dot(s.ax[2], up)));
+  const fwd = hs > 0.4 ? hz.map(v => v / hs) : len(nose0) > 0.1 ? norm(nose0) : norm(cross(up, s.ax[0]));   // the way it is going over the ground (or, nearly still, the way it points)
+  let floor = surf(d); const p = [0, 0, 0], V0 = Math.max(VC, FLIES(b) ? 1.15 * stallOf(b, floor + H) : 0), reach = Math.max(hs, V0);
+  const under = floor;
+  for (let k = 0, tt = 0.08 * (1 + 0.08 * (frames % 4)); k < 15; k++, tt *= 1.32) {   // the ground ahead, out to some seconds' flying (see pilot: many looks, and a memory)
+    for (let i = 0; i < 3; i++) p[i] = d[i] + fwd[i] * tt * reach;
+    floor = Math.max(floor, surf(p) - 0.03 * tt * reach);
+  }
+  floor = s.seenTop = Math.max(floor, s.seenTop - 0.45 * (1 / 60), under);
+  const gap = floor + H - alt;                        // how far under its height it is (+), or over it (−)
+  if (FLIES(b)) {
+    const need = stallOf(b, alt);
+    if (s.cruiseLaw === "winged") { if (!s.on && s.fair > 0.15 && hs < VC + 2.1 && hs > 0.85 * need && gap < 1.2 && gap > -4.0) return false; }
+    else if (!s.on && s.fair > 0.3 && hs > 1.12 * need && hs < VC + 1.0 && gap < 0.5 && gap > -1.2) { s.cruiseLaw = "winged"; return false; }
+  }
+  s.cruiseLaw = "powered";
+  const ease = sstep(0, 1.2, s.t - s.cruiseT), g = b.mu / (r * r), brake = 0.35 * (LIFT - g);
+  const vz = gap > 0 ? Math.min(1.2 * gap + 0.15, 1.6) : -Math.min(Math.sqrt(2 * brake * -gap), b === moon ? 1.4 : 2.4, 0.9 * -gap + 0.02);
+  const vh = V0 * clamp(1 - 0.6 * (gap - 0.4), 0.3, 1);
+  // the weight its lift engines must carry: gravity, less what going round the world takes off it, less (in air) what its wings carry
+  const tang = sub(s.vel, b.vel), tu = dot(tang, up), vf = Math.max(dot(rel, s.ax[2]), 0);
+  const wing = FLIES(b) && s.fair > 0 ? Math.min(planet.g * s.fair * vf * vf / (WING_V * WING_V), 2.6 * planet.g) : 0;
+  const carry = Math.max(g - (dot(tang, tang) - tu * tu) / r - wing, 0);
+  const acc = add(sub(fwd.map(v => v * vh), hz).map(v => v * 1.1), up, carry + 2.2 * (vz - vr));
+  const airy0 = FLIES(b) ? airy(s.fair) : 0, slope = Math.asin(clamp(vz / Math.max(hs, 1), -0.45, 0.5)) * airy0;   // (in air, nose down the slope: its wings take it down; with no air, level, and its engines and the world's pull do it)
+  steer(norm(add(fwd, up, Math.tan(slope))), up, 3.0 * ease, 0.6);
+  thrustFor(acc); want[1] *= ease; want[2] *= ease;
+  return true;
+}
+function thrustFor(a){
+  const A = s.ax, z = dot(a, A[2]);
+  want[1] = clamp(dot(a, A[1]) / LIFT, 0, 1); want[2] = clamp(z / ((z > 0 ? MAIN : RETRO) * s.drive), -1, 1);   // (s.drive: 1, but on the autopilot's deep-space drive)
+}
+// The autopilot: fly to a world and go into orbit round it. It works on one thing, the ship's velocity as that
+// world sees it. Far off that should be toward the world, and as fast as still leaves room to slow: so at first the
+// ship turns its nose to the world and burns its main engines, and from about half way it slows on the retro
+// boosters at its nose, without turning round. Coming near, the velocity wanted swings round from "toward it" to
+// "round it": the ship is let fall less and less and carried across more and more, until at the orbit's height
+// (ORBIT_UP over the world's surface: clear of its ground and, at the Earth, of its air) it is going round at just
+// the speed that holds a circle there. Then its engines stop, the autopilot lets go, and it is in orbit: nothing
+// holds it there but its speed. It goes round the way it was already going round, if it was; if not, the way the
+// world itself turns (eastward, at the Earth). On the way it keeps clear of whatever lies between: it climbs out of
+// the planet's air before it makes speed, and goes round the planet or the moon rather than through.
+const ORBIT_UP = b => b === planet ? 34 : b === sun ? 40 : b.up || 14;   // (b.up: one of the other planets says its own)
+const CLEAR = o => o === planet ? 18 : o === sun ? 14 : o.clear || 5;   // how far over a world's surface the autopilot keeps, leaving it or going by
+const PASS_SUN = 80;                // …and how far over the sun's, going by it on the way to something else: out of its heat
+const standoff = b => b.R + ORBIT_UP(b);
+const MOON_FALL = -planet.mu / (moon.far * moon.far * moon.far);   // the moon falls round the planet: its acceleration, per unit of its place
+// A moon of one of the other planets (b.of) is not run down: it goes round its planet faster than a ship beside
+// that planet can chase it. The autopilot goes instead to a place on the moon's track ahead of it — the first, going
+// round, that the ship can reach before the moon comes near — and waits there. Close in to the planet (Phobos) the
+// place turns with the planet, so that the ship waiting at it is at rest over the planet's ground, on its lift
+// engines: taken back by a key there and left, it comes down as any ship let go over that ground does (at rest
+// beside a planet that turns under it, it was lost more often than not). (That is for a moon that goes round faster than
+// its planet turns, as Phobos does: the moon gains on the place at n − w, which is divided by below. A moon far out
+// — Deimos — has a place that does not turn: w is 0.) As the moon comes up behind, the place
+// sets off along the track ahead of it, gathering speed at MEET_PUSH, so that the moon catches it up just as it
+// reaches the moon's own speed: the ship, keeping to the place, is then beside the moon and going with it, and the
+// moon itself is what it is flown to from there. The place is not on the moon's track but under it, the planet's
+// side, by a little more than the distance the ship keeps from the moon: the moon comes in over the ship. The worlds are
+// on fixed tracks, so all of this is known ahead.
+// (The place is no world: nothing shows it, nothing can be locked on to it, and the readout speaks of the moon
+// throughout.)
+const MEET_PUSH = 0.2;              // how hard the place gathers speed, units/s² — what the ship has to find, of the 0.9 its main engines give
+const meetAt = { name: "", pos: [0, 0, 0], vel: [0, 0, 0], acc: [0, 0, 0], mu: 0, R: 0, up: 0.3, of: null };   // (up: how near the place the ship is brought)
+function meet(b){
+  const m = b.of, rel = sub(b.pos, m.pos), a = len(rel), n = len(sub(b.vel, m.vel)) / a, me = sub(s.pos, m.pos);
+  let M = s.meet && s.meet.b === b ? s.meet : null;
+  if (len(sub(b.pos, s.pos)) < 6 && ((M && M.met) || (!(M && M.run) && len(sub(s.vel, b.vel)) < 1.5))) { if (!M || !M.met) s.meet = { b, met: true }; return b; }   // beside it and going with it: the moon itself (but not while the place is still gathering speed ahead of it: the moon is then still coming up behind at more than the ship could get out of the way of)
+  if (M && M.met) M = null;                           // (it was, and is no longer: begun again)
+  // where the place is, and how it is going: `w`, how fast it turns with the planet till it sets off (rad/s); `lead`,
+  // how far behind it round the track the moon is when it sets off; `push`, how fast it then gathers speed (rad/s²)
+  const o = meetAt, A = a - standoff(b) - 0.5, at = (M, t) => {   // (A: the place is not on the moon's track but under it, nearer the planet by half a unit more than the ship keeps from the moon: so the moon comes in over the ship, never through where it waits — and the ship then has only to climb to it, which by a planet its lift engines do; it has no engine that pushes it down)
+    const u = M.run ? t - M.tc : 0, rate = M.w + M.push * u, ang = M.f + M.w * (t - M.t0) + 0.5 * M.push * u * u, c = Math.cos(ang), sn = Math.sin(ang);
+    for (let i = 0; i < 3; i++) { const out = c * M.x[i] + sn * M.y[i], on = c * M.y[i] - sn * M.x[i]; o.pos[i] = m.pos[i] + A * out; o.vel[i] = m.vel[i] + A * rate * on; o.acc[i] = m.acc[i] - A * rate * rate * out + (M.run ? A * M.push * on : 0); }
+    return o; };
+  if (M && !M.run && s.t >= M.tc) { at(M, s.t); if (len(sub(s.pos, o.pos)) < 2.5 && len(sub(s.vel, o.vel)) < 0.6) M.run = true; else M = null; }   // the moon is `lead` behind the place: it sets off — or the ship is not there and at rest yet, and another place is chosen
+  if (M && M.run && s.t - M.tc >= 2 * M.lead / (n - M.w)) {   // caught up: the place is the moon — or the ship did not keep up with it, and it is begun again
+    if (len(sub(b.pos, s.pos)) < 3 && len(sub(s.vel, b.vel)) < 1.2) { s.meet = { b, met: true }; return b; }
+    M = null;
+  }
+  if (!M) {
+    const x = rel.map(q => q / a), y = norm(sub(b.vel, m.vel)), w = a < 2.6 * m.R ? dot(cross(m.spin, x), y) : 0, lead = a * (n - w) * (n - w) / (2 * MEET_PUSH), push = (n - w) * (n - w) / (2 * lead), place = g => add(x.map(q => q * a * Math.cos(g)), y, a * Math.sin(g));
+    let f = 0;
+    for (let k = 2; k <= 35 && !f; k++) { const g = k * 0.1745, p = place(g), far = Math.max(len(sub(p, me)), Math.acos(clamp(dot(p, me) / (a * len(me)), -1, 1)) * a), slow = Math.min(far, 2 * a); if ((g - lead) / (n - w) >= slow / 2.4 + 2 * Math.sqrt((far - slow) / 0.6) + 16) f = g; }   // (far: the way there, which goes round the planet if the planet is between; and how long it takes: slowly beside the planet, and across open space as the autopilot does, gathering speed and shedding it)
+    M = s.meet = f ? { b, x, y, w, lead, push, f, t0: s.t, tc: s.t + (f - lead) / (n - w), run: false } : { b, x, y, w, lead, push, f: 3.14159, t0: s.t, tc: s.t + 1 + Math.min(len(me) / 60, 20), run: false };   // (too far off to say which: toward the far side of its track for now, and chosen again soon)
+  }
+  return at(M, s.t);
+}
+function flyTo(dt){
+  const b = s.pilot.of ? meet(s.pilot) : s.pilot, toC = sub(b.pos, s.pos), D = len(toC), dir = toC.map(v => v / D), gap = D - standoff(b);
+  const flown = s.mode === "pilot";                    // (the autopilot itself: not cruise's own use of this function, which has no deep-space drive)
+  let aim = gap >= 0 ? dir : dir.map(v => -v), most = flown && s.drive > 1 ? FAR_MOST : 60;
+  const with_ = s.meet && s.meet.run ? s.pilot : null;   // (a moon the ship is being brought alongside: not a thing in its way)
+  for (const o of WORLDS) {
+    if (o === b || o === with_) continue;
+    const oc = sub(o.pos, s.pos), od = len(oc), least = o.R + CLEAR(o), out = oc.map(v => -v / od);
+    const clear = od < 1.2 * standoff(o) ? Math.max(least, Math.min(od, standoff(o)) / 1.12) : least;   // (leaving a world it is in orbit round, or low over: its way is not bent down under where it is)
+    if (od < clear) {                                 // inside what is to be kept clear of: out of it first, and only then along
+      const along = sub(aim, out.map(v => v * dot(aim, out)));
+      aim = norm(add(out, along, 0.6));
+      if (o === planet) most = 7;
+    } else {
+      const way = o.ball ? (gap >= 0 ? dir : dir.map(v => -v)) : aim;   // (one of the other planets is in the way only where it lies on the straight way to where the ship is going: not on a way already bent round something else, which may point anywhere)
+      const far = dot(oc, way);
+      if (far <= 0 || far >= D) continue;
+      const miss = Math.sqrt(Math.max(od * od - far * far, 0)), wide = o === sun && od >= 1.2 * standoff(o) && dot(sub(s.vel, o.vel), oc) > od ? o.R + PASS_SUN : clear;   // (the sun, come toward on the way to something beyond it — at more than 1 a second: so, never by a ship that is leaving it — is given a wider berth)
+      if (miss > wide * 1.1) continue;
+      let side = sub(way.map(v => v * far), oc);      // from its centre to where the way passes nearest it
+      side = len(side) > 1e-3 ? norm(side) : norm(cross(aim, [0.3, 0.9, 0.1]));
+      aim = norm(add(aim.map(v => v * far), side, wide * 1.15 - miss));
+    }
+  }
+  const fall = b === moon ? moon.pos.map(v => v * MOON_FALL) : b.acc || [0, 0, 0], pull = sub(s.g, fall);   // the world's pull on the ship, as the world sees it
+  // Close to a world its pull is more than the main engines or the retro boosters can answer: there the ship flies
+  // level over it, belly to it, and climbs, brakes and holds on its lift engines. Far out it flies nose to its way,
+  // on the main engines and the retro boosters.
+  const at = refOf(s.pos), ad = sub(s.pos, at.pos), ar = len(ad), away = ad.map(v => v / ar), near = ar < 2.6 * at.R;
+  const hard = at.mu / ((at.R + 6) * (at.R + 6));
+  const brake = 0.7 * (near && at === b ? Math.min(RETRO * 2, LIFT - hard) : RETRO - Math.min(len(pull), 0.5 * RETRO));   // what it counts on to stop with
+  // The deep-space drive. While the autopilot flies the ship far from every world — further than FAR_HOLD from the
+  // Earth's centre, outside the Moon's hold and every planet's — and still further from the world it is going to
+  // than that world's zone reaches (its hold; the sun's and the Earth's: FAR_HOLD), the main engines and the retro
+  // boosters give FAR_DRIVE times their push. It comes on and goes off over a second. It belongs to where the ship
+  // is, not to where it set out from or is bound: sent somewhere else in mid-flight, it has what it had. The speed
+  // it may make counts on that push for the way outside the zone, and on what it has always had inside it — where
+  // everything is as it always was. (A flight on which the drive never comes on — any between the Earth and the
+  // Moon — is flown, to the digit, as it always was.)
+  const zone = (b.hold || (b === moon ? FAR_HOLD + moon.far : FAR_HOLD)) - standoff(b) + 1 * Math.max(dot(sub(s.vel, b.vel), dir), 0);   // (the Moon's zone is all of the Earth's, as the Moon sees it: the drive is gone wherever the Earth's begins. And a second's flying more, at the speed it is closing: so that the drive has gone by the time it is there)
+  if (flown) { const open = len(sub(s.pos, planet.pos)) > FAR_HOLD && PLANETS.every(w => len(sub(s.pos, w.pos)) > w.hold) && gap > zone,   // (by distance alone: outside the Earth's, and every other planet's hold — the sun's is the target's zone, or nothing)
+     to = open ? FAR_DRIVE : 1, by = (FAR_DRIVE - 1) * (dt || STEP); s.drive += clamp(to - s.drive, -by, by); } else s.drive = 1;
+  const room = Math.abs(gap), speed = Math.min(most, flown && s.drive > 1 && room > zone ? Math.sqrt(2 * brake * Math.max(zone - 0.2, 0) + 2 * (brake + 0.7 * RETRO * (s.drive - 1)) * (room - zone)) : Math.sqrt(2 * brake * Math.max(room - 0.2, 0)), 0.8 * room, flown && s.drive > 1 && FAR_TURN > 0 ? (() => { const r = sub(s.vel, b.vel), a = dot(r, aim), off = Math.hypot(r[0] - aim[0] * a, r[1] - aim[1] * a, r[2] - aim[2] * a), cap = FAR_TURN * RETRO * s.drive * room / Math.max(off, 1); return cap / Math.max(Math.min(s.drive - 1, 1), 1e-3); })() : 1e9);   // (with the drive at 1 this is, to the digit, what it always was. The last of them: the turn guard, FAR_TURN — eased in and out with the drive itself)
+  const rel = sub(s.vel, b.vel), out = dir.map(v => -v), fallIn = dot(rel, out);
+  let round = sub(rel, out.map(v => v * fallIn)), going = len(round);
+  const went = going;                                 // (how fast it is going round the world, as it is: `going` is made up below when that is next to nothing)
+  if (going < 0.5) { round = cross(b.spin && len(b.spin) > 0 ? b.spin : POLE.map(v => -v), out); going = len(round); if (going < 1e-6) { round = cross(out, [0.3, 0.9, 0.1]); going = len(round); } }
+  const here = standoff(b), vc = Math.sqrt(b.mu / Math.max(D, 0.6 * here)), swing = 1 - sstep(0.06 * here, 0.55 * here, gap), vt = vc * swing * (b === planet ? sstep(5.5, 11, D - b.R) : 1);   // (from low in the Earth's air it climbs clear of the ground before it goes round: nothing there stands higher than 5.6)
+  const dv = [0, 1, 2].map(i => b.vel[i] + aim[i] * speed + round[i] / going * vt - s.vel[i]);
+  if (at !== b && near) {
+    // By a world it is leaving or passing, it is never asked to sink toward it faster than its lift engines can stop
+    // above the height it keeps clear of there — whatever its way to the other world would have of it.
+    const keep = at.R + CLEAR(at), ga = at.mu / (ar * ar), most = -Math.sqrt(2 * 0.6 * Math.max(LIFT - ga, 0.2) * Math.max(ar - keep, 0));
+    const asked = dot(dv, away) + dot(sub(s.vel, at.vel), away);
+    if (asked < most) for (let i = 0; i < 3; i++) dv[i] += away[i] * (most - asked);
+  }
+  // Its way to the world it is sent to may be clear and the way it is GOING not. Sent elsewhere in mid-flight it is
+  // still falling at 40 toward where it was bound, and turning for the new world swept its path across the old one:
+  // it flew into the Earth so. So the path that what is asked would give it is looked at, as each other world sees
+  // it: the turn from the way it is going to the way wanted, at the push it has, and straight on after. If that
+  // path comes inside what is kept clear round a world, it is asked instead to pass beside that world, on the side
+  // its path is on now; and if the way it is going now runs into it, no more speed toward it is asked than the retro
+  // boosters can shed short of it.
+  {
+    const others = typeof WORLDS !== "undefined" ? WORLDS : [planet, moon, sun], clearOf = typeof CLEAR === "function" ? CLEAR : o => o === planet ? 18 : o === sun ? 14 : 5;
+    for (const o of others) {
+      if (o === b || o === with_ || (o === at && near)) continue;
+      const oc = sub(o.pos, s.pos), od = len(oc), keep = 1.15 * (o.R + clearOf(o));
+      if (od < keep * 1.02) continue;                 // (inside it: seen to above)
+      const rv = sub(s.vel, o.vel), w = [0, 1, 2].map(i => rv[i] + dv[i]), wv = len(w), v = len(rv);
+      if (wv < 1 && v < 1) continue;
+      const T = len(dv) / (0.7 * MAIN) + 2;           // how long the turn takes
+      let least = 1e9, px = 0, py = 0, pz = 0;        // the nearest that path comes to its centre
+      for (let k = 1; k <= 16; k++) { const q = T * k / 16, h = 0.5 * q * q / T; px = rv[0] * q + dv[0] * h; py = rv[1] * q + dv[1] * h; pz = rv[2] * q + dv[2] * h; const e = Math.hypot(px - oc[0], py - oc[1], pz - oc[2]); if (e < least) least = e; }
+      if (wv > 1e-3) { const ex = oc[0] - px, ey = oc[1] - py, ez = oc[2] - pz, along = (ex * w[0] + ey * w[1] + ez * w[2]) / wv; if (along > 0 && along < D) least = Math.min(least, Math.sqrt(Math.max(ex * ex + ey * ey + ez * ez - along * along, 0))); }   // (no further on than the world it is bound for: what lies beyond that is not in its way)
+      if (least >= keep) continue;
+      const to = oc.map(q => q / od), vd = v > 0.5 ? rv.map(q => q / v) : w.map(q => q / wv), cap = Math.asin(keep / od), av = Math.acos(clamp(dot(to, vd), -1, 1));
+      let side = sub(vd, to.map(q => q * dot(vd, to)));   // the side its path is on now
+      if (len(side) < 1e-3) side = sub(w, to.map(q => q * dot(w, to)));
+      if (len(side) < 1e-3) side = cross(to, [0.3, 0.9, 0.1]);
+      side = norm(side);
+      const beside = Math.min(cap * 1.08 + 0.01, 1.5), d = add(to.map(q => q * Math.cos(beside)), side, Math.sin(beside)), ask = d.map(q => q * Math.max(wv, 1));
+      if (av < cap) { const most = Math.sqrt(2 * 0.6 * RETRO * Math.max(od - keep, 0)), closing = dot(ask, to); if (closing > most) for (let i = 0; i < 3; i++) ask[i] -= to[i] * (closing - most); }
+      for (let i = 0; i < 3; i++) dv[i] = ask[i] - rv[i];
+      aim = len(ask) > 0.5 ? norm(ask) : d;
+    }
+  }
+  const n = len(dv);
+  // the change wanted; the world's pull answered — but for the share of it that going round takes up
+  const push = [0, 1, 2].map(i => dv[i] * 2.0 - pull[i] - out[i] * vt * vt / D);
+  s.held = false;
+  if (b === s.pilot && room < (b.mu ? Math.min(1.5, 0.5 * here) : 0.25) && Math.abs(fallIn) < Math.min(0.15, 0.06 * here) && Math.abs(went - vc) < Math.min(0.1, 0.1 * here) && s.fair < 0.004) {   // in orbit: engines off, and the ship is the visitor's again
+    if (!b.mu) {                                      // (by a world with no pull there is no orbit to be in: the last of its speed beside it, under a tenth of a unit a second, is taken off while its engines run down, and it is handed back at rest)
+      const M = s.meet && s.meet.b === b ? s.meet : (s.meet = { b, met: true });
+      if (!M.dock) M.dock = s.t;
+      for (let i = 0; i < 3; i++) s.vel[i] = b.vel[i];
+      want[0] = want[1] = want[2] = 0; turn[0] = turn[1] = turn[2] = 0;
+      if (s.t - M.dock < 4 && dot(s.ax[2], dir) < 0.97) { steer(dir, away, 2.5, 0.8); return; }   // (and its nose is brought round to the moon it has come to: four seconds at the most)
+      if (s.t - M.dock < 1.5) return;
+    }
+    s.pilot = null; s.arrived = { b, t: s.t }; want[0] = want[1] = want[2] = 0; turn[0] = turn[1] = turn[2] = 0; return;
+  }
+  if (!near) {
+    // Under way: the nose keeps to the way it is going, and leans from it to put the engines' push where it is
+    // wanted — toward the push while the main engines burn, away from it while the retro boosters do.
+    const par = dot(push, aim), perp = sub(push, aim.map(v => v * par)), lean = par / (par * par + 0.09), most = 1.2 / Math.max(len(perp) * Math.abs(lean), 1.2);
+    steer(norm(add(aim, perp, lean * most)), away, 3.0, 1);
+  } else {                                            // by a world: level over it, top away from it, nose (or tail) to whatever is wanted across it
+    const flat = sub(push, away.map(v => v * dot(push, away))), fl = len(flat);
+    let nose = sub(s.ax[2], away.map(v => v * dot(s.ax[2], away)));
+    const east = b === meetAt && s.meet && s.meet.w ? norm(cross(s.pilot.of.spin, away)) : null;   // (waiting for a moon, at rest over its planet's ground, and setting off ahead of it: nose the way the planet turns, and never more than a quarter turn from it. Taken back by a key there and left, the ship falls and is carried that way over the ground as it falls: nose to that it comes down whole, tail to it it is lost)
+    if (fl > 0.06 && len(nose) > 0.1) nose = flat.map(v => v * Math.sign(dot(flat, east || nose) || 1));
+    else if (east) nose = east;
+    steer(len(nose) > 0.1 ? norm(nose) : s.ax[0], away, 2.5, 0.8);
+  }
+  thrustFor(push);
+}
+
+// How far it is banked: the angle its right wing is down from level, over the world it is at.
+const bankNow = () => { const u = norm(sub(s.pos, refOf(s.pos).pos)); return Math.atan2(-dot(s.ax[0], u), dot(s.ax[1], u)); };
+const noseLevel = () => 1 - sstep(0.7, 0.95, Math.abs(dot(s.ax[2], norm(sub(s.pos, refOf(s.pos).pos)))));   // (1 with its nose near level, 0 with it straight up or down, where banking means nothing)
+function pilot(dt){
+  // A key held since before the ship was put where it is — through a wreck and the page's beginning again — is not
+  // a command to the new ship: it used to be (a held key repeats), so that the ship was the hand's in its first
+  // second, nose down and fast, with the keys that had just wrecked it still pressed. Such a key means nothing until
+  // it has been let go.
+  let k = s.keys; const W = innerWidth, H = innerHeight;
+  if (s.taps) { k = Object.assign({}, k, s.taps); s.taps = null; }   // (a key pressed and let go inside this one frame: read once, as a press — it used to be missed, and a quick tap on a slow frame took the ship from nothing)
+  if (s.mute) {
+    let any = false; for (const q in s.mute) { if (s.mute[q] && k[q]) any = true; else delete s.mute[q]; }
+    if (any) { k = Object.assign({}, k); for (const q in s.mute) k[q] = false; } else s.mute = null;
+  }
+  want[0] = 0; want[1] = k.up ? 1 : 0; want[2] = (k.fwd || s.lock ? 1 : 0) - (k.back ? 1 : 0);
+  turn[0] = (k.pu ? 1 : 0) - (k.pd ? 1 : 0); turn[1] = (k.yr ? 1 : 0) - (k.yl ? 1 : 0); turn[2] = (k.rr ? 1 : 0) - (k.rl ? 1 : 0);
+  if (s.ptr && performance.now() - s.ptr.t0 > 140) {    // a held press: steer toward the pointer, measured from the ship's place on screen, engines lit
+    const r = 0.22 * Math.min(W, H), ease = v => Math.sign(v) * Math.max(Math.abs(v) - 0.12, 0) * 0.74;   // (nothing close to the ship; and never as hard as the keys)
+    const ex = ease(clamp((s.ptr.x - 0.5 * W) / r, -1, 1)), inAir = airy(s.fair);
+    // In air it turns as a plane does: it banks toward the pointer, and its lift carries it round (with a little
+    // rudder to help); out of the air there is nothing to bank against, and it simply swings its nose that way.
+    turn[0] += ease(clamp((0.54 * H - s.ptr.y) / r, -1, 1)); turn[1] += ex * (1 - 0.65 * inAir); want[2] = Math.max(want[2], 1);
+    if (inAir > 0 && !turn[2]) turn[2] = clamp((1.25 * ex - bankNow()) * 2.5, -1, 1) * inAir * noseLevel();
+  }
+  let hands = want[1] || k.fwd || k.back || turn[0] || turn[1] || turn[2] || s.barrel;   // (the engines' lock is not a hand on the ship)
+  // Match velocity: while the key is held the ship works to still itself against the locked world (or, with none
+  // locked, the world it is at): it turns its nose — or its tail, whichever is nearer — to the way it is drifting,
+  // and burns. Gravity is not answered: stilled over a world, it starts to fall.
+  s.matching = !!k.match && !hands && s.mode !== "intro";
+  if (s.matching) {
+    const mb = s.target || refOf(s.pos), a = sub(mb === AW && s.fair > 0 ? windAt(s.pos) : mb.vel, s.vel), al = len(a);   // (in the planet's air, it is the air — and the ground — that it stills itself against)
+    if (al > 0.08) steer(a.map(v => v * Math.sign(dot(a, s.ax[2]) || 1) / al), s.ax[1], 3.0, 1);
+    thrustFor(a.map(v => v * 3)); hands = true;
+  }
+  // The ship is the visitor's from the first touch of a flying control, and for good: after that nothing flies it
+  // but their hands — and the autopilot, while they have it engaged, which any flying control takes it back from.
+  if (hands && s.mode !== "intro") { s.touched = true; s.pilot = null; s.held = false; s.idle = 0; s.arrived = null; if (s.cruise) setCruise(false); }
+  // Left alone: with no control touched for AWAY seconds, in the planet's air or standing on the planet, the ship
+  // flies itself again — off the ground if it is on it, and back to the low flight the page opens with. Never out
+  // of the air: there, to be left alone is to orbit.
+  s.idle += dt;
+  const atPlanet = (s.on === AW && FLIES(AW)) || (!s.on && refOf(s.pos) === AW && s.fair > 0.004);
+  // …and a ship FALLING at a world with no hand on it is taken sooner (see fallingAt): it has seconds, not the
+  // AWAY it would be given standing or flying. Once taken so it is flown as a cruise is — out to an orbit first if
+  // it is far out, then down to low flight — until a control is touched.
+  const falling = !s.fell && s.touched && !s.on && !s.pilot && !s.cruise && !s.stay && !s.ptr && s.idle > FALL_IDLE && fallingAt();
+  if (s.idle === dt || s.pilot || s.cruise || !s.touched || s.stay) s.away = s.fell = false;   // (stay: a ship set down to watch something is left where it is, until a control is touched)
+  else if (!atPlanet && !s.fell && !falling) s.away = false;
+  else if (!s.away && (falling || (s.idle > AWAY && !s.ptr))) { s.away = true; s.lock = false; if (falling) { s.fell = true; s.cruiseT = s.t; s.cruiseLaw = ""; s.seenTop = -9; } }
+  if (s.mode === "intro") {
+    s.hold = null; s.holdA = 0;
+    // dive in until the ship is down in the cloud tops
+    if (s.falt + SEA < TOP - 0.10) s.mode = "auto";
+    return;
+  }
+  if (s.cruise && !sphereOf(s.pos)) setCruise(false);   // (carried out of every world's hold: there is nothing left to cruise over)
+  if (s.warp && (s.pilot || s.cruise || s.away || !s.touched)) s.warp = false;   // (the hand's drive: put out by anything that takes the ship from the hand)
+  s.warpNear = null; if (s.warp) { const bar = warpOut(); if (bar) { s.warp = false; s.warpCut = { t: s.t, b: bar }; } }   // (…and by a wreck, or a small moon it has come beside)
+  if (!s.pilot) s.drive = s.warp ? s.drive + clamp(WARP - s.drive, 0, (WARP - 1) * dt / 0.25) : 1;   // (the deep-space drive is the autopilot's by its own rule; and the hand's where the hand has lit it, coming up over a quarter of a second. Anyone else's, it is gone)
+  s.mode = s.pilot ? "pilot" : s.cruise ? "cruise" : !s.touched ? "auto" : s.away ? "away" : "manual";
+  if (s.mode === "manual" || s.mode === "pilot") s.seenTop = -9;   // (in a hand's keeping, or the autopilot's: what was seen ahead is forgotten)
+  if (s.mode === "pilot") { flyTo(dt); if (!s.pilot) { s.mode = "manual"; s.drive = 1; } return; }
+  if (s.mode === "manual") { holdHeight(turn[0] !== 0 || !!s.barrel); return; }   // its hands' commands, and what the air and the worlds' pull do with them: nothing else (but its wings keep its height)
+  s.hold = null; s.holdA = 0; s.free = false; s.pitched = false;
+  if (s.mode === "cruise" || (s.mode === "away" && s.fell)) {   // (…or caught falling, with no hand on it: the same way)
+    // Far out from its world (well above the height the autopilot orbits at) it goes to it first, the autopilot's
+    // way, as far as that orbit; from there, or from anywhere lower, it comes down and cruises.
+    const b0 = sphereOf(s.pos) || planet, b = b0.of && !b0.mu ? b0.of : b0, high = len(sub(s.pos, b.pos)) - b.R;   // (b0.of: beside a moon too small to pull, it is that moon's planet it flies over)
+    if (high > (s.cruiseLaw === "far" ? 1.15 : 2.2) * ORBIT_UP(b)) {
+      s.cruiseLaw = "far"; s.pilot = b; flyTo();
+      const there = !s.pilot; s.pilot = null; s.arrived = null;
+      if (!there) return;
+    }
+    if (s.cruiseLaw === "far") s.cruiseLaw = "";
+    if (cruisePowered(dt)) return;
+  }
+  // Put standing on the grass as the page begins (see START), with no hand on it, it stands: still, its engines off,
+  // the sun going down ahead of it. After START.stand seconds it takes off by itself — on its lift engines and its
+  // mains together, as a ship left alone on the ground does — and flies as it always has with no hand on it: to the
+  // sunset's own line, and along it for ever.
+  if (s.mode === "auto" && s.stood && s.t - s.startT < START.stand) { want[0] = want[1] = want[2] = 0; turn[0] = turn[1] = turn[2] = 0; return; }
+  // Until it is touched it flies itself: on down through the clouds, and then low over the land and the sea along
+  // the line between day and night, where it is always sunset — its wings carrying it, its main engines keeping the
+  // speed they need, its nose following the lie of the ground ahead.
+  const d0 = AW === planet ? s.pos : sub(s.pos, AW.pos), r = len(d0), up = d0.map(v => v / r), vr = dot(AW === planet ? s.vel : sub(s.vel, AW.vel), up), away = s.mode !== "auto";   // (away: left alone, or cruising: not the load flight)
+  const ease = s.mode === "cruise" ? sstep(0, 1.2, s.t - s.cruiseT) : away ? s.fell ? 1 : sstep(AWAY, AWAY + 2.5, s.idle) : s.stood ? sstep(START.stand, START.stand + 1.5, s.t - s.startT) : 1;   // (taking over a ship left alone, it comes in gently)
+  const ub = into(planet, up), phi = LON0 - Math.atan2(ub[2], ub[0]), tgt = outof(planet, routeAt(phi + 6.7 / PLANET_R, [0, 0, 0])), air = sub(s.vel, windAt(s.pos));
+  let fwd = norm(sub(tgt, up.map(v => v * dot(tgt, up)))); const p = [0, 0, 0];
+  // Its route is its start's own latitude (see RLAT). Begun standing further from the equator than a route can lie,
+  // it comes to its route on a slant that KEEPS THE SUNSET: west at just the pace the ground turns east under it
+  // there, and with what speed it has over that — it cannot fly slower than its wings need — toward the route.
+  let paceHere = PACE;
+  if (!away && s.stood) {
+    const lat = Math.asin(clamp(ub[1], -1, 1)), off = (RLAT - lat) * PLANET_R;
+    if (Math.abs(off) > 0.5) {
+      const west = norm(cross(POLE, up)), n0 = cross(up, west), north = dot(n0, POLE) > 0 ? n0 : n0.map(v => -v), vw = EARTH_W * PLANET_R * Math.cos(lat);
+      const slant = Math.min(Math.max(Math.acos(clamp(vw / (1.2 * LOW_V), 0, 1)), 0.35), Math.atan(Math.abs(off) / 10)), sg = Math.sign(off);
+      fwd = norm(add(west.map(v => v * Math.cos(slant)), north, sg * Math.sin(slant))); paceHere = vw / Math.cos(slant);
+    }
+  }
+  if (away) {                                         // (a ship left alone, or cruising, keeps the way it was going: the load flight alone follows the sunset)
+    const now = sub(s.ax[2], up.map(v => v * dot(s.ax[2], up)));
+    if (len(now) > 0.2) fwd = norm(now);
+  }
+  // The ground ahead: it rises to clear what is coming, in good time. It is looked at from close under the nose out
+  // to some seconds' flying, closer together near than far and at slightly different places each frame, so that no
+  // sharp ridge slips between the looks; and the highest thing found is kept in mind for a moment (seenTop), so that
+  // a crest once seen is cleared, and it comes down the far side gently.
+  const here = groundR(AW, d0) - AW.R; let floor = here;
+  for (let k = 0, d = 0.10 * (1 + 0.08 * (frames % 4)); k < 16; k++, d *= 1.3) {
+    for (let i = 0; i < 3; i++) p[i] = d0[i] + fwd[i] * d * Math.max(1, s.v / LOW_V);
+    floor = Math.max(floor, groundR(AW, p) - AW.R - 0.04 * d);
+  }
+  floor = s.seenTop = Math.max(floor, s.seenTop - 0.45 * dt, here);
+  const LOWC = Math.max(s.mode === "cruise" ? cruiseAt(AW)[0] : LOW, AW === planet ? 0 : cruiseAt(AW)[0]);   // (the height it keeps: the load flight's; or the cruise's, which may have been asked for)
+  const gap = floor + LOWC - s.falt, climb = clamp(0.9 * gap - 0.25 * vr, -0.30, 0.50);   // the slope of the path it wants: up or down toward its height, eased by how fast it is already closing
+  const cur = norm(sub(s.ax[2], up.map(v => v * dot(s.ax[2], up)))), off = Math.atan2(dot(cross(cur, fwd), up), dot(cur, fwd));   // how far it has to turn, + to the right
+  const yaw = clamp(1.4 * off, -0.32, 0.32), ahead = spin(cur, up.map(v => v * yaw * 0.5));
+  const nose = norm(add(ahead, up, Math.tan(climb)));
+  steer(nose, spin(up, nose.map(v => v * -2.0 * yaw)), 3.0 * ease, 0.6);        // banking into the turn, so that its lift carries it round
+  // Its speed, through the air: never less than its wings need to carry its weight at the height it wants (and a
+  // little more to climb on); and, having that, the speed that keeps it under the same sun — the ground's own speed
+  // eastward there, flown westward — with something more or less to come back to its station when high ground, which
+  // it must cross faster, has carried it ahead. The main engines to gain speed, the retro boosters to lose it.
+  const needs = 1.15 * stallAt(floor + LOWC) + 0.3 * clamp(gap, 0, 1.5);
+  let lag = 0;
+  if (!away) { if (dips()) dipHeld += (Math.min(sky.horizonDip, dipMost()) - dipHeld) * Math.min(1, (dt || STEP) / DIP_T); const al = Math.atan2(dot(up, NOON2), dot(up, NOON1)) - duskAt(dipHeld); lag = (al - 6.283185307 * Math.round(al / 6.283185307)) * PLANET_R * Math.cos(RLAT); }   // how far east of its station it is
+  const vf = dot(air, s.ax[2]), speed = Math.max(needs, (s.mode === "cruise" ? cruiseAt(AW)[1] : paceHere) + 0.3 * clamp(lag, -2.5, 5));
+  want[2] = clamp(DRAG * s.fair * speed / MAIN + (speed - vf) * 0.9, -0.8, 1) * ease;
+  if (away || s.stood) {                              // (…or begun standing on the ground, with no hand on it yet)
+    // …and until its wings have the speed to carry it — off the ground or the sea, or caught falling — its lift
+    // engines hold it up, and lift it clear.
+    const need = stallAt(s.falt), short = 1 - clamp(vf / need, 0, 1) * clamp(vf / need, 0, 1);
+    want[1] = clamp((AW.g * short + 1.6 * clamp(gap, -0.2, 0.6) - 1.2 * vr) / LIFT, 0, 1) * ease;
+    const under = s.falt - here;                       // (and should the ground come close under it all the same, they push it off)
+    if (under < 0.22) want[1] = Math.max(want[1], clamp((0.22 - under) / 0.10, 0, 1) * ease);
+    if (s.on || (gap > 0.25 && vf < 0.8 * need)) { want[1] = 1; want[2] = Math.min(want[2], s.on ? 0 : 0.5); }   // (off the surface straight up, and well clear, before it makes speed)
+  }
+}
+
+// R ALONE — the lift engines held and nothing else asked of the ship (no pitch, no bank, no roll; and no main
+// engines or boosters, or with them until it has flying speed): it is lifted LEVEL and comes to a HOVER. It used to loop: rising fast, its fins swung its nose up
+// into the climb, its top came round to the horizon and then to the ground, and the lift engines, which push along
+// its own up, drove it down again — every time R was held long enough, and into the ground at some places. Now, so
+// held, it is kept top to the sky at any height and speed (see where it rights itself), its fins answer only to its
+// way ACROSS the ground, and the lift engines' push eases off as it comes up to the height they will carry it to
+// (HOVER): it is lifted no faster than the world's own pull could stop it by that height, so the climb slows and
+// stops there, on a light world as on a heavy one. The height hold stands aside meanwhile (it would pitch the ship
+// against the lift), and takes the height it is let go at, if it is flying. Only low over a world (within HOVER_ZONE
+// of its ground): higher, and out in space, R is the plain push along the ship's own up that it always was.
+// R WITH THE MAIN ENGINES ("R to lift off, then Space to go", the thumb still on R): from the hover Space runs it
+// forward, level; once it has flying speed its wings carry it, the height hold takes it at no less than the hover's
+// height, and the lift engines stop pushing. (They used to go on pushing along the ship's own up as its fins swung
+// its nose into the climb: the same loop, with speed on.) A pitch, bank or roll key gives the hand the ship as ever.
+const HOVER = (h => h && h.split(",").map(Number).length === 2 ? h.split(",").map(Number) : [2.5, 3.0])((/[?&]hover=([0-9.,]+)/.exec(location.search) || [])[1]);   // R alone: how high over the ground the lift engines carry the ship, and the fastest they lift it, units/s (?hover=a,b: for the tests). So low that, let go there with no way on it, it comes down within what a landing allows
+const hovering = () => s.mode === "manual" && !!s.hover, winged = () => s.mode === "manual" && !!s.winged;
+const HOVER_ZONE = 3 * HOVER[0] + 2;
+planet.hoverAt = HOVER;                              // (for tests)
+function holdHeight(pitching){
+  const d0 = AW === planet ? s.pos : sub(s.pos, AW.pos), r = len(d0), up = d0.map(v => v / r), air = sub(s.vel, windAt(s.pos)), sp = len(air), vr = dot(AW === planet ? s.vel : sub(s.vel, AW.vel), up);
+  s.holdA = 0;
+  // (R with no pitch, bank or roll asked: see above. Below flying speed it hovers, with the main engines or
+  // without them; at flying speed WITH the main engines the wings and this hold have it, and the lift engines rest.)
+  const lifted = want[1] > 0 && !turn[0] && !turn[2] && !s.barrel && !s.on && !s.matching && refOf(s.pos) === AW && r - groundR(AW, d0) < HOVER_ZONE;
+  s.winged = lifted && (want[2] !== 0 || Math.abs(s.thr) >= 0.05) && s.fair > HOLD_AIR && dot(air, s.ax[2]) >= 0.92 * stallAt(s.falt);
+  s.hover = lifted && !s.winged;
+  if (s.hover) { s.hold = null; s.pitched = false; s.free = false; return; }
+  if (refOf(s.pos) !== AW || s.fair <= HOLD_AIR || sp < 0.92 * stallAt(s.falt)) { s.hold = null; s.pitched = false; if (s.fair <= HOLD_AIR) s.free = false; return; }
+  if (pitching) { s.hold = null; s.pitched = true; s.free = false; return; }
+  const ground = groundR(AW, d0) - AW.R, over = s.falt - ground;
+  if (s.pitched) {                                    // the pitch has just been let go: a nose left well up is a climb out
+    s.pitched = false;
+    s.free = Math.asin(clamp(dot(s.ax[2], up), -1, 1)) > HOLD_NOSE;
+  }
+  if (s.free) { if (vr > 0.02 * sp) return; s.free = false; }   // …which lasts as long as it climbs
+  if (!s.hold) s.hold = { h: Math.max(over + Math.min(vr, 0) * Math.abs(vr) / 3.0, HOLD_MIN) };   // (coming down, it takes the height it can level off at)
+  if (s.winged && s.hold.h < HOVER[0]) s.hold.h = HOVER[0];   // (R held with the main engines, flying: up to the hover's height and held there — a climbing take-off, not a loop)
+  // It is done as a pilot would do it, by the pitch: the nose is brought to the slope the path should have — up to
+  // gain the height wanted or to clear what is coming, down to lose it — and its wings carry the path after its nose.
+  if (s.warp && s.thr > 0.2 && vr >= 0 && over - s.hold.h > 0.5) s.hold.h = over - 0.5;   // (THE ONE SOFTENING: with the hand's drive lit and the main engines burning, a ship thrown above the height it held — while it is still going up — is held where it gets to, half a unit under at the most, and not hauled back down: at such speeds the pull-down ended in the ground — from standing on land at four times, Space alone was lost in 4.5 s every time)
+  const h = s.hold.h, fl = sub(air, up.map(v => v * dot(air, up))), fll = len(fl), p = [0, 0, 0];
+  let under = ground, rise = -1e9;
+  // (The ground is looked at from a tenth of a second ahead to three seconds ahead, closer together near than far,
+  // and at slightly different places each frame, so that no ridge slips between the looks; and what a look has once
+  // found is kept in mind for a moment.)
+  if (fll > 0.3) for (let k = 0, tt = 0.08 * (1 + 0.07 * (frames % 4)); k < 15; k++, tt *= 1.3) {
+    const far = tt * sp;
+    for (let i = 0; i < 3; i++) p[i] = d0[i] + fl[i] / fll * far;
+    const gi = groundR(AW, p) - AW.R;
+    if (tt < 0.75) under = Math.max(under, gi);        // (what is just ahead counts as what is under it: it does not dip behind a crest only to meet the next)
+    rise = Math.max(rise, 1.3 * (gi + h - s.falt) / Math.max(tt - 0.15, 0.12));
+  }
+  s.hold.rise = rise = Math.max(rise, (s.hold.rise === undefined ? -1e9 : s.hold.rise) - 0.12 * Math.max(sp, 1));
+  const climb = clamp(Math.max(1.6 * (under + h - s.falt), rise), -0.35 * sp, 0.62 * sp);   // the rate of climb wanted
+  const slope = Math.asin(clamp(climb / sp, -0.5, 0.75)), nose = Math.asin(clamp(dot(s.ax[2], up), -1, 1)), level = Math.max(dot(s.ax[1], up), 0.35);
+  turn[0] = clamp((slope - nose) * 4.0 / (TURN[0] * level), -1, 1);             // (banked, its pitch lifts the nose by less: more of it)
+  if (s.on) s.holdA = clamp(3.0 * (h - over), 0, 1.5);                          // (on the ground or the sea, at flying speed: its wings lift it off)
+}
+
+// One step of the physics.
+function tick(h){
+  const A = s.ax, p = s.pos, v = s.vel, g = s.g;
+  // turning: the ship's rates follow what is asked of them, quickly; and its attitude follows its rates
+  for (let i = 0; i < 3; i++) s.rate[i] += (turn[i] * TURN[i] - s.rate[i]) * Math.min(1, h * 6);
+  let w = [0, 0, 0];
+  for (let i = 0; i < 3; i++) w[i] = (-s.rate[0] * A[0][i] + s.rate[1] * A[1][i] - s.rate[2] * A[2][i]) * h;
+  if (s.on && s.onN) { const c = cross(A[1], want[1] > 0 ? norm(sub(p, s.on.pos)) : s.onN), k = (want[1] > 0 ? 8.0 : 4.0) * h; for (let i = 0; i < 3; i++) w[i] += c[i] * k + (s.on.spin ? s.on.spin[i] * h : 0); }   // standing on a surface it settles level on it, on its belly — until its lift engines burn: then it rights itself, top to the sky (see below)
+  // In air the ship keeps its attitude to the ground under it as it goes round the world.
+  // (The air turns with the planet: everything the air does to the ship, it does by the ship's motion through it.)
+  const blow = s.fair > 0 ? windAt(p) : ZERO3, va = [v[0] - blow[0], v[1] - blow[1], v[2] - blow[2]];
+  const pw = AW === planet ? p : sub(p, AW.pos), vw = AW === planet ? v : sub(v, AW.vel), r0 = len(pw), wing = s.on ? 0 : airy(s.fair), sp0 = len(va), going = wing * sstep(0.2, 1.2, Math.abs(dot(va, A[2])));
+  if (wing > 0) { const c = cross(pw, va), carry = wing / (r0 * r0), turning = AW.spin || ZERO3; for (let i = 0; i < 3; i++) w[i] += (c[i] * carry + turning[i] * wing) * h; }
+  // Out of the air, near a world and in the visitor's hands, it is kept the same way: its attitude to that world's
+  // horizon, turning once round with each orbit (a turn that, once it has it, costs no thrust to keep) — so a ship
+  // in orbit goes on pointing along its path, with the world under it. Far from any world, to the stars.
+  if (wing < 1 && s.mode === "manual" && !s.on) {
+    const b = refOf(p), d = sub(p, b.pos), rr = len(d), k = (1 - wing) * (1 - sstep(2 * b.R, 5 * b.R, rr - b.R));
+    if (k > 0) { const c = cross(d, sub(v, b.vel)), q = k * h / (rr * rr); for (let i = 0; i < 3; i++) w[i] += c[i] * q; }
+  }
+  // …and its fins swing its nose to the way it is going, as a weathervane's — whichever way it is pointing: coming
+  // into the air tail first or flat on, as it may from orbit, it is turned nose to its way (and then its wings bite).
+  // (Lifted on its lift engines alone — see R ALONE — they answer only to its way across the ground: not to the climb.)
+  const hov = hovering(), vv = hov ? add(va, pw, -dot(va, pw) / (r0 * r0)) : va, spv = hov ? len(vv) : sp0;
+  const vane = wing * Math.max(sstep(0.2, 1.2, Math.abs(dot(vv, A[2]))), sstep(2.5 * flyOf(AW).g, 5.0 * flyOf(AW).g, spv));   // (going forward at all; or going fast any way up — not while it is lifted slowly straight up on its lift engines)
+  if (vane > 0 && spv > 1e-4) {
+    let c = cross(A[2], vv), cl = len(c) / spv;
+    if (dot(vv, A[2]) < 0) { if (cl < 1e-3) { c = A[0].map(x => x * spv); cl = 1; } const k = 0.45 / cl; c = c.map(x => x * k); }   // (pointing backward: turned about steadily, not flung)
+    const k = VANE * vane * h / spv;
+    for (let i = 0; i < 3; i++) w[i] += c[i] * k;
+  }
+  // Burning, the lift engines hold the ship upright (there is one at each wingtip: they can). Standing on a hillside
+  // it leans with the hill, and its lift engines' push leaned with it: more along the ground than off it, so that it
+  // slid across the slope, and sometimes into it. Now it rights itself as they come up, and slow over the ground it
+  // stays upright on them — until it is flying on its wings, or a hand turns it.
+  if (want[1] > 0 && !s.on && s.mode === "manual" && !turn[0] && !turn[2]) {
+    const b = AW !== planet ? AW : refOf(p), q = sub(p, b.pos), ql = len(q), c = cross(A[1], q), k = 6.0 * want[1] * (hov ? 1 : (1 - going) * (1 - sstep(1.5, 4.0, ql - b.R - (b.top || 0)))) * h / ql;   // (R alone: at any height and speed)
+    if (k > 0) for (let i = 0; i < 3; i++) w[i] += c[i] * k;
+  }
+  let f = spin(A[2], w), u = spin(A[1], w);
+  f = norm(f); const rt = norm(cross(u, f)); u = cross(f, rt);
+  s.ax = [rt, u, f];
+  // Its engines, along its own axes.
+  // (Under a hand the main engines take half a second to come up to full, so that a tap is a touch of speed.)
+  const T = s.push;
+  s.thr = s.mode === "manual" ? s.thr + clamp(want[2] - s.thr, -h / 0.12, h / 0.5) : want[2];
+  const breath0 = s.mode === "pilot" ? s.drive : s.mode === "cruise" ? 1 : breathAt(s.fair, sp0 / flyOf(AW).v), breath = s.mode === "manual" && s.drive > 1 && !(s.warpNear && s.thr > 0) ? breath0 + (s.drive - breath0) * Math.min((s.drive - 1) / (WARP - 1), 1) : breath0;   /* (under a hand that has lit the drive: the drive's push, in place of a hand's quarter) */   // (flown for the visitor, its engines run on their reserve: their whole push anywhere — and, on the autopilot's way far from every world, more: see FAR_DRIVE)
+  const hk = s.mode === "manual" ? handAt(p) : 1;   // (under a hand, at a flying world: see handAt)
+  let ease1 = 1;
+  if (hov) { const over = r0 - groundR(AW, pw), vr = dot(vw, pw) / r0, most = Math.min(HOVER[1], Math.sqrt(2 * (AW.mu / (r0 * r0)) * Math.max(HOVER[0] - over, 0))); ease1 = clamp((most - vr) / 0.5, 0, 1); }   // (R alone: no faster up than the world's pull can stop by the height it is carried to — as fast as ever near the ground, not at all at the top)
+  if (winged()) ease1 = 0;   // (R with the main engines at flying speed: its wings carry it, and the height hold has it — the lift engines' push along the ship's own up is what looped it)
+  T[0] = 0; T[1] = want[1] * LIFT * hk * ease1; T[2] = (s.thr > 0 ? s.thr * MAIN : s.thr * RETRO) * (breath - VAC * (1 - hk));
+  // Its wings (see BANK_G): what level flight needs, what the hold asks, and what a bank turns it with — square to
+  // its way through the air — within what they can do at this speed in this air.
+  const vf0 = Math.max(dot(va, A[2]), 0), cap = s.fair > 0 ? Math.min(planet.g * s.fair * vf0 * vf0 / (WING_V * WING_V), 2.6 * planet.g) : 0;
+  const wings = [0, 0, 0];
+  s.wing[0] = s.wing[1] = 0; s.wing[2] = cap; s.wing[3] = 0;
+  if (cap > 0 && sp0 > 0.05) {
+    const upv = [pw[0] / r0, pw[1] / r0, pw[2] / r0], vu = dot(va, upv) / sp0, vout = dot(vw, upv);
+    const lev = Math.sqrt(Math.max(1 - vu * vu, 0)), weight = -dot(g, upv) + (AW.acc ? dot(AW.acc, upv) : 0) - (dot(vw, vw) - vout * vout) / r0;   // what it weighs, going round the world this fast
+    if (lev > 0.05) {
+      const fn = clamp((weight + s.holdA) * lev, -cap, cap), side = norm(cross(upv, va));
+      const room = Math.sqrt(Math.max(cap * cap - fn * fn, 0)), fs = clamp(-BANK_G * dot(rt, upv) * going, -room, room);   // (a wing down turns it that way)
+      for (let i = 0; i < 3; i++) wings[i] = (upv[i] - va[i] / sp0 * vu) / lev * fn + side[i] * fs;
+      s.wing[0] = fn; s.wing[1] = fs; s.wing[2] = cap; s.wing[3] = weight;
+    }
+  }
+  for (let i = 0; i < 3; i++) v[i] += g[i] * h * 0.5;                            // kick
+  for (let i = 0; i < 3; i++) v[i] += (u[i] * T[1] + f[i] * T[2] + wings[i]) * h;
+  if (s.fair > 0) {                                   // the air: drag on all its motion, and its wings' hold on what is not along the nose
+    // Its wings do not let it slide flat-on through the air, nor (less) sideways: what speed it has across them
+    // they turn along the nose — so it goes where it points, and pulling the nose up, or round when banked, turns it.
+    for (let i = 0; i < 3; i++) v[i] -= blow[i];                               // (as the air sees it…)
+    const s0 = len(v), vx = dot(v, rt), vy = dot(v, u), across = Math.hypot(SLIP[0] * vx, SLIP[1] * vy), ease = going * Math.min(1, TURN_G / Math.max(across, 1e-6));   // (never harder than TURN_G)
+    const side = vx * (1 - 1 / (1 + SLIP[0] * ease * h)), flat = vy * (1 - 1 / (1 + SLIP[1] * ease * h));
+    for (let i = 0; i < 3; i++) v[i] -= rt[i] * side + u[i] * flat;
+    const s1 = len(v), keep = s1 > 1e-6 ? 1 + 0.85 * (s0 / s1 - 1) : 1;                // (most of that speed is kept: the rest is the drag of turning)
+    const cut = keep / (1 + DRAG * s.fair * h);
+    for (let i = 0; i < 3; i++) v[i] = v[i] * cut + blow[i];                   // (…and as the stars do, again)
+  }
+  for (let i = 0; i < 3; i++) p[i] += v[i] * h;                                  // drift
+  s.t += h; setMoon(s.t);
+  // the ground, of either world: it does not go through it. It may stand on it, and be carried with it.
+  const was = s.on;
+  s.on = null;
+  for (const b of WORLDS) {
+    let d = sub(p, b.pos), r = len(d);
+    if (r > b.R + b.top + 0.4) continue;
+    let gr = standR(b, d) + REST;
+    if (r >= gr + (was === b ? 2e-4 : 0)) continue;   // (standing, it is still standing a hair over where it rests: carried round on a turning world its place and the ground's part by the last digits, and for a step in some hundreds it was not "on" the ground it had not left)
+    const base = b.spin ? add(b.vel, cross(b.spin, d), 1) : b.vel;             // how the ground there is moving: with its world, and round with it as it turns
+    const out = [d[0] / r, d[1] / r, d[2] / r], rel = sub(v, base), low = b === planet && gr - REST < b.R + 1e-6;
+    // A lake is water as the sea is, at whatever height its ground stands there: met straight on (what comes down
+    // on it stops sinking and keeps its way; it does not glance off the lie of the lake's bed, which the data has
+    // sloping as often as level), within the sea's limits, with the sea's splash. A ship left on it is held where
+    // it is: come down on a lake with its engines off and going across it at less than LAKE_HOLDS, it is stopped
+    // where it lands (a lake is small, and its bed in the data is as often a hillside as a floor: nothing is left
+    // to slide or skip away down it). Faster than that it skims and slows, as on the sea.
+    const lake = b === planet && !low && lakeAt(d) === 1, sea = b === sun || (low && !onIce(d)) || lake;
+    let n = out; const d0 = d, r0 = r;
+    if (!sea) {                                       // the lie of the ground there: it is pushed out of a slope square to it — off a cliff, not up it
+      const e1 = norm(cross(out, Math.abs(out[1]) < 0.9 ? [0, 1, 0] : [1, 0, 0])), e2 = cross(out, e1), E = 0.05;
+      const g1 = (standR(b, add(d, e1, E)) - standR(b, add(d, e1, -E))) / (2 * E), g2 = (standR(b, add(d, e2, E)) - standR(b, add(d, e2, -E))) / (2 * E);
+      n = norm([out[0] - e1[0] * g1 - e2[0] * g2, out[1] - e1[1] * g1 - e2[1] * g2, out[2] - e1[2] * g1 - e2[2] * g2]);
+      const far = (gr - r) * dot(n, out);
+      d = add(d, n, far); r = len(d); gr = Math.max(standR(b, d) + REST, r);   // (and if that leaves it under ground still, straight up)
+    }
+    let vn = dot(rel, n);
+    landingLimits(len(rel));
+    // Too fast into it — or, as it first touches, too fast altogether — and it is destroyed. (Never while it is
+    // being flown for the visitor: the autopilots keep within these, and are not punished if they should not.)
+    const lim = b === sun ? CRASH.sun : sea ? CRASH.sea : CRASH.land, speed = len(rel);
+    if (!s.boom && (b === sun || ((-vn > lim[0] || (was !== b && speed > lim[1])) && (s.mode === "manual" || -vn > 2.5 * lim[0])))) {   // (the sun: at any speed)
+      s.boom = { t: 0, b, at: into(b, d.map(x => x * gr / r)) };
+      for (let i = 0; i < 3; i++) { p[i] = b.pos[i] + d[i] * gr / r; v[i] = base[i]; }
+      s.on = b; s.lock = false; s.pilot = null; s.held = false; s.away = false;
+      break;
+    }
+    if (sea && was !== b && -vn > 0.12) { s.splash = s.t; s.splashK = clamp(-vn / lim[0], 0.15, 1); }   // a splash, as it comes down on the water
+    const driving = want[1] > 0 || want[2] > 0, rub = (sea ? SEA_RUB : LAND_RUB)[driving ? 0 : 1];
+    if (vn < 0.05 && !driving && dot(n, out) > 0.6 && speed * speed - vn * vn < (lake ? LAKE_HOLDS * LAKE_HOLDS : sea ? 0.004 : 0.02)) { rel[0] = rel[1] = rel[2] = 0; vn = 0; d = d0; r = r0; gr = standR(b, d) + REST; }   // slow enough, on a surface not too steep, with its engines off, it stays where it is on the ground: it is lifted straight back up onto a slope, not out of it and so down it
+    for (let i = 0; i < 3; i++) p[i] = b.pos[i] + d[i] * gr / r;
+    const grip = Math.exp(-h * rub);                                           // it rolls, or skims, while its engines drive it; and brakes when they do not
+    for (let i = 0; i < 3; i++) v[i] = base[i] + (rel[i] - n[i] * Math.min(vn, 0)) * (vn < 0.05 ? grip : 1);
+    if (was !== b && s.lock && s.aloft > 1.5) { s.lock = false; dialAt = -1; }   // (come down out of flight onto a world: the engines' lock is let go — a take-off run that skips is not that)
+    s.onN = n;
+    s.on = b;
+  }
+  gravity(p, g);
+  for (let i = 0; i < 3; i++) v[i] += g[i] * h * 0.5;                            // kick
+  airNow(); s.v = len(s.fair > 0 ? sub(v, windAt(p).map(x => x * airy(s.fair))) : v);   // (its speed: in the air, through the air)
+}
+
+const ZERO3 = [0, 0, 0];
+let onReset = null;                                 // what the readouts do when the page begins again
+let frames = 0;                                     // how many frames have been drawn (for the ?debug line)
+// The page waits for the real Earth before it begins: until its ground has come and its chart is drawn — a moment,
+// as a rule — nothing moves and nothing but the sky is drawn (the title says what it is waiting for). If the Earth
+// does not come in LOAD_WAIT seconds, or cannot be had, the page begins anyway, over the stand-in islands.
+const LOAD_WAIT = 8, pageBegan = performance.now();
+let loading = true, loadedAt = -1;
+const groundIn = () => !!nearFrom && nearAge === 0 && !nearQueue.length && !pieces.some(p => p.far === undefined && awayOf(p) < NEAR_REACH + 30);   // the ground round the ship is built
+function stillLoading(){
+  if (!loading) return false;
+  const waited = (performance.now() - pageBegan) / 1000;
+  if (real === 1 && chart) for (let k = 0; k < 4 && chart; k++) tendChart(20000);     // (its chart is drawn now, while there is nothing else to do)
+  let ground = false;
+  if (real && !(real === 1 && chart)) {              // …and then the ground the first frame will show, built before it is shown
+    const t0 = performance.now();
+    for (let k = 0; k < 60 && !ground && performance.now() - t0 < 12; k++) {
+      if (!nearQueue.length) nearAge = 45;
+      tendLand(false);
+      ground = groundIn();
+    }
+  }
+  if (ground || waited > LOAD_WAIT) {
+    if (!real) real = 2;                              // (waited long enough: the stand-in it is, for this visit — see realWorlds)
+    loading = false; loadedAt = waited; dialAt = -1;
+    if (START) reset();                               // (standing on the ground that has now come; or, if it has not, the old beginning over the stand-in)
+    begun = true;
+    if (real !== 1) console.warn("Pocket Solar System: the real Earth's data " + (real === 2 ? "could not be loaded" : "has not arrived") + "; flying over a stand-in for it.");
+  }
+  return loading;
+}
+// While the page is hidden nothing is drawn and nothing runs: the browser stops calling for frames, and this file
+// keeps no timer. When it is seen again the time it was away is made up before the next frame (comeBack): the
+// worlds are where they would be — they go by the clock, so that costs nothing — and the ship is where what it was
+// doing would have taken it.
+//   A short time away (AWAY_REAL seconds or less): flown through, step by step, as if it had been watched.
+//   Longer: the autopilot, if it was flying, is flown through to its orbit; then —
+//   standing on a world, it has been carried round with it;
+//   cruising, or the load flight, or anywhere in the Earth's air or on the Earth (where a ship left alone is flown
+//     for its visitor after AWAY seconds): it is put on along its course, low over whatever ground is there now;
+//   coasting, out of the air: its path is followed under the worlds' gravity in coarse steps (AWAY_ORBIT of them to
+//     a turn of its orbit). If the path comes down into the Earth's air, it is flown from there as a ship left
+//     alone is. If it comes down on the Moon or the sun faster than can be landed, the ship is lost, and the page
+//     has begun again (a line says so); slower, it is standing there.
+// No more than AWAY_MOST of time away is counted. The engines' lock is let go.
+const AWAY_REAL = 20, AWAY_MOST = 7 * 86400, AWAY_ORBIT = [100, 40], AWAY_STEPS = 400000;
+let hiddenAt = null, owed = 0, catching = false, lostAway = false;
+const wallNow = () => Date.now() / 1000;
+function pageSeen(hidden){
+  if (hidden) { if (hiddenAt === null) hiddenAt = wallNow(); }
+  else if (hiddenAt !== null) { owed += Math.max(wallNow() - hiddenAt, 0); hiddenAt = null; }
+}
+document.addEventListener("visibilitychange", () => pageSeen(document.visibilityState === "hidden"));
+function fly(seconds, until){                         // step by step, as if watched; returns the time flown
+  let done = 0;
+  for (const n = Math.ceil(seconds / 0.05); done < n && !(until && until()); done++) step(0.05);
+  return done * 0.05;
+}
+function ahead(b, d, fwd, reach){                     // the highest ground from here on, some seconds' flying along a way (over the world's datum)
+  const surf = q => (b === sun ? sun.R + sun.floor : groundR(b, q)) - b.R, p = [0, 0, 0];
+  let top = surf(d);
+  for (const tt of [0.3, 0.7, 1.2, 1.8, 2.6, 3.6, 5.0]) { for (let i = 0; i < 3; i++) p[i] = d[i] + fwd[i] * tt * reach; top = Math.max(top, surf(p)); }
+  return top;
+}
+// Put on along its course: over a world, the way it was going over the ground, for so long, at that world's
+// cruising speed — a great circle of it, as the world sees it — and left low over what is there, flying on.
+function along(b, seconds, stay){
+  const d0 = sub(s.pos, b.pos), r0 = len(d0), up0 = d0.map(v => v / r0);
+  const base = b.spin ? add(b.vel, cross(b.spin, d0), 1) : b.vel, rel = sub(s.vel, base), vr = dot(rel, up0);
+  let hz = sub(rel, up0.map(v => v * vr));
+  if (len(hz) < 0.3) hz = sub(s.ax[2], up0.map(v => v * dot(s.ax[2], up0)));
+  if (len(hz) < 0.05) hz = cross(up0, s.ax[0]);
+  const [H, V] = s.cruise ? cruiseAt(b) : CRUISE_AT[b.name] || cruiseAt(b), q = into(b, up0), w = into(b, norm(hz)), n = cross(q, w);   // in the world's own axes: where over it, which way, and the axis of its great circle
+  s.t += seconds; setMoon(s.t);                        // (the worlds go on to where they are now)
+  const turnBy = stay ? 0 : (V * seconds / (b.R + H)) % 6.283185307, c = Math.cos(turnBy), sn = Math.sin(turnBy);
+  const q1 = [0, 1, 2].map(i => q[i] * c + cross(n, q)[i] * sn), w1 = cross(n, q1);
+  const up = stay ? up0 : outof(b, q1), fwd = stay ? norm(hz) : outof(b, w1), high = ahead(b, up.map(v => v * b.R), fwd, V) + H + 0.12, d = up.map(v => v * (b.R + high));
+  for (let i = 0; i < 3; i++) { s.pos[i] = b.pos[i] + d[i]; s.vel[i] = (b.spin ? b.vel[i] + cross(b.spin, d)[i] : b.vel[i]) + fwd[i] * V; }
+  const right = norm(cross(up, fwd));
+  s.ax = [right, cross(fwd, right), fwd]; s.rate = [0, 0, 0]; s.on = null; s.thr = 0; s.acc = 0; s.barrel = null; s.rolled = 0;
+  s.hold = null; s.holdA = 0; s.free = false; s.pitched = false; s.seenTop = -9; if (s.cruise) s.cruiseLaw = "";
+}
+function carried(b, seconds){                         // standing on a world: carried with it
+  const q = into(b, sub(s.pos, b.pos)), ax = s.ax.map(a => into(b, a));
+  s.t += seconds; setMoon(s.t);
+  const d = outof(b, q);
+  for (let i = 0; i < 3; i++) { s.pos[i] = b.pos[i] + d[i]; s.vel[i] = b.vel[i] + (b.spin ? cross(b.spin, d)[i] : 0); }
+  s.ax = ax.map(a => outof(b, a)); s.rate = [0, 0, 0];
+}
+// Coasting: its path under the worlds' gravity, in coarse steps (kick, drift, kick). Returns what ended it, if
+// anything did, and leaves the time not yet made up in coast.left.
+function coast(seconds){
+  const p = s.pos, v = s.vel, g = s.g; let left = seconds, n = 0, h = 0;
+  gravity(p, g);
+  while (left > 1e-9 && n < AWAY_STEPS) {
+    if ((n & 63) === 0) {                             // the step: a share of the time a low orbit of the world it is nearest would take from here
+      const b = refOf(p), r = len(sub(p, b.pos)), turns = seconds / (6.2832 * Math.sqrt(r * r * r / b.mu));
+      h = 6.2832 * Math.sqrt(r * r * r / b.mu) / clamp(AWAY_STEPS / Math.max(turns, 1e-9), AWAY_ORBIT[1], AWAY_ORBIT[0]);
+    }
+    const k = Math.min(h, left);
+    for (let i = 0; i < 3; i++) { v[i] += g[i] * k * 0.5; p[i] += v[i] * k; }
+    s.t += k; left -= k; n++; setMoon(s.t); gravity(p, g);
+    for (let i = 0; i < 3; i++) v[i] += g[i] * k * 0.5;
+    if (typeof PLANETS !== "undefined") for (const b of PLANETS) if (b.fly && Math.hypot(p[0] - b.pos[0], p[1] - b.pos[1], p[2] - b.pos[2]) < b.R + (AIR_TOP - 6) * flyOf(b).air) { coast.left = left; return b; }
+    if (moon.fly && Math.hypot(p[0] - moon.pos[0], p[1] - moon.pos[1], p[2] - moon.pos[2]) < moon.R + (AIR_TOP - 6) * flyOf(moon).air) { coast.left = left; return moon; }   // (the Moon, the same)
+    const r = len(p);
+    if (r < PLANET_R + AIR_TOP - 6) { coast.left = left; return planet; }
+    for (const b of OTHERS) {
+      const d = sub(p, b.pos), rb = len(d);
+      if (rb < b.R + b.top + 0.4 && rb < (b === sun ? sun.R + sun.floor : groundR(b, d)) + REST) { coast.left = left; return b; }
+    }
+  }
+  coast.left = 0;
+  return null;
+}
+function comeBack(away){
+  catching = true;
+  let left = Math.min(away, AWAY_MOST);
+  const lose = more => { s.t += more; setMoon(s.t); reset(); if (onReset) onReset(); lostAway = true; };
+  if (left <= AWAY_REAL) fly(left);
+  else {
+    s.lock = false; s.keys = {}; s.ptr = null; s.idle += left;
+    if (s.mode === "intro") left -= fly(Math.min(left, 12), () => s.mode !== "intro");
+    if (s.boom) { s.t += left; setMoon(s.t); reset(); if (onReset) onReset(); left = 0; }   // (an explosion it was hidden from: the page has begun again)
+    if (s.pilot && left > 0) {                         // the autopilot: flown through to its orbit (it has never been more than a few minutes getting there)
+      left -= fly(Math.min(left, 300), () => !s.pilot);
+      if (s.pilot && left > 0) { const b = s.pilot, d = norm(sub(s.pos, b.pos)), w = norm(cross(b.spin && len(b.spin) > 0 ? b.spin : POLE.map(x => -x), d)), r = standoff(b), vc = Math.sqrt(b.mu / r);
+        for (let i = 0; i < 3; i++) { s.pos[i] = b.pos[i] + d[i] * r; s.vel[i] = b.vel[i] + w[i] * vc; } s.pilot = null; s.held = false; s.arrived = { b, t: s.t }; }
+    }
+    if (left > 0 && !s.boom) {
+      const b = sphereOf(s.pos), low = refOf(s.pos) === AW && s.fair > 0.004;   // (in the Earth's air: where a ship left alone is flown for its visitor)
+      if (s.on && (!FLIES(s.on) || s.stay)) carried(s.on, left);   // (standing on the Moon; or set down on the Earth to watch, and left there)
+      else if (s.cruise && b) along(b, left);
+      else if (!s.touched) along(planet, left, true);   // (the load flight keeps its place at the sunset, and the Earth turns under it)
+      else if (low || (s.on && FLIES(s.on))) along(s.on || AW, left);
+      else {
+        CRASH.land = CRASH.hard; CRASH.sea = CRASH.wet;   // (come down while nobody was there: the plain limits)
+        const hit = coast(left);
+        if (hit && FLIES(hit)) { AW = hit; along(hit, coast.left); }
+        else if (hit) {
+          const d = sub(s.pos, hit.pos), r = len(d), rel = sub(s.vel, hit.spin ? add(hit.vel, cross(hit.spin, d), 1) : hit.vel), lim = hit === sun ? CRASH.sun : CRASH.land;
+          if (hit === sun || -dot(rel, d) / r > lim[0] || len(rel) > (lim[1] || 1e9)) lose(coast.left);   // (the sun: any touch)
+          else { const gr = (hit === sun ? sun.R + sun.floor : groundR(hit, d)) + REST; for (let i = 0; i < 3; i++) s.pos[i] = hit.pos[i] + d[i] * gr / r; s.on = hit; carried(hit, coast.left); }
+        }
+      }
+    }
+    setMoon(s.t); gravity(s.pos, s.g);
+    airNow(); s.acc = 0;
+    camAx = s.ax.map(a => a.slice()); camYaw = null; camLift = 0; trailLive = 0; dialAt = -1;
+    if (s.mode !== "intro") fly(0.5);                  // (a moment's flying, so that the first frame seen is of a ship already settled in what it is doing)
+  }
+  catching = false;
+}
+function step(dt){
+  if (hiddenAt !== null && !catching) return;        // (hidden: nothing is flown; it is made up when the page is seen again)
+  if (owed > 0 && !catching && !loading) { const away = owed; owed = 0; comeBack(away); }
+  if (!catching) frames++;
+  if (stillLoading()) dt = 1e-6;
+  const W = innerWidth, H = innerHeight;
+  deepFx = driveNow();                                   // (the autopilot's deep-space drive, as it is seen: see driveNow)
+  dist = (0.75 + 0.14 * s.boost + (deepFx ? deepFx.back : 0)) * Math.max(1, 0.80 / (W / H));   // narrow screens: stand further back so the wings fit (and under the deep-space drive, a little further)
+  const t0 = s.t;
+  if (s.boom) {
+    // Destroyed: nothing is flown. The wreck's place stays with the world it struck; the camera holds on it; and
+    // after a moment the screen fades, and the page begins again as it began.
+    const bm = s.boom, d = outof(bm.b, bm.at);
+    bm.t += dt; s.t += dt; setMoon(s.t);
+    for (let i = 0; i < 3; i++) { s.pos[i] = bm.b.pos[i] + d[i]; s.vel[i] = bm.b.vel[i] + (bm.b.spin ? cross(bm.b.spin, d)[i] : 0); }
+    want[0] = want[1] = want[2] = 0; s.push[0] = s.push[1] = s.push[2] = 0; s.thr = 0;   // (its keys are not read while it is a wreck; which of them are still down when it is put back is what reset() wants to know)
+    gravity(s.pos, s.g); airNow(); s.v = 0;
+    if (bm.t >= BOOM_T[1]) { reset(); if (onReset) onReset(); }
+  } else {
+  pilot(dt);
+  s.drop += (0 - s.drop) * Math.min(1, dt * 2.2);
+  if (s.mode === "intro") {
+    // the opening dive is flown on rails: straight down its line, at a steady speed
+    for (let i = 0; i < 3; i++) s.pos[i] += s.vel[i] * dt;
+    s.t += dt; setMoon(s.t); gravity(s.pos, s.g);
+    const r = len(s.pos), up = s.pos.map(v => v / r);
+    airNow(); s.v = 1.5 * CRUISE;
+    want[0] = want[1] = 0; want[2] = 0.5; s.push[1] = 0; s.push[2] = 0.5 * MAIN;
+  } else {
+    s.acc = Math.min(s.acc + dt, 0.1);
+    while (s.acc >= STEP && !s.boom) { tick(STEP); s.acc -= STEP; }
+  }
+  }
+  // Standing on a world with nothing asked of its engines, they are off: no glow in the nozzles, no wash under it.
+  // (s.lit: 1 running … 0 off. It takes a moment's standing still to count, so a skim or a bounce does not blink
+  // them; and they come up again smoothly when thrust is asked for.)
+  {
+    const b = s.on, asked = want[1] > 0.01 || Math.abs(want[2]) > 0.01 || s.mode === "intro";
+    let still = false;
+    if (b && !asked && !s.boom) { const d = sub(s.pos, b.pos), base = b.spin ? add(b.vel, cross(b.spin, d), 1) : b.vel; still = len(sub(s.vel, base)) < 0.08; }
+    s.parked = still ? s.parked + dt : 0;
+    s.lit += ((s.parked > 0.3 ? 0 : 1) - s.lit) * Math.min(1, dt * (s.parked > 0.3 ? 3 : 6));
+    s.aloft = b ? 0 : s.aloft + dt;
+  }
+  const simDt = s.t - t0;                              // how much time the ship's own motion has just been taken through (whole steps of the physics)
+  const at = refOf(s.pos), up = norm(sub(s.pos, at.pos)), A = s.ax;
+  s.boost += (clamp(s.mode === "intro" ? 0.5 : s.thr, 0, 1) - s.boost) * Math.min(1, dt * 5);
+  for (let i = 0; i < 3; i++) {
+    let ask = s.boom || s.mode === "intro" || s.on ? 0 : clamp((turn[i] * TURN[i] - s.rate[i]) / TURN[i], -1, 1);
+    if (i === 2 && s.barrel) ask = s.barrel.dir * (s.barrel.f < 0.22 ? 1 : s.barrel.f > 0.78 ? -1 : 0);   // (a barrel roll: started, and stopped)
+    s.rcs[i] += (ask - s.rcs[i]) * Math.min(1, dt * 18);
+  }   // (the flames show how far open the engines are)
+  // a barrel roll: one full turn about a line beside the flight path, so the ship corkscrews — swinging up and
+  // over to that side — and ends a little way across from where it began
+  const swing = [0, 0, 0];
+  if (s.barrel) {
+    const b = s.barrel, f0 = b.f, f = b.f = Math.min(1, (b.t += dt) / ROLL_T);
+    const ease = x => x * x * x * (x * (6 * x - 15) + 10);
+    const side = x => ROLL_SIDE * (x - Math.sin(6.2832 * x) / 6.2832), rise = x => ROLL_RISE * Math.pow(Math.sin(Math.PI * x), 2);
+    s.rolled = b.dir * 6.2832 * ease(f);
+    const ds = b.dir * (side(f) - side(f0)), dr = rise(f) - rise(f0);
+    for (let i = 0; i < 3; i++) swing[i] = A[0][i] * ds + A[1][i] * dr;
+    if (f >= 1) { s.barrel = null; s.rolled = 0; }
+    if (!s.on) for (let i = 0; i < 3; i++) s.pos[i] += swing[i];
+  }
+  for (let i = 0; i < 3; i++) s.lag[i] = (s.lag[i] + 0.7 * swing[i]) * Math.exp(-dt * 1.6);
+  s.shipAx = s.rolled ? [spin(A[0], A[2].map(v => v * -s.rolled)), spin(A[1], A[2].map(v => v * -s.rolled)), A[2]] : A;
+  lampGlow = clamp(lampGlow + (s.lamps ? dt / 0.4 : -dt / 0.2), 0, 1);   // (the lamps: 0.4 s coming up, 0.2 going out)
+  // The ship's wash, for what grows under it: where it is now, and where it was a moment ago, fading.
+  if (s.t - wakeAt[1] > 0.15) { wake.copyWithin(4, 0, 28); wakeAt.copyWithin(1, 0, 7); wakeBlow.copyWithin(1, 0, 7); }
+  { const q = into(planet, s.pos); wake[0] = q[0]; wake[1] = q[1]; wake[2] = q[2]; } wakeAt[0] = s.t;   // (in the planet's own axes, as its ground and its sea are)
+  wakeBlow[0] = 0.55 * s.lit + 0.75 * s.boost + 2.6 * s.splashK * Math.exp(-(s.t - s.splash) / 0.35);   // (how hard it blows: its engines' wash — none, standing with them off — and any splash it has just made)
+  for (let i = 0; i < 8; i++) wake[i * 4 + 3] = wakeBlow[i] * Math.exp(-(s.t - wakeAt[i]) / 0.40);
+
+  // ── chase camera: behind and a little above, swinging round after the ship ──
+  // Its own sense of where the ship points lags the ship's. With a hand on the ship it follows the ship's attitude
+  // whatever that is; hands off, it keeps its head up, and turns a way toward the sun to put the sunset in the frame.
+  // While the autopilot flies, it looks to the world it is flying to, so the ship is seen to turn about and burn.
+  const level = s.mode === "manual" ? 0 : 1;
+  const wantUp = norm(add(A[1].map(v => v * (1 - 0.78 * level)), up, 0.78 * level));
+  const dive = dot(A[2], up);
+  let wantF = level ? norm(add(A[2], up, -0.65 * dive)) : A[2];   // …and looks along the ship's way more than down its nose
+  {
+    // The higher it flies the further the horizon sinks, so the camera looks down after it — at the planet from
+    // orbit, at the moon from over it — until the world is far behind, and it looks where the ship is going.
+    // (With a hand on the ship too, once it is out of the air and flying across the world, not at it or away from
+    // it: a ship in orbit is seen over what it is in orbit of. It is the camera that leans, not the ship.)
+    const rr = len(sub(s.pos, at.pos)), edge = at === planet ? Math.min(rr, PLANET_R + TOP - SEA) : at.R, across = Math.sqrt(Math.max(0, 1 - dot(wantF, up) * dot(wantF, up)));
+    const lean = level ? 1 : (1 - sstep(0.02, 0.10, s.fair)) * sstep(0.30, 0.65, across);
+    const tilt = 0.8 * Math.acos(Math.min(1, edge / rr)) * (1 - sstep(2 * at.R, 5 * at.R, rr - at.R)) * lean;
+    if (tilt > 1e-4 && across > 0.05) wantF = spin(wantF, norm(cross(up, wantF)).map(v => v * tilt));
+  }
+  // (…but not while that would show the ship's BELLY. By the world it is leaving the autopilot holds the ship level
+  // over that world, top away from it, and climbs out on its lift engines; where the far world lies about the way
+  // the ship's top points — leaving Mars for the Earth, six and a half seconds of every departure — a camera turned
+  // to the far world looked straight at the ship's underside. There, and only by the world being left (the same 2.6
+  // of its radii the autopilot itself goes by), the camera keeps the view it has of any ship in orbit: behind and
+  // above, along its way, the world falling away under it. It turns to the far world as the ship's nose does, when
+  // its top is no longer toward it. Where the top is not toward the far world (leaving the Earth for the Moon, most
+  // days) and coming to the world it is bound for, it looks to that world as it always has. (Tried and not kept:
+  // by distance alone, which hid the Moon for most of a minute leaving the Earth; and looking to the far world
+  // across the ship's own level, which showed the ship from in front on some legs.)
+  if (s.mode === "pilot" && s.pilot) { const to = sub(s.pilot.pos, s.pos), tl = len(to), far = tl - standoff(s.pilot), by = at !== s.pilot && at.mu ? (1 - sstep(2.2 * at.R, 2.6 * at.R, len(sub(s.pos, at.pos)))) * sstep(0.45, 0.8, dot(A[1], to) / tl) : 0; if (far > 6 && by < 1) { const look = norm(add(to.map(v => v / tl), up, 0.25)); wantF = by > 0 ? norm(add(wantF.map(v => v * by), look, 1 - by)) : look; } }
+  let cf = norm(add(camAx[2], sub(wantF, camAx[2]), Math.min(1, dt * 2.2))), cu = norm(add(camAx[1], sub(wantUp, camAx[1]), Math.min(1, dt * 2.0)));
+  const cr = norm(cross(cu, cf)); cu = cross(cf, cr);
+  camAx = [cr, cu, cf];
+  // hands off in the air: how far round toward the sun the camera stands
+  let yawWant = 0;
+  if (s.mode === "cruise") yawWant = cruiseView === "side" ? SIDE_YAW : 0;   // cruising: from right behind, or from abeam, as the visitor has it
+  else if (level && s.fair > 0.02 && s.mode !== "pilot") {
+    const az = Math.atan2(dot(SUN_DIR, cr), dot(SUN_DIR, cf)), half = Math.atan(0.5 * (W / H) / cam.focal);   // where the sun is, round from the nose; and half the width of the view
+    yawWant = Math.sign(az) * clamp(Math.abs(az) - 0.80 * half, 0, 1.45);
+    // (untouched, flying west into the sunset: it stands a little round to the right, which puts the sun ahead and to the left of the ship)
+    if (s.mode === "auto" && Math.abs(az) < 0.7) yawWant = az + (s.stood ? Math.min(SUN_LEFT, 0.55 * half) : SUN_LEFT);   // (on a wide screen, with the sun where the load flight keeps it, not at all: the ship is seen from right behind. Begun standing, in a narrow window: not so far left that the sun is at the frame's edge, or over it)
+   // (on a wide screen, with the sun where the load flight keeps it, not at all: the ship is seen from right behind)
+  }
+  // At its station by a moon no bigger than itself the camera stands round the ship so that the rock is seen BESIDE
+  // the ship, a ship's width of sky between them, whichever way the ship happens to point: it goes by where the
+  // moon is (the side it is already on, kept while the ship is by it), not by the nose. (Unless the moon is nearly
+  // straight over or under the ship: then it is clear of it already.)
+  // (Round the camera's OWN upright, not the world's: by such a moon "up" is the line from the moon through the ship,
+  // and a turn about that only rolls the picture.)
+  { const m = s.mode !== "cruise" ? sphereOf(s.pos) : null; let want = 0;
+    if (m && m.of && !m.mu) { const to = sub(m.pos, s.pos), D = len(to);
+      if (Math.abs(dot(to, cu)) < 0.8 * D) { const az = Math.atan2(dot(to, cr), dot(to, cf)), half = Math.atan(0.5 * (W / H) / cam.focal); if (!moonSide) moonSide = az < 0 ? -1 : 1; want = az - moonSide * Math.min(0.44, 0.75 * half) * (dist + D) / D; } }
+    else moonSide = 0;
+    moonYaw += (want - moonYaw) * Math.min(1, dt * 0.9); if (Math.abs(moonYaw) < 1e-4 && !want) moonYaw = 0; }
+  camYaw += (yawWant - camYaw) * Math.min(1, camYaw === null ? 1 : dt * (s.t - camSwing < 2.2 ? 3.2 : 0.5));   // (sent round to another view, or back from one: briskly, about a second)
+  const round = up.map(v => v * (camYaw + camSide)), vu = spin(cu, round), vf = moonYaw ? spin(spin(cf, round), vu.map(v => v * moonYaw)) : spin(cf, round), vr = cross(vu, vf);   // (round the ship: about straight up, so the horizon stays level)
+  const boomF = vf, lookF = spin(vf, vr.map(v => v * LOOK_DOWN)), lookU = cross(lookF, vr);
+  // From the side (cruising): a little nearer, and the ship a little ahead of the middle of the picture.
+  sideOn += ((s.mode === "cruise" && cruiseView === "side" ? 1 : 0) - sideOn) * Math.min(1, dt * 2.5);
+  const slim = clamp((0.9 - W / H) / 0.45, 0, 1), near = 0.22 - 0.5 * slim;   // (on a tall narrow screen: further off, so that the whole ship is in it)
+  camPos = [0, 1, 2].map(i => s.pos[i] - s.lag[i] - dist * (1 - near * sideOn) * boomF[i] + CAM_UP * (1 - 0.35 * sideOn) * vu[i] - 0.03 * (1 - slim) * dist * sideOn * vr[i]);
+  if (deepFx && deepFx.lurch) camPos = sub(camPos, window.driveFx.lag(A[2], vf, dist, up, len(sub(s.pos, at.pos)) - at.R));   // (the deep-space drive lights: the ship leaps away along its nose and the camera is left behind, for a moment: see /drive.js. It is before the lines that keep the camera out of the ground)
+  // Standing off to one side, ground may rise between the camera and the ship: the camera is lifted until it sees over it.
+  let lift = 0;
+  if (Math.abs(camYaw + camSide) > 0.3 && at !== sun) for (const tt of [0.25, 0.5, 0.75]) {
+    const q = [0, 1, 2].map(i => camPos[i] + (s.pos[i] - camPos[i]) * tt - at.pos[i]), over = groundR(at, q) + 0.05 - len(q);
+    if (over > 0) lift = Math.max(lift, over / (1 - tt));
+  }
+  camLift += (Math.min(lift, 3) - camLift) * Math.min(1, dt * 5);
+  if (camLift > 1e-4) camPos = add(camPos, up, camLift);
+  for (const b of WORLDS) {              // the camera does not go into the ground either
+    const d = sub(camPos, b.pos), r = len(d);
+    if (r < b.R + b.top + 0.3) { const gr = Math.max(groundR(b, d), standR(b, d)) + 0.06; if (r < gr) camPos = add(b.pos, d, gr / r); }   // (over the ground as it is drawn, too)
+  }
+  const view = [vr, lookU, lookF];
+  cam.focal = 1.0 - 0.13 * s.boost - 0.10 * sstep(6, 30, s.v) - (deepFx ? deepFx.wide : 0);   // the engines, and sheer speed, widen the view (and the deep-space drive: wider as it lights, and a little wider while it burns)
+  // the local frame at the camera — east, up, north — in which the sky is drawn
+  const cl = len(camPos), lu = camPos.map(v => v / cl), le = norm(cross(Math.abs(lu[1]) < 0.99 ? [0, 1, 0] : [1, 0, 0], lu)), ln = cross(lu, le), L = [le, lu, ln];
+  for (let a = 0; a < 3; a++) for (let i = 0; i < 3; i++) { cam.m[a * 3 + i] = dot(view[a], L[i]); cam.local[a * 3 + i] = L[a][i]; camW[a * 3 + i] = view[a][i]; }
+  camView = view;
+  cam.pos = camPos; cam.alt = cl - PLANET_R + SEA;
+  cam.posB = into(planet, camPos);
+  for (let a = 0; a < 3; a++) { const q = into(planet, L[a]); cam.localB[a * 3] = q[0]; cam.localB[a * 3 + 1] = q[1]; cam.localB[a * 3 + 2] = q[2]; }
+  const toSun = norm(sub(sun.pos, camPos)), toMoon = sub(moon.pos, camPos);
+  sky.sunDir = [dot(toSun, le), dot(toSun, lu), dot(toSun, ln)];
+  cam.moon = [dot(toMoon, le), dot(toMoon, lu), dot(toMoon, ln), MOON_R - 0.4];
+  cam.sun = sun.R / Math.max(len(sub(sun.pos, camPos)), 1.02 * sun.R);
+  cam.sunFx = sunReady() ? sstep(sky.layer.peak + 1.5, sky.layer.peak + 13, cam.alt) : 0;
+  moonShadow(L);
+  // The real stars (/stars.js) and the aurora (/aurora.js), where the page has them: what they are told this frame.
+  // The stars are shown out of the air, or by night (sky.night: as the sky itself has it, here); the sky leaves
+  // its own out then. Under the cloud base either of them calls for the sky to be drawn in three goes — sky, they,
+  // cloud — so that the cloud hides them (cam.behind).
+  {
+    const space = sstep(sky.layer.peak + 1.5, sky.layer.peak + 13, cam.alt);
+    cam.starFx = starsReady() ? 1 : 0;
+    starP.show = Math.max(space, sky.night || 0, 0.7 * (1 - sstep(0, 0.04, shade.seen))); starP.air = airAt(cl - PLANET_R); starP.up = lu; starP.dip = Math.acos(Math.min(1, PLANET_R / cl));
+    starP.sun = toSun; starP.glare[0] = 0.10 - 0.055 * space; starP.glare[1] = 0.55 - 0.465 * space; starP.time = s.t;
+    starP.sunSize = cam.sun; starP.sunSeen = cam.sunFx * sunP.visible;   // (the sun's glare in the eye, which washes the sky out round it: how large the sun is from here, and how much of it is in view — as the worlds' own glare has it, a frame behind)
+    starP.scale = sky.cv.width / Math.max(1, sky.cv.clientWidth);
+    auroraSeen = false;
+    if (auroraReady()) {
+      fxLens();
+      for (let i = 0; i < 3; i++) { auroraP.center[i] = planet.pos[i] - camPos[i]; for (let a = 0; a < 3; a++) auroraP.earth[a * 3 + i] = planet.ax[a][i]; }
+      auroraP.time = s.t; auroraP.sun = SUN_DIR;
+      try { auroraSeen = !!window.auroraFx.visible(auroraP); } catch (e) { auroraSeen = false; }
+    }
+    cam.behind = cam.alt < BASE && ((cam.starFx > 0 && starP.show > 0.004) || auroraSeen);
+  }   // out of the air the sun is drawn as a world (see drawSun): as the sky's own goes, that one comes
+  // how near the nearest ground is, and how far the furthest thing: the depths the scene is drawn between
+  let hNear = Math.min(cl - PLANET_R, len(toMoon) - MOON_R);
+  for (const b of PLANETS) hNear = Math.min(hNear, len(sub(b.pos, camPos)) - b.R);   // (by one of the other planets, that planet's ground)
+  nearPlane = clamp(NEAR + 0.05 * (hNear - 3), NEAR, 0.3);
+  farPlane = Math.max(cl + PLANET_R + 20, len(toMoon) + MOON_R + 20, len(sub(sun.pos, camPos)) + 2.5 * sun.R);
+  readout();
+  if (!catching) tendLand(tendChart(s.t < 0.5 ? 8000 : 20000) || s.t < 0.05);   // (the first frame has the page's own work to do)
+  if (!catching) { tendMoon(len(toMoon), s.t < 0.5); tendFine(tendLand.rich); }
+  if (!apolloAsked && real === 1 && !catching && (len(toMoon) < 140 || AT_APOLLO)) { apolloAsked = true; fetchScript(SCRIPT_DIR + "moon-apollo.js").then(() => { if (window.moonApollo) window.moonApollo({ moon, kit: moonKit }); }).catch(() => {}); }   // (the Apollo landers: sent for the first time the ship comes near the real Moon — see moonKit)
+
+  // how deep in cloud the ship is, for the fade into it
+  if ((s.look -= dt) <= 0) { s.look = 0.12; const q = into(planet, s.pos); s.fogWant = sky.density(q[0], q[1], q[2]); }
+  s.fog += (s.fogWant - s.fog) * Math.min(1, dt * 4);
+
+  // ── exhaust trails ──
+  // Exhaust leaves the nozzles straight back along the thrust, faster the harder the engines burn. In air it is
+  // stopped within a ship's length or two, and hangs there as the trail; in space nothing stops it.
+  // (They are moved on by the same time the ship has been — the physics' own steps — so that the trail and the
+  // nozzle it comes from never slip against each other, however fast the ship is going.)
+  trailT += simDt;
+  const shift = trailT >= TRAIL_DT, hang = clamp(s.fair * 12, 0, 1);
+  if (shift) { trailT = 0; trailLive = Math.min(TRAIL_N, trailLive + 1); trailHot.copyWithin(1, 0, TRAIL_N - 1); }
+  trailHot[0] = s.boost;
+  if (shift) trailFar.copyWithin(1, 0, TRAIL_N - 1);
+  trailFar[0] = deepFx ? deepFx.trail : 0;
+  const gust = hang > 0 ? windAt(s.pos) : ZERO3;      // (the air the exhaust is left in is going round with the planet)
+  if (shift) trailAir.copyWithin(1, 0, TRAIL_N - 1);
+  trailAir[0] = hang;
+  for (let e = 0; e < 2; e++) {
+    const pts = trailPts[e], vel = trailVel[e], o = toWorld(s.shipAx, [(e ? 0.262 : -0.262) * SCALE, -0.012 * SCALE, -0.875 * SCALE]);
+    if (shift) { pts.copyWithin(3, 0, (TRAIL_N - 1) * 3); vel.copyWithin(3, 0, (TRAIL_N - 1) * 3); }
+    const slow = Math.exp(-simDt * hang / 0.14);
+    for (let i = 3; i < trailLive * 3; i++) { const bl = gust[i % 3]; pts[i] += vel[i] * simDt; vel[i] = bl + (vel[i] - bl) * slow; }
+    const back = s.shipAx[2], jet = 0.5 + 1.6 * s.boost;
+    for (let i = 0; i < 3; i++) { pts[i] = s.pos[i] + o[i]; vel[i] = s.vel[i] * (1 - hang) + gust[i] * hang - back[i] * jet; }
+  }
+  s.closing = closingOn();
+  s.strike = coastStrikes();                          // (and whether its coast as it stands ends on a world: for the readout's caution; nothing is done about it)
+  return cam;
+}
+
+// Closing on a world faster than the ship's own engines could stop it. Out of the air a visitor has a quarter of
+// the retro boosters' push (VAC); the autopilot flies on the whole of it, and comes at a world at speeds only it can
+// shed. So a ship taken back late in the autopilot's approach is in a place its pilot cannot fly out of, and
+// nothing said so. This finds that moment (the readout names it and says what will help: the autopilot, again);
+// it flies nothing. A world it is merely going by does not count, nor one more than 45 s off, nor the Earth unless
+// it is coming very fast (the air and the wings do the stopping there).
+function closingOn(){
+  if (s.mode !== "manual" || s.on || s.boom || s.fair > 0.004) return null;
+  const mine = VAC * RETRO;
+  for (const b of [planet, moon, sun].concat(typeof PLANETS !== "undefined" ? PLANETS : [])) {
+    const d = sub(s.pos, b.pos), r = len(d), rv = sub(s.vel, b.vel), along = -dot(rv, d) / r;
+    if (along < (FLIES(b) ? 15 * flyOf(b).v : 4)) continue;
+    const v = len(rv), reach = b.R + (b === sun ? sun.floor : b.top || 0), by = Math.sqrt(Math.max(r * r - (along * r / v) * (along * r / v), 0)), room = r - reach;
+    if (by > (b.of ? reach + 0.5 : 1.5 * reach + 4) || room <= 0) continue;   // (the room to spare is for worlds: by a moon of another planet, half a unit beyond its ground — Phobos goes over ships in orbit round Mars a few units off, at up to 8 a second)
+    if (along * along / (2 * mine) > room && room < 45 * along) return b;
+  }
+  return null;
+}
+
+function lens(P, glow){
+  const v = sky.view, asp = sky.cv.width / sky.cv.height;
+  gl.uniform4f(P.u.proj, 2 * cam.focal * v.visH / asp, 2 * cam.focal * v.visH, 1 - 2 * v.cy, glow);
+  gl.uniform2f(P.u.depth, (farPlane + nearPlane) / (farPlane - nearPlane), -2 * farPlane * nearPlane / (farPlane - nearPlane));
+}
+// The light on the ship. In air it is the light of the hour where the ship is: a white sun and a blue sky by day,
+// a low orange sun and a mauve sky at dusk, the moon's by night. Out of the air it is a hard white sun — unless a
+// world stands between — and a black sky.
+const sunc = [1.75, 0.90, 0.42], ambc = [0.25, 0.23, 0.33];
+let shipSpace = 0;                  // …and how far out of the air it is, 0 to 1: out of it the stars' light is on it too (see the ship's shader)
+let lightDir = [0, 0.15, 1];
+// An eclipse, in script, as the Moon's shader has it (see ECLIPSE): the share of the sun's disc seen from p past the
+// world b. Leaves in eclipseAt how deep in b's full shadow p is (0 its edge, 1 its axis) and how big b looks from p.
+const eclipseAt = { deep: 0, size: 0, apart: 0, sun: 0 }, bentNow = [0, 0, 0];
+function sunPast(p, b){
+  const sv = sub(sun.pos, p), bv = sub(b.pos, p), rs = Math.asin(Math.min(1, sun.R / len(sv))), rb = Math.asin(Math.min(1, b.R / len(bv))), d = Math.max(Math.atan2(len(cross(sv, bv)), dot(sv, bv)), 1e-5);
+  eclipseAt.deep = (rb - rs - d) / Math.max(rb - rs, 1e-4); eclipseAt.size = rb; eclipseAt.apart = d; eclipseAt.sun = rs;
+  if (dot(bv, bv) > dot(sv, sv)) { eclipseAt.deep = -1; return 1; }   // (a world beyond the sun hides none of it)
+  const over = rs * rs * Math.acos(clamp((d * d + rs * rs - rb * rb) / (2 * d * rs), -1, 1)) + rb * rb * Math.acos(clamp((d * d + rb * rb - rs * rs) / (2 * d * rb), -1, 1)) - 0.5 * Math.sqrt(Math.max((rs + rb - d) * (d + rs - rb) * (d - rs + rb) * (d + rs + rb), 0));
+  return clamp(1 - over / (Math.PI * rs * rs), 0, 1);
+}
+// The red light in the Earth's shadow, where sunPast(·, planet) has just looked: k of it. It is light bent round the
+// Earth, and reaches only so far in toward it: all of it where the Earth looks no bigger than it does from the Moon,
+// none close in (in a low orbit the night is dark, as it was).
+function bentLight(k){
+  const g = clamp(eclipseAt.deep, 0, 1), t = Math.pow(g, 0.7), inside = sstep(0, BENT.band, eclipseAt.deep), w = k * (1 - sstep(0.25, 0.60, eclipseAt.size));
+  for (let i = 0; i < 3; i++) bentNow[i] = w * (BENT.blue[i] + (BENT.edge[i] + (BENT.core[i] - BENT.edge[i]) * t - BENT.blue[i]) * inside);
+  return bentNow;
+}
+// How much of that red is seen on the Moon. While any of the Moon is still in the sun the part of it in the Earth's
+// full shadow is a dark bite: the red is there, and far too faint beside the sunlit part to be seen. It comes up as
+// the last of the Moon goes into the full shadow, and is all there once it is in — by how deep in that shadow the
+// Moon's outermost edge is (from 0.15 short of the shadow's edge, of the shadow's radius, to 0.02 inside it): a
+// smooth rise, with no step where the edge goes in or comes out.
+function moonRed(){
+  const ax = norm(sub(planet.pos, sun.pos)), q = sub(moon.pos, planet.pos), off = add(q, ax, -dot(q, ax)), far = len(off);
+  sunPast(add(moon.pos, far > 1e-4 ? off.map(v => v / far) : norm(cross(ax, MOON_N)), MOON_R), planet);
+  return 0.04 + 0.96 * sstep(-0.15, 0.02, eclipseAt.deep);
+}
+function shipLight(){
+  const held = 1 + (moonRed() - 1) * (1 - sstep(60, 160, len(sub(s.pos, moon.pos))));   // (the ship by the Moon is seen as the Moon is: its red comes up with the Moon's)
+  const up = norm(s.pos), toSun = norm(sub(sun.pos, s.pos)), toMoon = norm(sub(moon.pos, s.pos)), sy = dot(up, toSun), my = dot(up, toMoon);
+  const e = sy + 0.074, day = sstep(0.04, 0.45, e), dark = sstep(0.03, -0.20, e), moonUp = sstep(0.0, 0.25, my), blend = (p, q, t) => p.map((v, i) => v + (q[i] - v) * t);
+  // (a world between: the share of the sun's disc it leaves showing, as the Moon's own shader has it — and in the Earth's shadow, far enough out for it, the red light its air bends in)
+  const by = planetAt(s.pos), thick = by && by.airAt ? by.airAt(sub(s.pos, by.pos)) : null, behind = (by ? sunPast(s.pos, by) : 1) * (thick ? thick.sun : 1) * (shade.on && shade.by !== moon && shade.by !== by ? sunPast(s.pos, shade.by) : 1);   // (by one of the other planets, in its sphere: that planet between the ship and the sun; and in its air, if it has air — Venus: what of the sun comes down through it)
+  const past = sunPast(s.pos, moon), clear = sunPast(s.pos, planet), lit = past * clear * behind, red = bentLight(past * Math.pow(1 - clear, 6) * held);
+  const space = shipSpace = 1 - sstep(0.001, 0.06, s.air);
+  const lost = (1 - past) * (1 - dark), dim = (1 - lost) * (1 - 0.75 * dark * (1 - shade.moonlit));   // (in the air, as the ground under it has it — see daylight: the Moon before the sun, and the Earth before the sun as the Moon has it)
+  const sc = blend(blend(blend([1.75, 0.90, 0.42], [1.55, 1.42, 1.25], day), blend([0.05, 0.07, 0.13], [0.13, 0.16, 0.26], moonUp), dark).map(v => v * dim), [1.65 * (lit + red[0]), 1.56 * (lit + red[1]), 1.44 * (lit + red[2])], space);
+  const ac = blend(blend(blend(blend([0.25, 0.23, 0.33], [0.30, 0.38, 0.50], day), [0.050, 0.065, 0.115], dark), [0.085, 0.10, 0.17], lost).map(v => v * (1 - 0.75 * dark * (1 - shade.moonlit))), [0.035, 0.045, 0.07], space);
+  if (thick && thick.k > 0) for (let i = 0; i < 3; i++) { ac[i] += (thick.amb[i] - ac[i]) * thick.k; sc[i] += thick.key[i] * thick.k; }   // (…and the light of that air itself, which is all there is under its cloud: from all round, and more of it from above and the sun's side — so that the ship has a lit side there and is not a flat shape)
+  for (let i = 0; i < 3; i++) { sunc[i] = sc[i]; ambc[i] = ac[i]; }
+  const low = add(toSun, up, Math.max(sy, 0.15) - sy), night = norm(blend(up, add(toMoon, up, Math.max(my, 0.2) - my), moonUp));
+  lightDir = norm(blend(blend(low, night, dark), toSun, space));
+  if (thick && thick.k > 0) { const u2 = norm(sub(s.pos, by.pos)), st = dot(toSun, u2); lightDir = norm(blend(lightDir, add(u2, add(toSun, u2, -st), 0.8), thick.k)); }   // (in that air the light comes from overhead, leaning to the sun's side: as its ground is lit)
+  lightUp = up;
+}
+// The Moon's shadow on the Earth, as it stands this frame, for the shaders that light the Earth by it (sunLeft, in
+// WORLD) and for the sky (cam.ecl): where the Moon is and which way its shadow points, in the Earth's own turning
+// axes and in the camera's local frame; how the shadow's two cones run; the share of the sun seen from the camera;
+// and the Moon's own light, which is the night side's. Nothing is asked of any shader unless the shadow is on the
+// Earth or its air: the rest of the time the Moon's radius is given as 0.
+const shade = { at: new Float32Array(4), ax: new Float32Array([0, 0, 1, 1]), k: new Float32Array(4), on: false, seen: 1, dusk: 0, moonlit: 1, by: moon };   // (by: whose shadow it is — the Moon's, or an inner planet's)
+// Whose shadow may be on the Earth at a time: the Moon's, or an inner planet's in line with the sun and the Earth
+// (Mercury's: a partial one only, it looks half the sun's width; Venus's: a full eclipse of the sun). One shadow is
+// drawn at a time, and which one is never changed while either is on the Earth — the light on the ground and on
+// the clouds would step: so where two passes would overlap, one of them throws no shadow for the whole of its pass.
+// A planet that looks wider than the sun (Venus) has the say over the Moon: a pass of the Moon's shadow that would
+// meet Venus's is without its shadow (4 of Venus's 107 line-ups in 200 hours). The Moon has the say over one that
+// does not (Mercury: a third of its line-ups meet the Moon's shadow, and are then a black disc crossing the sun and
+// no more). The worlds are on fixed tracks, so all of it is known ahead.
+const MONTH = 2 * Math.PI / MOON_W, MOON_LINE = (1.570796 - MOON_AT) / MOON_W;   // the Moon is between the sun and the Earth at MOON_LINE, and every MONTH after
+const MOON_PASS = 1.3 * Math.asin(Math.min(1, (MOON_R + moon.far * (sun.R + MOON_R) / (sun.far - moon.far) + PLANET_R + 70) / moon.far)) / MOON_W;   // half the longest its shadow is on the Earth, and some more
+function passOf(p){                                   // …and a planet's; and whether it looks wider than the sun from the Earth
+  if (p.pass === undefined) { p.pass = 1.3 * Math.asin(Math.min(1, (p.R + (sun.far - p.far) * (sun.R + p.R) / p.far + PLANET_R + 70) / sun.far)) / Math.abs(p.rate); p.wide = p.R / (sun.far - p.far) > sun.R / sun.far; }
+  return p.pass;
+}
+function shadeOwner(now, moonOn){
+  const moonUp = t => MOON_LINE + Math.round((t - MOON_LINE) / MONTH) * MONTH;        // the Moon's line-up nearest a time
+  const inner = p => p.far < sun.far && !!p.lineUp;
+  const inPass = (p, t) => { const tp = p.lineUp(t - passOf(p)); return tp - t <= p.pass ? tp : null; };   // the line-up whose pass a time is in
+  const meets = (p, t, h) => p.lineUp(t - h - passOf(p)) <= t + h + p.pass;       // whether a pass of p's overlaps the stretch t ± h
+  for (const p of PLANETS) if (inner(p) && passOf(p) && p.wide && inPass(p, now) !== null) return p;
+  if (moonOn) { for (const p of PLANETS) if (inner(p) && p.wide && meets(p, moonUp(now), MOON_PASS)) return null; return moon; }
+  for (const p of PLANETS) { if (!inner(p) || p.wide) continue;
+    const tp = inPass(p, now); if (tp === null) continue;
+    if (Math.abs(moonUp(tp) - tp) < MOON_PASS + p.pass) return null;
+    for (const q of PLANETS) if (q !== p && inner(q) && meets(q, tp, p.pass)) return null;
+    return p; }
+  return null;
+}
+function moonShadow(L){
+  let c = moon, cR = MOON_R;
+  let d = sub(moon.pos, sun.pos), D = len(d), a = d.map(v => v / D), q = sub(planet.pos, moon.pos), z = dot(q, a);
+  const moonOn = z > 0 && Math.sqrt(Math.max(dot(q, q) - z * z, 0)) < MOON_R + z * (sun.R + MOON_R) / D + PLANET_R + 70;
+  const own = PLANETS.length ? shadeOwner(s.t, moonOn) : moonOn ? moon : null;
+  shade.on = moonOn && own === moon;
+  if (own && own !== moon) {                         // an inner planet's
+    const p = own, dp = sub(p.pos, sun.pos), Dp = len(dp), ap = dp.map(v => v / Dp), qp = sub(planet.pos, p.pos), zp = dot(qp, ap);
+    if (zp > 0 && Math.sqrt(Math.max(dot(qp, qp) - zp * zp, 0)) < p.R + zp * (sun.R + p.R) / Dp + PLANET_R + 70) { c = p; cR = p.R; d = dp; D = Dp; a = ap; q = qp; z = zp; shade.on = true; }
+  }
+  shade.by = c;
+  const mB = into(planet, sub(c.pos, planet.pos)), aB = into(planet, a);
+  shade.moonlit = sunPast(moon.pos, planet); if (c !== moon) shade.moonlit *= sunPast(moon.pos, c);   // (the Moon's own light: less in the Earth's shadow — or in that planet's)
+  shade.seen = shade.on ? sunPast(camPos, c) : 1; shade.dusk = (1 - Math.sqrt(shade.seen)) * (1 - Math.sqrt(shade.seen));
+  shade.at.set(mB); shade.at[3] = shade.on ? cR : 0;
+  shade.ax.set(aB); shade.ax[3] = shade.moonlit;
+  shade.k[0] = (sun.R - cR) / D; shade.k[1] = 2 * sun.R / D; shade.k[2] = cR / sun.R; shade.k[3] = D * cR / sun.R;
+  if (c === moon) cam.ecl = { ax: [dot(a, L[0]), dot(a, L[1]), dot(a, L[2]), shade.on ? 1 : 0], k: shade.k, seen: shade.seen, moonlit: shade.moonlit, r: MOON_R };
+  else {                                             // a planet: the sky is given it where it is given the Moon (the dark disc before the sun, and what is lit past it), with its shadow marked as one to be worked out exactly (2); and the worlds' own programs are told the same by the sign of k[2]
+    const to = sub(c.pos, camPos);
+    cam.moon = [dot(to, L[0]), dot(to, L[1]), dot(to, L[2]), cR * (1 - 0.4 / MOON_R)];   // (a little inside its drawn ball, in the proportion the Moon's own mask is)
+    cam.ecl = { ax: [dot(a, L[0]), dot(a, L[1]), dot(a, L[2]), 2], k: [shade.k[0], shade.k[1], shade.k[2], shade.k[3]], seen: shade.seen, moonlit: shade.moonlit, r: cR };
+    shade.k[2] = -shade.k[2];
+  }
+}
+// What every program of a world is told: the camera, the globe, the light.
+const camB = new Float32Array(9);
+function scene(P, b){
+  gl.useProgram(P.p);
+  lens(P, 1);
+  const o = b === planet ? moon : planet, toSun = norm(sub(sun.pos, b.pos)), toO = norm(sub(o.pos, b.pos));
+  // (all in the world's own axes, which for the moon turn with it)
+  const eye = into(b, sub(camPos, b.pos)), sn = into(b, toSun), ot = into(b, toO);
+  let cm = camW;
+  if (b.ax !== WORLD_AX) { cm = camB; for (let a = 0; a < 3; a++) { const c = into(b, camView[a]); camB[a * 3] = c[0]; camB[a * 3 + 1] = c[1]; camB[a * 3 + 2] = c[2]; } }
+  gl.uniform3f(P.u.eye, eye[0], eye[1], eye[2]);
+  gl.uniformMatrix3fv(P.u.cam, false, cm);
+  gl.uniform3f(P.u.sun, sn[0], sn[1], sn[2]);
+  gl.uniform3f(P.u.other, ot[0], ot[1], ot[2]);
+  gl.uniform1f(P.u.time, s.t);
+  gl.uniform1f(P.u.sea, SEA);
+  gl.uniform1f(P.u.R, b.R);
+  gl.uniform1f(P.u.air, b.air);
+  if (P.u.out) gl.uniform1f(P.u.out, b === planet ? sstep(BASE - SEA + 1.5, AIR_TOP - 4, cam.alt - SEA) : 1);
+  if (P.u.twE) {                                       // the sky's own colours for the eye, for the air between (haze): the Earth's only
+    const hz = sky.haze, zn = sky.zenith, on = b === planet && hz && zn && sky.twi !== undefined;
+    gl.uniform2f(P.u.twE, on ? sky.twi : 0, on ? 1 : 0);
+    if (on) { if (P.u.hzE) gl.uniform3f(P.u.hzE, hz[0], hz[1], hz[2]); if (P.u.znE) gl.uniform3f(P.u.znE, zn[0], zn[1], zn[2]); }
+  }
+  gl.uniform4fv(P.u["wake[0]"], wake);
+  gl.uniform1f(P.u.wakeT, Math.min(s.t - wakeAt[1], 0.15));
+  if (P.u.cloud) gl.uniform2f(P.u.cloud, BASE - SEA, s.t * 0.012);
+  if (P.u.turf) gl.uniform1i(P.u.turf, 1);
+  if (P.u.earth) gl.uniform1i(P.u.earth, 5);
+  if (P.u.tall) gl.uniform1f(P.u.tall, 1);
+  if (P.u.moonAx) { gl.uniform4fv(P.u.moonAt, shade.at); gl.uniform4fv(P.u.moonAx, shade.ax); gl.uniform4fv(P.u.moonK, shade.k); gl.uniform1f(P.u.dusk, shade.dusk); }   // (the Moon's shadow: see moonShadow)
+  if (P.u.lamp) lampTell(gl, P.u, b.pos, v => into(b, v), b.R + (b.top || 0), b.air ? 1 : 2);   // (the ship's lamps)
+}
+// The ship's lamps. Two, under its nose, pointing where it points and dipped a little, as a car's are. L puts them on
+// and out; they take a moment to come up (lampGlow). What they light is each ground's own shader's to draw (lamp(),
+// in WORLD, and its like in the other worlds' files): a pool ahead of the ship, LAMP_FAR long at the most — some
+// six seconds of ground at the speed it cruises, enough to see a ridge by and turn; from an orbit nothing is in reach
+// of them, and no shader is asked for anything.
+const LAMP_FAR = 26, LAMP_LIT = 1.8, LAMP_DIP = 0.055, LAMP_AT = [0.262, 0.040, 0.47];   // how far they reach, units; how bright; how far below the nose's line they point, radians; where one is, in the model (on the leading edge of each strake, over the engine's intake: a quarter of the ship's width apart, so that from behind they are seen as two)
+const LAMP_THIN = 0.17;                               // how far from the lamps the glow the air shows is thinned to half, units: about a ship's length (see BEAM_FS)
+let lampGlow = 0, lampFor = -1, lampIs = null;
+const lampAt = { at: [0, 0, 0], to: [0, 0, 1], up: [0, 1, 0], lit: 0 };
+// What of the sun's light reaches the ship: none of it in a world's shadow — on its night side, low down, or behind
+// it — and little deep in an air as thick as Venus's. (Any world: whichever is between the ship and the sun.)
+function lampSun(){
+  let lit = sunPast(s.pos, moon) * sunPast(s.pos, planet);
+  for (const b of PLANETS) lit *= sunPast(s.pos, b);
+  const by = planetAt(s.pos), thick = by && by.airAt ? by.airAt(sub(s.pos, by.pos)) : null, inAir = sstep(0.001, 0.06, s.air);
+  if (thick) lit *= thick.sun;
+  // (in the Earth's air the day ends as the sky has it there, not as a bare ball would: the sun is still seen a little
+  // after it has set behind the ball, and the dusk has light in it — as the ship's own light has it: see shipLight)
+  if (inAir > 0) lit += (sunPast(s.pos, moon) * sstep(-0.20, 0.03, dot(norm(s.pos), norm(sub(sun.pos, s.pos))) + 0.074) - lit) * inAir;
+  return lit;
+}
+function lampsNow(){
+  if (lampGlow < 0.004 || !s.shipAx || s.boom) return null;
+  if (lampFor === s.t + s.pos[0]) return lampIs;       // (once a frame, whoever asks)
+  lampFor = s.t + s.pos[0];
+  const A = s.shipAx, g = lampGlow * lampGlow * (3 - 2 * lampGlow);
+  lampAt.at = add(add(s.pos, A[2], LAMP_AT[2] * SCALE), A[1], LAMP_AT[1] * SCALE);
+  lampAt.to = norm(add(A[2], A[1], -Math.tan(LAMP_DIP))); lampAt.up = norm(add(A[1], A[2], Math.tan(LAMP_DIP)));   // (their line; and their own up, square to it)
+  // (By day they are on as he left them, and are not seen: beside the sun's light theirs is nothing to the eye. So
+  // it is given as the eye would have it: all of it in the dark, an eighth in full sun, and between as the sun goes.)
+  lampAt.lit = LAMP_LIT * g * (1 - 0.875 * sstep(0, 0.6, lampSun()));
+  return lampIs = lampAt;
+}
+// Whether to offer them (the button: see the cruise bar): the ship is in the dark, and there is ground within their
+// reach or a little more. Looked at four times a second; and once offered it stays till the ship is well into the
+// light again, so that it does not come and go along the line of dusk. And it stays for as long as they are on,
+// wherever the ship is: by day it is the one sign that they are, and on a touch screen the only way to put them out.
+let lampAsk = false, lampAskAt = -9;
+function lampOffer(at){
+  if (s.lamps) return true;
+  if (Math.abs(s.t - lampAskAt) > 0.25) {
+    lampAskAt = s.t;
+    if (!at || at === sun) lampAsk = false;
+    else { const rel = sub(s.pos, at.pos); lampAsk = len(rel) - groundR(at, rel) < 30 && lampSun() < (lampAsk ? 0.30 : 0.05); }
+  }
+  return lampAsk;
+}
+// How much the air about the ship shows a beam: nothing in empty space, nor in clear air (the Earth's, out of
+// cloud: there the lamps are seen by what they light, and by their own glow at the nose); in the Earth's cloud,
+// by how thick it is about the ship; and a great deal in an air as thick as Venus's.
+function lampMurk(){
+  const by = planetAt(s.pos);
+  if (by) { const a = by.airAt ? by.airAt(sub(s.pos, by.pos)) : null; return a ? 0.9 * a.k + (a.ash || 0) : 0; }
+  return s.alt < AIR_TOP ? 0.75 * Math.min(1, s.fog * 1.6) : 0;
+}
+// What a program that lights something by them is told (its u_lamp and u_lampTo, in U as "lamp" and "lampTo"): where
+// they are from `origin` (a place in the system's axes: a world's centre, or a thing's own), and the way they point,
+// both as `turn` gives a vector of the system's in the program's own axes. Nothing — and so nothing is worked out —
+// while they are out, or further from the origin than they reach (and `size`, for a world: its radius). `gain`: on a
+// world with no air there is no other light by night and its ground is dark rock, and the eye is wider open for
+// both: what they light there is shown twice as bright (2) as on the Earth, where the night has the sky's light.
+function lampTell(gl, U, origin, turn, size, gain){
+  const L = lampsNow();
+  if (!L || L.lit <= 0 || len(sub(L.at, origin)) - (size || 0) > LAMP_FAR) { gl.uniform4f(U.lamp, 0, 0, 0, 0); return; }
+  const at = turn(sub(L.at, origin)), to = turn(L.to);
+  gl.uniform4f(U.lamp, at[0], at[1], at[2], L.lit * (gain || 1)); gl.uniform4f(U.lampTo, to[0], to[1], to[2], LAMP_FAR);
+  if (U.lampUp) { const up = turn(L.up); gl.uniform3f(U.lampUp, up[0], up[1], up[2]); }
+}
+// The chunks of a world's ground that are in sight: seen, those built with everything on them; bare, the rest.
+const seen = [], bare = [];
+function gather(b){
+  seen.length = bare.length = 0;
+  const e = into(b, sub(camPos, b.pos)), re = len(e), f = into(b, camView[2]);
+  const reach = Math.cos(Math.min(Math.PI, Math.acos(Math.min(1, b.R / re)) + Math.acos(b.R / (b.R + b.top)) + 0.75 * (b.ch || CH) / b.R)) * re * b.R;
+  for (const p of pieces) {
+    if (p.b !== b || !(p.far || (p.near && p.near.grid))) continue;
+    const m = p.mid, dx = m[0] - e[0], dy = m[1] - e[1], dz = m[2] - e[2];
+    if (m[0] * e[0] + m[1] * e[1] + m[2] * e[2] < reach) continue;               // over the horizon
+    if (dx * f[0] + dy * f[1] + dz * f[2] < -(b.ch || CH)) continue;                       // behind the camera
+    if (p.near && p.near.grid) seen.push([p.near, Math.hypot(dx, dy, dz), p]); else if (p.far) bare.push(p);
+  }
+}
+// Whether any of a world is in the frame.
+function inFrame(b){
+  const d = sub(b.pos, camPos), far = len(d), size = Math.asin(Math.min(1, (b.R + b.top + 8) / far));
+  return far < b.R + b.top + 8 || Math.acos(clamp(dot(d, camView[2]) / far, -1, 1)) < size + 1.15;
+}
+let faceNow = -1;
+const onFace = (P, p) => { if (p.f !== faceNow) { faceNow = p.f; gl.uniformMatrix3fv(P.u.face, false, FACE_M[p.f]); gl.uniform1f(P.u.faceX, faceX(p.f)); if (P.u.axFace) p.b.fx.face(gl, P, p.f); } };
+function ground(P, c, p, count){
+  onFace(P, p);
+  gl.bindBuffer(gl.ARRAY_BUFFER, c.grid);
+  gl.vertexAttribPointer(0, 3, gl.FLOAT, false, 44, 0); gl.vertexAttribPointer(1, 3, gl.FLOAT, false, 44, 12);
+  gl.vertexAttribPointer(2, 1, gl.FLOAT, false, 44, 24); gl.vertexAttribPointer(3, 4, gl.FLOAT, false, 44, 28);
+  gl.drawElements(gl.TRIANGLES, count, gl.UNSIGNED_SHORT, 0);
+}
+function grounds(P){
+  faceNow = -1;
+  gl.enableVertexAttribArray(1); gl.enableVertexAttribArray(2); gl.enableVertexAttribArray(3);
+  gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, idxBuf);
+  let finer = 0;
+  for (const [c, , p] of seen) {
+    if (c.cutN >= 0) { if (c.cutN) { gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, c.cutBuf); ground(P, c, p, c.cutN); gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, idxBuf); } }   // (the Moon's, where finer ground lies over part of it: see cutGrid)
+    else if (c.n === 2 * N) finer++;                   // (ground built twice as fine, an island's: drawn after the rest, with its own list of corners)
+    else ground(P, c, p, gridIdx.length);
+  }
+  if (finer) { gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, fineIdxBuf); for (const [c, , p] of seen) if (c.n === 2 * N && !(c.cutN >= 0)) ground(P, c, p, fineIdx.length); }
+  const lunar = bare.length && bare[0].b === moon;
+  gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, lunar ? moonIdxBuf : farIdxBuf);
+  finer = 0;
+  for (const p of bare) if (!lunar && p.far.n === 2 * NF) finer++; else ground(P, p.far, p, lunar ? moonIdx.length : farIdx.length);
+  if (finer) { gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, farFineIdxBuf); for (const p of bare) if (p.far.n === 2 * NF) ground(P, p.far, p, farFineIdx.length); }
+}
+// The Earth's life: the pictures /earth-life.js makes for the ground's shaders (kept on texture units 8 to 11), once
+// that file and the real Earth are both in; and what each program that draws the planet is told of them and of the
+// clouds' shadows (the wind's turn is sky.js's, where it gives it).
+let life = null;     // (its pictures are on texture units 9 and up: 8 is /stars.js's own, for the Milky Way, and whatever is bound there is that)
+const CALM = new Float32Array([1, 0, 0, 0, 1, 0, 0, 0, 1]);
+function alive(P){
+  gl.uniformMatrix3fv(P.u.wind, false, sky.wind || CALM);
+  gl.uniform1f(P.u.shade, life && life.shade() ? 0.62 : 0);
+  if (P.u.clouds) gl.uniform1i(P.u.clouds, life ? 12 : 1);
+  if (P.u.life) { gl.uniform1f(P.u.life, life && life.ready() ? 1 : 0); gl.uniform1i(P.u.detail, life ? 9 : 1); gl.uniform1i(P.u.biome, life ? 10 : 1); gl.uniform1i(P.u.lights, life ? 11 : 1); gl.uniform1i(P.u.waters, life ? 13 : 1); gl.uniform1f(P.u.lit, life && life.lit && life.lit() ? 1 : 0); gl.uniform1f(P.u.tint, life && life.tint && life.tint() ? 1 : 0); }   // (until they are made, any picture that is: none is looked at)
+}
+// The planet: its sea, its islands and what grows on them.
+function drawPlanet(){
+  if (!life && real === 1 && window.earthLife) { try { life = gl.getParameter(gl.MAX_COMBINED_TEXTURE_IMAGE_UNITS) < 14 ? null : window.earthLife.make(gl, terra, [9, 10, 11, 12, 13], sky, { R: PLANET_R, up: EARTH_UP }); } catch (e) { life = null; } life = life || { ready: () => false, shade: () => false }; }
+  const ce = into(planet, camPos), re = len(ce), up = ce.map(v => v / re), e1 = norm(cross(Math.abs(up[1]) < 0.99 ? [0, 1, 0] : [1, 0, 0], up)), e2 = cross(up, e1);
+  gl.activeTexture(gl.TEXTURE1); gl.bindTexture(gl.TEXTURE_2D, turfTex);
+  gl.activeTexture(gl.TEXTURE2); gl.bindTexture(gl.TEXTURE_2D, mapTex);
+  gl.activeTexture(gl.TEXTURE0);
+  // the sea first: it curves away, and hides whatever has gone over the horizon
+  scene(seaProg, planet); alive(seaProg);
+  gl.uniform1i(seaProg.u.map, 2);
+  gl.uniform3f(seaProg.u.capE, e1[0], e1[1], e1[2]);
+  gl.uniform3f(seaProg.u.capN, e2[0], e2[1], e2[2]);
+  gl.uniform1f(seaProg.u.cap, Math.min(Math.PI, Math.acos(Math.min(1, PLANET_R / re)) * 1.03 + 0.03));
+  gl.bindBuffer(gl.ARRAY_BUFFER, seaBuf);
+  gl.enableVertexAttribArray(0);
+  gl.vertexAttribPointer(0, 2, gl.FLOAT, false, 0, 0);
+  gl.drawArrays(gl.TRIANGLES, 0, seaN);
+  gather(planet);
+  // the islands' ground and their own shallows, which lie in the sea's surface and are drawn over it
+  scene(landProg, planet); alive(landProg);
+  gl.uniform1f(landProg.u.reach, real === 1 ? FAR_REACH : 0);   // (the made-up planet's ground is built all over it)
+  gl.enable(gl.POLYGON_OFFSET_FILL); gl.polygonOffset(-1, -3);
+  grounds(landProg);
+  gl.disable(gl.POLYGON_OFFSET_FILL);
+  // (whether a ball of plants or grass, so far from the eye and so big, is in the frame at all: what is not is not drawn)
+  const fw = into(planet, camView[2]), rt = into(planet, camView[0]), tp = into(planet, camView[1]), lensY = 2 * cam.focal * sky.view.visH, lensX = lensY * sky.cv.height / sky.cv.width, tilt = Math.abs(1 - 2 * sky.view.cy), edgeX = Math.hypot(1, lensX), edgeY = Math.hypot(1 + tilt, lensY);
+  const inFrameAt = (dx, dy, dz, rad) => { const z = dx * fw[0] + dy * fw[1] + dz * fw[2]; return z > -rad && Math.abs(dx * rt[0] + dy * rt[1] + dz * rt[2]) * lensX <= z + rad * edgeX && Math.abs(dx * tp[0] + dy * tp[1] + dz * tp[2]) * lensY <= z * (1 + tilt) + rad * edgeY; };
+  // What grows on them: for each chunk, each shape of the library that grows there, drawn once for all its plants
+  // (all of them near; a leading share of them far off, where the ground is painted with them too: see PLANT_VS).
+  if (INST && LIB.buf) {
+    scene(plantProg, planet); alive(plantProg); faceNow = -1;
+    gl.uniform3f(plantProg.u.thin, THIN[0], THIN[1], THIN[2]); gl.uniform2f(plantProg.u.near, DETAIL[0], 1 / (DETAIL[0] - DETAIL[1]));
+    {                                                // The leaves' mottle and the eye's motion. How much the eye is moving: its speed over the ground, and its turning as that carries a crown three
+      // units off across the sight; units a second, taken up within a tenth of a second. With the eye at rest all the mottle is seen; it goes as the eye gathers way (from 0.10, all gone by
+      // 0.45: the take-off roll), and once it has gone altogether it does not begin to come back until the eye has been at rest (under 0.10) for a full 1.2 s without a break: so it comes
+      // back once, after the ship has stopped AND the camera has done swinging round it, never in the pause between the two; then over most of a second. A camera that jumps (a restart) is not motion.
+      const e = into(planet, sub(camPos, planet.pos)), F = FLOW, dt = s.t - F.t;
+      if (F.e && dt > 1e-4 && dt < 0.25) {
+        const sp = Math.hypot(e[0] - F.e[0], e[1] - F.e[1], e[2] - F.e[2]) / dt;
+        const turn = (Math.hypot(fw[0] - F.ax[0], fw[1] - F.ax[1], fw[2] - F.ax[2]) + Math.hypot(rt[0] - F.ax[3], rt[1] - F.ax[4], rt[2] - F.ax[5]) + Math.hypot(tp[0] - F.ax[6], tp[1] - F.ax[7], tp[2] - F.ax[8])) / (2 * dt);
+        const jump = (sp > 6 || turn > 12) && !F.cut; F.cut = jump;
+        if (!jump) F.c += (Math.min(sp + 3 * turn, 2) - F.c) * (1 - Math.exp(-dt / 0.1));
+        const b = Math.floor(s.t / 0.1); if (b !== F.b) { for (let q = Math.max(F.b + 1, b - 15); q <= b; q++) F.env[q & 15] = F.c; F.b = b; }   // (the most it has moved, tenth of a second by tenth)
+        if (F.c > F.env[b & 15]) F.env[b & 15] = F.c;
+        let most = 0; for (let q = 0; q < 13; q++) most = Math.max(most, F.env[(b - q) & 15]);   // …over the last 1.2 s and what there has been of this tenth
+        if (F.c >= 0.45) F.gone = true; else if (most < 0.10) F.gone = false;
+        const want = F.gone ? 1 : sstep(0.10, 0.45, most);
+        F.hush += (want - F.hush) * (1 - Math.exp(-dt / (want > F.hush ? 0.1 : 0.3)));
+      }
+      if (dt !== 0) { F.e = e; F.ax = [fw[0], fw[1], fw[2], rt[0], rt[1], rt[2], tp[0], tp[1], tp[2]]; F.t = s.t; }
+      gl.uniform1f(plantProg.u.hush, F.hush);
+    }
+    gl.bindBuffer(gl.ARRAY_BUFFER, LIB.buf);
+    for (let a = 1; a < 5; a++) gl.enableVertexAttribArray(a);
+    gl.vertexAttribPointer(0, 3, gl.FLOAT, false, 64, 0); gl.vertexAttribPointer(1, 3, gl.FLOAT, false, 64, 12); gl.vertexAttribPointer(2, 3, gl.FLOAT, false, 64, 24);
+    gl.vertexAttribPointer(3, 3, gl.FLOAT, false, 64, 36); gl.vertexAttribPointer(4, 4, gl.FLOAT, false, 64, 48);
+    for (let a = 5; a < 7; a++) { gl.enableVertexAttribArray(a); INST.vertexAttribDivisorANGLE(a, 1); }
+    for (const [c, far, p] of seen) {
+      if (!c.veg || !inFrameAt(c.vegMid[0] - ce[0], c.vegMid[1] - ce[1], c.vegMid[2] - ce[2], c.vegRad)) continue;   // (a chunk's plants: within its half-width of its middle, and no higher over the sea than the land stands)
+      onFace(plantProg, p);
+      gl.bindBuffer(gl.ARRAY_BUFFER, c.veg);
+      // Every plant's plain form: each shape's plants at one call, and far off a leading share of them (the share kept at the chunk's nearest corner: further in, no more are).
+      const near = Math.max(0, far - 0.71 * CH), S = c.shapes, kept = 1 + (THIN[2] - 1) * sstep(THIN[0], THIN[1], near);
+      for (let k = 0; k < S.length; k += 3) {
+        let many = S[k + 2];
+        if (kept < 1) { const first = S[k + 1]; let lo = 0; while (lo < many && c.own[first + lo] < kept) lo++; many = lo; }
+        if (!many) continue;
+        const at = S[k + 1] * 32;
+        gl.vertexAttribPointer(5, 4, gl.FLOAT, false, 32, at); gl.vertexAttribPointer(6, 4, gl.FLOAT, false, 32, at + 16);
+        gl.uniform4f(plantProg.u.form, LIB.forms[S[k] * 4], LIB.forms[S[k] * 4 + 1], LIB.forms[S[k] * 4 + 2], LIB.forms[S[k] * 4 + 3]);
+        INST.drawArraysInstancedANGLE(gl.TRIANGLES, LIB.models[S[k] * 4], LIB.models[S[k] * 4 + 1], many);
+      }
+      if (near >= DETAIL[0]) continue;
+      // And close by, their detail over it: block by block, as much of it as the block's own distance calls for
+      // (blocks of one shape that call for the same go at one call; a block out of the frame, or too far for any, none).
+      const B = c.blocks;
+      for (let k = 0; k < B.length; ) {
+        const shape = B[k], first = B[k + 2]; let many = 0, upto = 0;
+        for (; k < B.length && B[k] === shape; k += 7) {
+          const dx = B[k + 4] - ce[0], dy = B[k + 5] - ce[1], dz = B[k + 6] - ce[2], lvl = (DETAIL[0] - Math.max(0, Math.hypot(dx, dy, dz) - 0.9)) / (DETAIL[0] - DETAIL[1]), u = lvl <= NEARER - 0.2 || !inFrameAt(dx, dy, dz, 1.4) ? 0 : lvl <= NEAREST - 0.2 ? 2 : 3;
+          if (many && u !== upto) break;
+          upto = u; many += B[k + 3];
+        }
+        if (!upto) continue;
+        const at = first * 32, M = shape * 4, plain = LIB.models[M + 1];
+        gl.vertexAttribPointer(5, 4, gl.FLOAT, false, 32, at); gl.vertexAttribPointer(6, 4, gl.FLOAT, false, 32, at + 16);
+        gl.uniform4f(plantProg.u.form, LIB.forms[shape * 4], LIB.forms[shape * 4 + 1], LIB.forms[shape * 4 + 2], LIB.forms[shape * 4 + 3]);
+        INST.drawArraysInstancedANGLE(gl.TRIANGLES, LIB.models[M] + plain, LIB.models[M + upto] - plain, many);
+      }
+    }
+    for (let a = 5; a < 7; a++) INST.vertexAttribDivisorANGLE(a, 0);
+    gl.disableVertexAttribArray(6);
+  }
+  // and the grass, where it is near enough to be seen as blades: block by block of each chunk, as much of the sod as the block's distance calls for
+  if (INST) {
+    scene(grassProg, planet); alive(grassProg); faceNow = -1;
+    gl.uniform4f(grassProg.u.lod, SWARD.full, SWARD.power, SWARD.fade, SWARD.far);
+    { const M = LEA; if (M.p) gl.uniform4f(grassProg.u.meadow, M.p[0], M.p[1], M.p[2], M.r); else gl.uniform4f(grassProg.u.meadow, 0, 0, 0, 0); gl.uniform1f(grassProg.u.pass, 0); }
+    {                                                  // the engines' blow on it
+      const B = BLOW, gap = s.t - B.t, dt = clamp(gap, 0, 0.1), q = into(planet, s.pos), r = len(q), gr = groundR(planet, s.pos), h = Math.max(r - gr, 0), under = [q[0] * gr / r, q[1] * gr / r, q[2] * gr / r];
+      if (s.t < B.t || s.t - B.t > 1) { B.lift = B.main = B.press = B.was = B.liftWas = B.mainWas = B.slow = 0; B.k.fill(0); B.last = B.up = B.upM = -9; B.q = null; }   // (the clock put back, or the page long away: nothing is remembered)
+      B.t = s.t;
+      { let over = 9; if (B.q && gap > 1e-4 && gap < 0.2) { const m = [q[0] - B.q[0], q[1] - B.q[1], q[2] - B.q[2]], rise = dot(m, q) / r; over = Math.sqrt(Math.max(dot(m, m) - rise * rise, 0)) / gap; }   // how fast it is going over the ground
+        B.q = q; B.slow += ((h < 2 ? 1 - clamp((over - 1) / 2, 0, 1) : 0) - B.slow) * Math.min(1, dt * 3); gl.uniform1f(grassProg.u.slow, B.slow); }
+      const lift = h < 3 ? s.lit * clamp(s.push[1] / 2, 0, 1) * Math.exp(-h / 0.55) : 0, main = h < 3 ? s.lit * clamp(s.boost, 0, 1) * Math.exp(-h / 0.35) : 0;
+      B.lift += (lift - B.lift) * Math.min(1, dt * 7); B.main += (main - B.main) * Math.min(1, dt * 7);
+      const standing = !!s.on && h < 0.09 ? 1 : 0;
+      B.press += (standing - B.press) * Math.min(1, dt * (standing ? 4 : 1.4)); if (standing) B.at = under;
+      const hard = Math.max(B.lift, 0.6 * B.main);        // a gust when an engine comes up near the ground, and every third of a second while it burns there
+      if (!LESS_MOTION && hard > 0.12 && (B.was <= 0.12 || s.t - B.last > 0.33)) { const i = B.next; B.next = (i + 1) % 6; B.ring[i * 4] = under[0]; B.ring[i * 4 + 1] = under[1]; B.ring[i * 4 + 2] = under[2]; B.born[i] = s.t; B.k[i] = B.was <= 0.12 ? Math.max(hard, 0.6) : 0.55 * hard; B.last = s.t; }
+      if (B.lift > 0.10 && B.liftWas <= 0.10) B.up = s.t;   // (the lift engines have just come up near the ground: their bloom begins)
+      if (B.main > 0.10 && B.mainWas <= 0.10) B.upM = s.t;
+      B.liftWas = B.lift; B.mainWas = B.main; B.was = hard;
+      let alive = B.lift > 0.004 || B.main > 0.004 || B.press > 0.004;
+      for (let i = 0; i < 6; i++) { const age = s.t - B.born[i]; if (age > 2.2 || age < 0) B.k[i] = 0; B.ring[i * 4 + 3] = 1.35 * (1 - Math.exp(-1.5 * age)); B.kw[i * 2] = B.k[i] * Math.exp(-1.3 * age); B.kw[i * 2 + 1] = 1 / (0.10 + 0.10 * age); if (B.k[i] > 0) alive = true; }
+      gl.uniform1f(grassProg.u.blowOn, alive ? 1 : 0);
+      if (alive) {
+        const nose = into(planet, s.shipAx[2]), up = [q[0] / r, q[1] / r, q[2] / r], along = dot(nose, up), back = norm([-(nose[0] - up[0] * along), -(nose[1] - up[1] * along), -(nose[2] - up[2] * along)]);
+        gl.uniform4f(grassProg.u.ship, under[0], under[1], under[2], B.lift); gl.uniform4f(grassProg.u.jet, back[0], back[1], back[2], B.main);
+        gl.uniform4f(grassProg.u.pressAt, B.at[0], B.at[1], B.at[2], B.press);
+        gl.uniform4fv(grassProg.u["ring[0]"], B.ring); gl.uniform2fv(grassProg.u["ringK[0]"], B.kw); gl.uniform1f(grassProg.u.ripple, LESS_MOTION ? 0 : 1); { const a = LESS_MOTION ? 9 : clamp(s.t - B.up, 0, 9), m = LESS_MOTION ? 9 : clamp(s.t - B.upM, 0, 9); gl.uniform4f(grassProg.u.front, 1.05 * (1 - Math.exp(-2.4 * a)), a > 0.012 ? B.lift * Math.exp(-1.6 * a) : 0, 1.5 * (1 - Math.exp(-2.2 * m)), m > 0.012 ? B.main * Math.exp(-1.6 * m) : 0); }
+      }
+    }
+    gl.bindBuffer(gl.ARRAY_BUFFER, sodBuf);
+    gl.vertexAttribPointer(0, 4, gl.FLOAT, false, 32, 0); gl.vertexAttribPointer(1, 4, gl.FLOAT, false, 32, 16);
+    for (let a = 1; a < 6; a++) gl.enableVertexAttribArray(a);
+    for (let a = 2; a < 6; a++) INST.vertexAttribDivisorANGLE(a, 1);
+    for (let pass = 0; pass < (LEA.p && LEA.twice ? 2 : 1); pass++) {       // (the second time round: a meadow's second sod, near it and near the eye)
+    if (pass) gl.uniform1f(grassProg.u.pass, 1);
+    for (const [c, far, p] of seen) {
+      if (!c.grass || far > (pass ? 4.5 : SWARD.far) + 0.75 * CH) continue;
+      const B = c.sods, G = c.sodGroups; let bound = false;
+      const draw = (first, cells, blades) => {
+        if (!bound) { bound = true; onFace(grassProg, p); gl.uniform1f(grassProg.u.rank, c.rank); gl.bindBuffer(gl.ARRAY_BUFFER, c.grass); }
+        const at = first * 64;
+        gl.vertexAttribPointer(2, 4, gl.FLOAT, false, 64, at); gl.vertexAttribPointer(3, 4, gl.FLOAT, false, 64, at + 16); gl.vertexAttribPointer(4, 4, gl.FLOAT, false, 64, at + 32); gl.vertexAttribPointer(5, 4, gl.FLOAT, false, 64, at + 48);
+        INST.drawArraysInstancedANGLE(gl.TRIANGLES, 0, blades * 3, cells);
+      };
+      for (let g = 0; g < 16; g++) {
+        const q = g * 11;
+        if (!G[q + 1]) continue;
+        const gx = G[q + 2] - ce[0], gy = G[q + 3] - ce[1], gz = G[q + 4] - ce[2];
+        if (!inFrameAt(gx, gy, gz, G[q + 5])) continue;
+        if (pass && (Math.hypot(G[q + 2] - LEA.p[0], G[q + 3] - LEA.p[1], G[q + 4] - LEA.p[2]) - G[q + 5] > LEA.r + 1 || Math.hypot(gx, gy, gz) - G[q + 5] > 4.5)) continue;
+        const gnear = Math.hypot(gx, gy, gz) - G[q + 5];
+        if (gnear >= SWARD.coarse) {                     // far enough off: the four blocks at one call
+          const blades = Math.min(SOD_N / c.rank, Math.ceil(SOD_N * swardShare(gnear) * G[q + 6] / c.rank));
+          if (blades > 0) draw(G[q], G[q + 1], blades);
+          continue;
+        }
+        for (let k = g * 56; k < g * 56 + 56; k += 14) {
+          if (!B[k + 1]) continue;
+          const dx = B[k + 2] - ce[0], dy = B[k + 3] - ce[1], dz = B[k + 4] - ce[2], rad = B[k + 5];
+          if (!inFrameAt(dx, dy, dz, rad)) continue;
+          if (pass && (Math.hypot(B[k + 2] - LEA.p[0], B[k + 3] - LEA.p[1], B[k + 4] - LEA.p[2]) - rad > LEA.r + 1 || Math.hypot(dx, dy, dz) - rad > 4.5)) continue;
+          let near = Math.hypot(dx, dy, dz) - rad;
+          if (near < SWARD.close) {                        // close by, part by part: only what of it is in the frame is drawn for (the ground under the eye and behind it is not), and by how near that is
+            const part = B[k + 13]; near = 1e9;
+            for (let a = -1; a <= 1; a++) for (let b = -1; b <= 1; b++) {
+              const sx = dx + a * B[k + 7] + b * B[k + 10], sy = dy + a * B[k + 8] + b * B[k + 11], sz = dz + a * B[k + 9] + b * B[k + 12];
+              if (inFrameAt(sx, sy, sz, part)) near = Math.min(near, Math.hypot(sx, sy, sz) - part);
+            }
+            if (near > 1e8) continue;
+          }
+          const blades = Math.min(SOD_N / c.rank, Math.ceil(SOD_N * swardShare(Math.max(0, near)) * B[k + 6] / c.rank));
+          if (blades <= 0) continue;
+          draw(B[k], B[k + 1], blades);
+        }
+      }
+    }
+    }
+    for (let a = 2; a < 6; a++) INST.vertexAttribDivisorANGLE(a, 0);
+  }
+  for (let a = 1; a < 7; a++) gl.disableVertexAttribArray(a);   // (as whatever is drawn next expects)
+}
+// From far off the Moon is drawn as the real one looks: a true ball, smooth, as bright place by place as the real
+// thing. It is the same Moon wherever it is seen from: one picture, one contrast, drawn one way. All the planet's
+// air does to it is what air does, and little of that: a part of the sky's own light is added in front of it, by
+// how much air is looked through (MOON_AIR of it at the most, low over the horizon from the ground; a few
+// hundredths from the cloud tops; none above the air) — so by day it is a little paler, in a blue sky; and very
+// low while the sun is on the horizon it is a little warm. Nothing is switched at any height.
+// And by day the part of it the sun is not on is not seen at all, as the real one's is not: the lit air before it
+// is as bright as the sky beside it, and it has no light of its own to show against that. So there the sky already
+// drawn is left to show through it (u_through) — while no star could be seen through that air: by night, out of
+// the air, and with the sun gone behind it, the Moon is the solid ball it is.
+let MOON_AIR = 0.30, MOON_WARM = 0.5;                  // (let: a test may set them)
+const moonTint = [1, 1, 1], moonGlow = [0, 0, 0];
+// ── The Moon's ground near the ship ──
+// The Moon's ground is built in chunks, a corner every fifth of a unit: nearly the ship's own width. Near the ship
+// it is drawn again finer, twice over: within three units, a corner every twentieth of a unit, which is fine enough
+// for the lie of the land but not for a crater (the largest would be six corners across, its wall one: a pit of
+// blocks), so that ground holds none as shape; and within a unit, every eightieth — fine enough to hold
+// the craters as shapes, with rims the ship can fly between and floors it can stand on. Fine ground is built in tiles that lie where they lie, on each face's own map (so nothing swims as the
+// ship moves), one tile a frame, and kept while the ship is near. Each corner of a tile carries two grounds: its
+// own, and where the coarser ground it lies in would have it — exactly: the height of that ground's flat triangle
+// there — and the shader slides it from the one to the other toward the edge of what is drawn fine (moonVs), which
+// is a round patch about the ship; the coarser ground is not drawn under it (cutGrid). So there is no edge to see,
+// no crack, and nothing pops: detail gathers under the ship as it comes.
+// TILES: for each fineness, how many tiles cross a face (each is 40 cells a side); how far round the ship it is
+// drawn; how many sizes of crater it can hold; between what heights of the ship it is given up; how fast its patch
+// may grow, units a frame.
+const TILES = [{ per: 16, reach: 5.2, sizes: 1, high: [5, 9], grow: 0.05 }, { per: 64, reach: 1.05, sizes: 3, high: [1.5, 3], grow: 0.03 }];
+const fineTiles = [new Map(), new Map()], fineSeen = [[], []], fineR = [0, 0], fineAt = [0, 0, 1], fineMid = [fineAt, [0, 0, 1]], fineLead = [[0, 0, 0], [0, 0, 0]], fineCand = [];   // (fineMid: the middle of each ring, as a way from the Moon's centre; fineAt is the coarser ring's)
+let fineAge = 0, fineMs = 0;
+const MOON_P0 = pieces.findIndex(p => p.b === moon);
+// Ground as a coarser mesh draws it: its heights at the mesh's own corners, c apart, and between them the flat
+// triangles the mesh joins them with (two to a square, cut from one corner to the other as quads() cuts them).
+// at(x, z): the ground at a corner — [its height as drawn, how much of a rim, of a floor, its height for the normal].
+// Gives a function that leaves in `out` what that mesh shows at a place: height, normal (three), rim, floor.
+function lattice(c, at){
+  const got = new Map();
+  const pt = (i, j) => { const key = (i + 2048) * 4096 + j + 2048; let v = got.get(key); if (!v) got.set(key, v = at(i * c, j * c)); return v; };
+  const nrm = (i, j) => { const v = pt(i, j); if (!v.n) { const nx = pt(i - 1, j)[3] - pt(i + 1, j)[3], nz = pt(i, j - 1)[3] - pt(i, j + 1)[3], l = Math.hypot(nx, 2 * c, nz); v.n = [nx / l, 2 * c / l, nz / l]; } return v.n; };
+  return (x, z, out) => {
+    const i = Math.floor(x / c + 1e-7), j = Math.floor(z / c + 1e-7), u = clamp(x / c - i, 0, 1), v = clamp(z / c - j, 0, 1), low = u + v <= 1;
+    // (the square's corners a, b, c, d are (i, j), (i + 1, j), (i, j + 1), (i + 1, j + 1); its triangles a c b and b c d)
+    const i0 = low ? i : i + 1, j0 = low ? j : j + 1, w0 = low ? 1 - u - v : u + v - 1, wb = low ? u : 1 - v, wc = low ? v : 1 - u;
+    const A = pt(i0, j0), B = pt(i + 1, j), C = pt(i, j + 1), nA = w0 > 0 ? nrm(i0, j0) : null, nB = wb > 0 ? nrm(i + 1, j) : null, nC = wc > 0 ? nrm(i, j + 1) : null;
+    out[0] = w0 * A[0] + wb * B[0] + wc * C[0]; out[4] = w0 * A[1] + wb * B[1] + wc * C[1]; out[5] = w0 * A[2] + wb * B[2] + wc * C[2];
+    for (let k = 0; k < 3; k++) out[1 + k] = (nA ? w0 * nA[k] : 0) + (nB ? wb * nB[k] : 0) + (nC ? wc * nC[k] : 0);
+  };
+}
+// One tile of fine ground: L its fineness, f its face, ti, tj which tile of the face. Each corner: its place, its
+// normal (the ground's own, without the craters, whose facets the shader adds), the rim and floor of the old pits as
+// the chunks have them, and the coarser ground's normal and height there (a_c).
+function buildTile(L, f, ti, tj){
+  const T = TILES[L], n = N, size = 2 * moon.half / T.per, cell = size / n, x0 = ti * size - moon.half, z0 = tj * size - moon.half, fx = moon.fx, X = faceX(f), p = [0, 0, 0], W = n + 3;
+  const base = new Float32Array(W * W);                 // the ground's own shape, a cell beyond the tile each way
+  for (let j = 0, k = 0; j < W; j++) for (let i = 0; i < W; i++, k++) { const x = x0 + (i - 1) * cell, z = z0 + (j - 1) * cell; base[k] = moonLand(onGlobe(moon, X + x, SEA, z, p), f, x, z); }
+  const chunk = lattice(CELL, (x, z) => { const h = moonLand(onGlobe(moon, X + x, SEA, z, p)), v = [h, moonLand.rim, moonLand.floor, h]; if (moonMaps) v.n = moonTilt(f, x, z, [0, 0, 0]); return v; });
+  const coarse = L ? lattice(2 * moon.half / TILES[L - 1].per / n, (x, z) => { const h = moonLand(onGlobe(moon, X + x, SEA, z, p), f, x, z); return [h + fx.height(f, x, z, TILES[L - 1].sizes), 0, 0, h]; }) : chunk;
+  const out = new Float32Array((n + 1) * (n + 1) * 15), c = [0, 0, 0, 0, 0, 0], t = L ? [0, 0, 0, 0, 0, 0] : c;
+  for (let j = 0, q = 0; j <= n; j++) for (let i = 0; i <= n; i++) {
+    const k = (j + 1) * W + i + 1, x = x0 + i * cell, z = z0 + j * cell, nx = base[k - 1] - base[k + 1], ny = 2 * cell, nz = base[k - W] - base[k + W], nl = Math.hypot(nx, ny, nz);
+    coarse(x, z, c); if (L) chunk(x, z, t);
+    out[q++] = X + x; out[q++] = base[k] + fx.height(f, x, z, T.sizes); out[q++] = z; out[q++] = nx / nl; out[q++] = ny / nl; out[q++] = nz / nl;
+    out[q++] = t[4]; out[q++] = t[5]; q += 3; out[q++] = c[1]; out[q++] = c[2]; out[q++] = c[3]; out[q++] = c[0];
+  }
+  const buf = gl.createBuffer(); gl.bindBuffer(gl.ARRAY_BUFFER, buf); gl.bufferData(gl.ARRAY_BUFFER, out, gl.STATIC_DRAW);
+  const tile = { b: moon, f, buf, seen: fineAge, rocks: null, rockN: 0, x0: X + x0, z0, cell, dn: 0, cutN: -1 };
+  if (!L) {                                             // the small boulders that lie on it (scenery: the ship passes through them; the large ones are the chunks', and solid)
+    const rk = [], K = fx.rocks[1], cw = 2 * moon.half / K.cells, m = Math.round(size / cw), i0 = ti * m, j0 = tj * m;
+    for (let j = j0; j < j0 + m; j++) for (let i = i0; i < i0 + m; i++) { const r = fx.rock(f, 1, i, j); if (r) moonBoulder(rk, f, r); }
+    if (rk.length) { tile.rocks = gl.createBuffer(); tile.rockN = rk.length / 15; gl.bindBuffer(gl.ARRAY_BUFFER, tile.rocks); gl.bufferData(gl.ARRAY_BUFFER, new Float32Array(rk), gl.STATIC_DRAW); }
+  }
+  return tile;
+}
+// Keep the fine ground built about the ship, and say how far round its middle each fineness can be drawn this frame
+// (fineR): no further than the nearest tile that is still to build, or whose chunk is; growing a little a frame.
+function tendFine(busy){
+  fineSeen[0].length = fineSeen[1].length = 0; fineAge++;
+  if (!moon.fx) { fineR[0] = fineR[1] = 0; return; }
+  if (moonProg !== moonClose) return;                  // (a test has asked for the Moon as it was: nothing fine is drawn, and what is built is kept)
+  const d = into(moon, sub(s.pos, moon.pos)), r = len(d), hgt = r - moon.R, q = [0, 0, 0];
+  // Each ring is laid about a place AHEAD of the ship, along its way over the ground (fineLead: from the place under
+  // the ship to the ring's middle, in the Moon's own axes), so that ground takes its final shape far out in front,
+  // where it is small on the screen, and not under the ship's nose. The finest ring only as far ahead as leaves the
+  // ship well inside the part of it that is wholly fine (the ship stands on the ground it sees); the coarser as far
+  // ahead of that as still leaves the finest wholly on ground that has its own shape. None while the ship is still;
+  // and the rings follow the ship's turning gently, so that they do not swing about.
+  { const rel = sub(s.pos, moon.pos), v = into(moon, sub(sub(s.vel, moon.vel), cross(moon.spin, rel))), vu = dot(v, d) / (r * r), h = [v[0] - d[0] * vu, v[1] - d[1] * vu, v[2] - d[2] * vu], sp = len(h), go = sstep(0.2, 1.0, sp) / Math.max(sp, 1e-6);
+    const Ra = TILES[0].reach * (1 - sstep(TILES[0].high[0], TILES[0].high[1], hgt)), Rb = TILES[1].reach * (1 - sstep(TILES[1].high[0], TILES[1].high[1], hgt));
+    const topB = Math.max(0, 0.60 * Rb - 0.3), topA = topB + Math.max(0, 0.60 * Math.min(Ra, (Ra - 1.5 * CELL) / CUT_M) - 1.46 * 2 * moon.half / TILES[1].per - Rb) * 0.94;
+    for (let L = 0; L < 2; L++) { const lead = fineLead[L], top = L ? topB : topA, m = fineMid[L]; let ll = 0;
+      for (let i = 0; i < 3; i++) { lead[i] += (h[i] * go * top - lead[i]) * 0.06; ll += lead[i] * lead[i]; }
+      if (ll < 1e-8) lead[0] = lead[1] = lead[2] = 0;
+      const a = d[0] / r + lead[0] / moon.R, b = d[1] / r + lead[1] / moon.R, c = d[2] / r + lead[2] / moon.R, al = Math.hypot(a, b, c); m[0] = a / al; m[1] = b / al; m[2] = c / al; } }
+  let want = null, wantD = 1e9;
+  for (let L = 0; L < TILES.length; L++) {
+    const T = TILES[L], size = 2 * moon.half / T.per, Rw = T.reach * (1 - sstep(T.high[0], T.high[1], hgt)), map = fineTiles[L], at = fineMid[L];
+    if (Rw <= 0) { fineR[L] = 0; continue; }
+    let lim = L ? Math.min(Rw, Math.max(0.60 * fineEdge(L - 1) / CUT_M - 1.46 * size - Math.hypot(at[0] - fineAt[0], at[1] - fineAt[1], at[2] - fineAt[2]) * moon.R, 0)) : Rw; fineCand.length = 0;   // (finer ground is drawn in whole tiles, and all of every one must lie where the ground under it still has its own shape, which is told from that ring's own middle: see moonVs)
+    for (let f = 0; f < 6; f++) {
+      const F = FACES[f], w = dot(at, F[2]);
+      if (w < 0.3) continue;
+      const mx = moon.R * Math.atan(dot(at, F[0]) / w), mz = moon.R * Math.atan(dot(at, F[1]) / w), rr = (Rw + 2 * size) * 1.45;
+      const i0 = Math.max(0, Math.floor((mx - rr + moon.half) / size)), i1 = Math.min(T.per - 1, Math.floor((mx + rr + moon.half) / size)), j0 = Math.max(0, Math.floor((mz - rr + moon.half) / size)), j1 = Math.min(T.per - 1, Math.floor((mz + rr + moon.half) / size));
+      for (let j = j0; j <= j1; j++) for (let i = i0; i <= i1; i++) {
+        const xc = (i + 0.5) * size - moon.half, zc = (j + 0.5) * size - moon.half; onGlobe(moon, faceX(f) + xc, SEA, zc, q);
+        const dist = Math.hypot(q[0] / moon.R - at[0], q[1] / moon.R - at[1], q[2] / moon.R - at[2]) * moon.R - 0.75 * size;   // how near the ring's middle the nearest of the tile can be
+        if (dist > Rw + size) continue;
+        const key = (f * 64 + j) * 64 + i; let t = map.get(key);
+        if (!t) { if (dist + L < wantD) { want = [L, f, i, j, key]; wantD = dist + L; } if (dist < lim) lim = Math.max(dist, 0); continue; }
+        t.seen = fineAge;
+        if (!L) { const pc = pieces[MOON_P0 + (f * 4 + Math.floor((zc + moon.half) / CH)) * 4 + Math.floor((xc + moon.half) / CH)]; if (!pc.near || !pc.near.grid) { if (dist < lim) lim = Math.max(dist, 0); continue; } }   // (the chunk it lies in is not built yet)
+        fineCand.push(t, dist);
+      }
+    }
+    fineR[L] = lim < fineR[L] ? lim : Math.min(lim, fineR[L] + T.grow);
+    if (fineR[L] < 0.02 * T.reach) continue;
+    for (let k = 0; k < fineCand.length; k += 2) if (fineCand[k + 1] < fineR[L]) { fineCand[k].dn = fineCand[k + 1]; fineSeen[L].push(fineCand[k]); }
+  }
+  if (want && !busy) { const t0 = performance.now(); fineTiles[want[0]].set(want[4], buildTile(want[0], want[1], want[2], want[3])); fineMs = performance.now() - t0; }
+  if (!(fineAge & 63)) for (const map of fineTiles) for (const [key, t] of map) if (fineAge - t.seen > 240) { gl.deleteBuffer(t.buf); if (t.cutBuf) gl.deleteBuffer(t.cutBuf); if (t.rocks) gl.deleteBuffer(t.rocks); map.delete(key); }   // (ground left behind is let go)
+}
+const shipM = new Float32Array(9);
+// The coarser ground is not drawn where the finer lies over it, and that is done here: each frame, for the few chunks
+// and tiles a ring of finer ground lies on, the cells wholly inside the ring are left out of the list of what is
+// drawn. The ring so cut stops a cell and a half outside where the finer ground has wholly taken the coarser's shape
+// (fineEdge), so there the two lie together as one surface, the finer in front (the coarser is drawn a hair behind).
+const CUT_M = 0.82;                                  // (moonVs: the share of the reach it is told by which fine ground has wholly taken the coarser shape)
+const fineCell = L => L ? 2 * moon.half / TILES[L - 1].per / N : CELL;   // the cells of the ground a ring lies on
+const fineEdge = L => Math.max(Math.min(CUT_M * fineR[L], fineR[L] - 1.5 * fineCell(L)), 1e-4);   // how far out a ring's ground has wholly taken the coarser shape: within the ring by a cell and a half of the coarser ground at the least
+const cutIdx = new Uint16Array(N * N * 6), cutIn = new Uint8Array((N + 1) * (N + 1)), cutP = [0, 0, 0];
+function cutGrid(g, x0, z0, cell, R, mid){          // g: a chunk's ground, or a tile (its corner in the maps, and its cells' width); R: how far the ring cut out of it reaches, about its middle. Leaves g.cutN: how many of g.cutBuf's corners to draw (−1: all of it, as it is)
+  const at = g.cutAt || (g.cutAt = [9, 9, 9, -1]);
+  if (at[0] === mid[0] && at[1] === mid[1] && at[2] === mid[2] && at[3] === R) return;   // (as it was last frame: the ship is standing)
+  at[0] = mid[0]; at[1] = mid[1]; at[2] = mid[2]; at[3] = R;
+  if (!g.dirs) { const D = g.dirs = new Float32Array((N + 1) * (N + 1) * 3); for (let j = 0, q = 0; j <= N; j++) for (let i = 0; i <= N; i++) { onGlobe(moon, x0 + i * cell, SEA, z0 + j * cell, cutP); const l = len(cutP); D[q++] = cutP[0] / l; D[q++] = cutP[1] / l; D[q++] = cutP[2] / l; } }
+  const D = g.dirs, r2 = R * R / (moon.R * moon.R); let inside = 0;
+  for (let k = 0, q = 0; k < cutIn.length; k++, q += 3) { const a = D[q] - mid[0], b = D[q + 1] - mid[1], c = D[q + 2] - mid[2]; inside += cutIn[k] = a * a + b * b + c * c < r2 ? 1 : 0; }
+  g.cutN = -1;
+  if (inside < 4) return;
+  let n = 0;
+  for (let j = 0; j < N; j++) for (let i = 0; i < N; i++) {
+    const a = j * (N + 1) + i, b = a + 1, c = a + N + 1, d = c + 1;
+    if (cutIn[a] & cutIn[b] & cutIn[c] & cutIn[d]) continue;
+    cutIdx[n++] = a; cutIdx[n++] = c; cutIdx[n++] = b; cutIdx[n++] = b; cutIdx[n++] = c; cutIdx[n++] = d;
+  }
+  if (n === cutIdx.length) return;
+  if (!g.cutBuf) g.cutBuf = gl.createBuffer();
+  gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, g.cutBuf); gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, cutIdx.subarray(0, n), gl.DYNAMIC_DRAW); g.cutN = n;
+}
+function fineCuts(on){                                // before the Moon's ground is drawn: what of it is left out this frame (on: the fine ground is being drawn)
+  const R0 = on && fineSeen[0].length ? fineEdge(0) + 1.5 * CELL : 0, R1 = on && fineSeen[1].length ? fineEdge(1) + 1.5 * fineCell(1) : 0;
+  for (const e of seen) {
+    const c = e[0], p = e[2], m = p.mid;
+    if (R0 > 0 && Math.hypot(m[0] / moon.R - fineAt[0], m[1] / moon.R - fineAt[1], m[2] / moon.R - fineAt[2]) * moon.R < R0 + 0.75 * CH) cutGrid(c, p.x0, p.z0, CELL, R0, fineAt); else { c.cutN = -1; if (c.cutAt) c.cutAt[3] = -1; }
+  }
+  const b = fineMid[1], w = 2 * moon.half / TILES[0].per;
+  for (const t of fineSeen[0]) {
+    if (R1 > 0) onGlobe(moon, t.x0 + w / 2, SEA, t.z0 + w / 2, cutP);
+    if (R1 > 0 && Math.hypot(cutP[0] / moon.R - b[0], cutP[1] / moon.R - b[1], cutP[2] / moon.R - b[2]) * moon.R - 0.75 * w < R1) cutGrid(t, t.x0, t.z0, t.cell, R1, b); else { t.cutN = -1; if (t.cutAt) t.cutAt[3] = -1; }
+  }
+}
+const fineQ = [0, 0, 0, 0];                            // (…[3]: how many tiles have been drawn so, for tests)
+function drawFine(P, at, reach, box){                  // (at, reach: only the tiles within reach of a place from the Moon's centre; box: and within an oblong about it — two ways along the ground and how far it runs each way. For a shadow laid on the ground there: see moonKit)
+  gl.enableVertexAttribArray(4);
+  for (let L = 0; L < TILES.length; L++) {
+    if (!fineSeen[L].length) continue;
+    gl.uniform4f(P.u.fine, fineMid[L][0], fineMid[L][1], fineMid[L][2], fineEdge(L) / CUT_M); gl.uniform1f(P.u.cell, fineCell(L));
+    const under = L + 1 < TILES.length && fineSeen[L + 1].length;   // (ground with finer ground over part of it is drawn a hair behind that)
+    if (under) { gl.enable(gl.POLYGON_OFFSET_FILL); gl.polygonOffset(1, 32); }
+    gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, idxBuf);
+    for (const t of fineSeen[L]) {
+      const cut = under && t.cutN >= 0;
+      if (cut && !t.cutN) continue;
+      if (at) { const w = 2 * moon.half / TILES[L].per; onGlobe(moon, t.x0 + w / 2, SEA, t.z0 + w / 2, fineQ); const dx = fineQ[0] - at[0], dy = fineQ[1] - at[1], dz = fineQ[2] - at[2]; if (Math.hypot(dx, dy, dz) > reach + 0.75 * w) continue;
+        if (box && (Math.abs(dx * box[0] + dy * box[1] + dz * box[2]) > box[3] + 0.75 * w || Math.abs(dx * box[4] + dy * box[5] + dz * box[6]) > box[7] + 0.75 * w)) continue; fineQ[3]++; }
+      onFace(P, t);
+      gl.bindBuffer(gl.ARRAY_BUFFER, t.buf);
+      gl.vertexAttribPointer(0, 3, gl.FLOAT, false, 60, 0); gl.vertexAttribPointer(1, 3, gl.FLOAT, false, 60, 12);
+      gl.vertexAttribPointer(2, 1, gl.FLOAT, false, 60, 24); gl.vertexAttribPointer(3, 4, gl.FLOAT, false, 60, 28); gl.vertexAttribPointer(4, 4, gl.FLOAT, false, 60, 44);
+      if (cut) gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, t.cutBuf);
+      gl.drawElements(gl.TRIANGLES, cut ? t.cutN : gridIdx.length, gl.UNSIGNED_SHORT, 0);
+      if (cut) gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, idxBuf);
+    }
+    if (under) gl.disable(gl.POLYGON_OFFSET_FILL);
+  }
+  gl.disableVertexAttribArray(4);
+}
+// The Moon close to: its small craters (see /airless.js), and the program that draws them. Neither is made until the
+// Moon is near or is being flown to — the flight over the Earth pays nothing for them — and then a little a frame:
+// first how cratered each part of each face is (by how old its ground is: the pale highlands are crowded, the dark
+// seas of lava, which are young, have a third as many, and a steep wall keeps few), then the program, which the
+// browser makes while the frames go on. When both are ready the Moon's program is changed for it, from far enough
+// off that nothing is seen to change. If it cannot be made the Moon is drawn as it was.
+let shadeProg = null;                                 // the program that draws the boulders' shadows (made with moonClose)
+let moonIn = 0, moonJob = null, moonClose = null;     // 0: not begun; 1: being made; 2: in — or not to be had. moonClose: the program, once made
+const moonPlain = moonProg;
+function tendMoon(far, now){                          // far: how far off the Moon's middle is; now: all at once (the page is only beginning)
+  if (moonIn === 2) return;
+  if (!moonIn) {
+    if (!window.airless || real !== 1) { if (!loading) moonIn = 2; return; }   // (it did not come with the ground: not on this visit)
+    if (far > 260 && s.target !== moon && s.pilot !== moon) return;
+    let steep = 0; const p = [0, 0, 0], q = [0, 0, 0], high = (x, z) => terra.moon.height((onGlobe(moon, x, SEA, z, q), q[0]), q[1], -q[2]) * MOON_UP;
+    moonIn = 1; moonJob = { P: null, maps: moonGrid(), fx: window.airless.field({ R: moon.R, wide: 2 * moon.half, seed: 1969, levels: 8, solid: 3, deep: 0.2, age(f, u, v){
+      const x = faceX(f) + (u - 0.5) * 2 * moon.half, z = (v - 0.5) * 2 * moon.half; onGlobe(moon, x, SEA, z, p);
+      let slope = 0;                                  // (the steepest the real ground is in this square, looked at in nine places)
+      for (let k = 0; k < 9; k++) { const sx = x + (k % 3 - 1) * 0.17, sz = z + ((k / 3 | 0) - 1) * 0.17; slope = Math.max(slope, Math.hypot(high(sx + 0.08, sz) - high(sx - 0.08, sz), high(sx, sz + 0.08) - high(sx, sz - 0.08)) / 0.16); }
+      steep = slope;
+      return (0.20 + 0.50 * sstep(0.38, 0.56, terra.moon.albedo(p[0], p[1], -p[2]))) * (1 - 0.47 * sstep(0.45, 1.3, slope * MOON_WAS / MOON_TALL));   // (slope: as steep as it was drawn at MOON_WAS, by which the steepness was judged. 0.47: it was 0.65 while the Moon stood MOON_WAS times tall, when such ground was a wall; at 3 it is a slope, which keeps more of its craters: half as many again, for a third of a millisecond a frame in the highlands. At 0 — every crater kept, as on a trial build — it is a millisecond)
+    }, rocky: () => sstep(0.4, 1.1, steep * MOON_WAS / MOON_TALL) }) };   // (and boulders lie at the foot of what was steep ground when the Moon stood MOON_WAS times tall — the same places at any scale: asked of the same square, straight after. The craters, above, are thinned by the same steepness: they are the craters the Moon had at MOON_WAS, each where it was. Thinned only where the ground is steep as drawn, which at 3 is hardly anywhere, the highlands carry three times as many and cost a millisecond a frame more there.)
+  }
+  try {
+    const j = moonJob;
+    if (!j.fx.fill(now ? undefined : 1.5)) return;
+    if (!j.P) { j.P = later(moonVs, moonFs(j.fx), ["a_p", "a_n", "a_d", "a_k", "a_c"]); j.S = later(SHADE_VS, SHADE_FS, ["a_p", "a_n", "a_d", "a_k", "a_c"]); if (!now) return; }
+    const P = j.P.done(now), S = j.S.done(now);
+    if (P === undefined || S === undefined) return;
+    shadeProg = S;
+    if (P) {
+      gl.activeTexture(gl.TEXTURE1); j.fx.textures(gl); gl.activeTexture(gl.TEXTURE0);   // (unit 1 is the Earth's ground's, which takes it back each time it is drawn)
+      moonMaps = j.maps; moon.fx = j.fx; moonProg = moonClose = P;
+      // (The craters are ground: with them the Moon's ground is a little other than it was. That is from far off, as
+      // a rule, where no one is standing on it; a ship that is — the page began there — is stood on the ground as it now is.)
+      if (s.on === moon) { const d = sub(s.pos, moon.pos), k = (groundR(moon, d) + REST) / len(d); for (let i = 0; i < 3; i++) s.pos[i] = moon.pos[i] + d[i] * k; }
+      for (const pc of pieces) if (pc.b === moon && pc.near) { for (const buf of [pc.near.grid, pc.near.rocks, pc.near.cutBuf]) if (buf) gl.deleteBuffer(buf); pc.near = null; }   // (and any of its ground built close before now is built again, to lie as the fine ground will)
+      nearAge = 45;
+    }
+  } catch (e) { console.warn("Pocket Solar System: the Moon's craters could not be made.", e); }
+  moonIn = 2; moonJob = null;
+}
+// The Apollo landers (/moon-apollo.js, which see): sent for the first time the ship comes near the real Moon, never in
+// the page's opening; if the file does not come there are none. moonKit is what of this file it is handed: the tools
+// to make its programs and to set them up as the Moon's own are; the Moon's ground (how high it stands; whether its
+// craters are in; and its triangles near a place, drawn again with a program of the file's own that takes moonVs's
+// corners, for a shadow laid on them); and the light there.
+let apolloAsked = false;
+const moonTall = far => real === 1 ? 1 - (1 - 0.06 * MOON_WAS / MOON_TALL) * sstep(40, 150, far) : 1;   // how much of its relief the Moon is drawn with, by how far off its middle is (u_tall: from far off the real Moon's shape is 0.72 of life: 6% of what it was at MOON_WAS)
+const moonKit = {
+  later, groundR, outof, faceX, fine: FINE, glsl: { WORLD, HEAD, ECLIPSE, FS_HEAD },
+  inMap: p => { inMap(moon, p); return inMap; },
+  settled: () => !!moon.fx || moonIn === 2, drawn: () => fineQ[3],
+  eye: () => into(moon, sub(camPos, moon.pos)), time: () => s.t, sun: () => into(moon, norm(sub(sun.pos, moon.pos))),
+  sunSeen: p => sunPast(add(moon.pos, outof(moon, p), 1), planet),
+  frame(p, out){                                      // where a place (from the Moon's centre, in its own axes) is in the picture, in the drawing's own pixels from its lower left; and whether it is before the camera
+    const ok = onScreen(add(moon.pos, outof(moon, p), 1)), box = cvBox || cv.getBoundingClientRect();
+    out[0] = (onScreen.x - box.left) / box.width * cv.width; out[1] = (1 - (onScreen.y - box.top) / box.height) * cv.height; out[2] = cv.width; out[3] = cv.height;
+    return ok;
+  },
+  scene(P){                                            // (as drawMoon sets the Moon's own program up)
+    scene(P, moon);
+    if (P.u.tall) gl.uniform1f(P.u.tall, moonTall(len(sub(moon.pos, camPos))));
+    if (P.u.shSun) {
+      const sunM = into(moon, sub(sun.pos, moon.pos)), earthM = into(moon, sub(planet.pos, moon.pos));
+      gl.uniform1f(P.u.shRed, moonRed()); sunPast(moon.pos, planet);
+      gl.uniform4f(P.u.shSun, sunM[0], sunM[1], sunM[2], sun.R); gl.uniform4f(P.u.shBy, earthM[0], earthM[1], earthM[2], eclipseAt.apart < eclipseAt.size + eclipseAt.sun + 0.12 ? planet.R : 0);
+    }
+  },
+  ground(P, at, reach, box){                           // (called from moon.after, at the end of drawMoon: what was drawn this frame is still listed. at, reach, box: as drawFine takes them)
+    faceNow = -1;
+    gl.enableVertexAttribArray(1); gl.enableVertexAttribArray(2); gl.enableVertexAttribArray(3);
+    gl.uniform4f(P.u.fine, fineAt[0], fineAt[1], fineAt[2], 0);
+    gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, idxBuf);
+    const close = moonProg === moonClose, under = close && fineSeen[0].length > 0;
+    if (under) { gl.enable(gl.POLYGON_OFFSET_FILL); gl.polygonOffset(2, 64); }   // (the chunks behind the fine ground where the two lie together, as drawMoon has them)
+    inMap(moon, at); const af = inMap.f, ax = inMap.x, az = inMap.z;
+    for (const [c, , p] of seen) {
+      if (p.b !== moon || Math.hypot(p.mid[0] - at[0], p.mid[1] - at[1], p.mid[2] - at[2]) > reach + 0.75 * CH) continue;
+      if (p.f === af && (Math.abs(ax - p.x0 - CH / 2) > CH / 2 + reach || Math.abs(az - p.z0 - CH / 2) > CH / 2 + reach)) continue;   // (on the place's own face: only the chunks whose squares come within reach of it)
+      if (c.cutN >= 0) { if (c.cutN) { gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, c.cutBuf); ground(P, c, p, c.cutN); gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, idxBuf); } }
+      else ground(P, c, p, gridIdx.length);
+      fineQ[3]++;
+    }
+    if (under) gl.disable(gl.POLYGON_OFFSET_FILL);
+    if (close && Math.hypot(at[0] / moon.R - fineAt[0], at[1] / moon.R - fineAt[1], at[2] / moon.R - fineAt[2]) * moon.R < Math.max(fineR[0], fineR[1]) + reach) drawFine(P, at, reach, box);   // (the fine ground, where any of it is that near the place)
+    for (const i of [1, 2, 3, 4]) gl.disableVertexAttribArray(i);
+    faceNow = -1;
+  },
+};
+function drawMoon(){
+  gather(moon);
+  scene(moonProg, moon);
+  const toM = sub(moon.pos, camPos), far = len(toM), rc = len(camPos), up = camPos.map(v => v / rc);
+  const rise = dot(up, toM) / far, sunUp = dot(up, norm(sub(sun.pos, camPos)));
+  // the air between the eye and it: as thick as it is here, and the longer the lower the Moon stands (1: the whole depth of it, three times over)
+  const depth = clamp(airAt(rc - PLANET_R) / Math.max(rise, 0.12) / 3, 0, 1), light = MOON_AIR * depth * sstep(-0.20, 0.05, sunUp) * (0.06 + 0.94 * shade.seen);   // (by night the air has no light of its own to add: the Moon is as it is in space)
+  const t = sstep(0, 0.85, Math.max(rise, 0)), hz = sky.haze || [0, 0, 0], zn = sky.zenith || [0, 0, 0];   // the sky's colour about it: the horizon's haze low down, the zenith's high up
+  for (let i = 0; i < 3; i++) moonGlow[i] = light * (hz[i] + (zn[i] - hz[i]) * t);
+  const warm = MOON_WARM * depth * (1 - sstep(0.0, 0.30, rise)) * (1 - sstep(0.06, 0.30, Math.abs(sunUp)));
+  moonTint[0] = 1; moonTint[1] = 1 - 0.26 * warm; moonTint[2] = 1 - 0.50 * warm;
+  gl.uniform1i(moonProg.u.moonTex, 6);
+  gl.uniform1f(moonProg.u.realMoon, real === 1 ? 1 : 0);
+  gl.uniform1f(moonProg.u.far, real === 1 ? sstep(40, 150, far) : 0);
+  if (moonProg.u.land) gl.uniform4f(moonProg.u.land, MOON_UP, MOON_REAL_TOP, real === 1 && far < 150 ? landShadows : 0, 0);   // (from far off they are not looked for: the far Moon is as it was)
+  gl.uniform1f(moonProg.u.tall, moonTall(far));
+  gl.uniform3f(moonProg.u.tint, moonTint[0], moonTint[1], moonTint[2]);
+  gl.uniform3f(moonProg.u.glow, moonGlow[0], moonGlow[1], moonGlow[2]);
+  const through = 1 - sstep(0, 0.3, starP.show);
+  gl.uniform1f(moonProg.u.through, through);
+  if (through > 0) { gl.enable(gl.BLEND); gl.blendFuncSeparate(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA, gl.ZERO, gl.ONE); }
+  // an eclipse of it: the sun and the Earth as the Moon has them, for its shader to find the Earth's shadow by — asked for only while any of the Moon can be in it
+  const sunM = into(moon, sub(sun.pos, moon.pos)), earthM = into(moon, sub(planet.pos, moon.pos));
+  const inPlanets = shade.on && shade.by !== moon && sunPast(moon.pos, shade.by) < 1 ? shade.by : null;   // (an inner planet's shadow on the Moon, as on the Earth beside it)
+  gl.uniform1f(moonProg.u.shRed, moonRed());
+  if (moonProg.u.axFace) moon.fx.bind(gl, moonProg, 1, 2, 1 - sstep(40, 150, far));   // its craters (units 1 and 2 are the Earth's ground's, which takes them back each time it is drawn)
+  sunPast(moon.pos, planet);
+  gl.uniform4f(moonProg.u.shSun, sunM[0], sunM[1], sunM[2], sun.R);
+  const earthNear = eclipseAt.apart < eclipseAt.size + eclipseAt.sun + 0.12;
+  if (inPlanets && !earthNear) { const pM = into(moon, sub(inPlanets.pos, moon.pos)); gl.uniform4f(moonProg.u.shBy, pM[0], pM[1], pM[2], inPlanets.R); gl.uniform1f(moonProg.u.shRed, 0); }   // (no red in a planet's shadow: it is the Earth's air that bends that light)
+  else gl.uniform4f(moonProg.u.shBy, earthM[0], earthM[1], earthM[2], earthNear ? planet.R : 0);
+  gl.enableVertexAttribArray(0);
+  const close = moonProg === moonClose;
+  if (close) {                                         // the ground near the ship: where the ship is, for its shadow and for the fine ground about it
+    const at = into(moon, sub(s.pos, moon.pos)), low = len(at) - moon.R < 6 && !s.boom;
+    gl.uniform4f(moonProg.u.ship, at[0], at[1], at[2], low ? 1 : 0);
+    if (low) { for (let i = 0; i < 3; i++) { const a = into(moon, (s.shipAx || s.ax)[i]); shipM[i] = a[0] / SCALE; shipM[3 + i] = a[1] / SCALE; shipM[6 + i] = a[2] / SCALE; } gl.uniformMatrix3fv(moonProg.u.shipAx, false, shipM); }
+    gl.uniform4f(moonProg.u.fine, fineAt[0], fineAt[1], fineAt[2], 0);
+  }
+  fineCuts(close);                                     // (the chunks are not drawn where the fine ground is)
+  const under = close && fineSeen[0].length > 0;
+  if (under) { gl.enable(gl.POLYGON_OFFSET_FILL); gl.polygonOffset(2, 64); }   // (and where the two lie together, at the fine ground's edge, they are drawn behind it: by enough that the two, which are one surface made of different triangles, never come out the other way round in the rounding)
+  grounds(moonProg);
+  if (under) gl.disable(gl.POLYGON_OFFSET_FILL);
+  if (close) { drawFine(moonProg); gl.uniform4f(moonProg.u.fine, fineAt[0], fineAt[1], fineAt[2], 0); faceNow = -1; }
+  // its boulders, near by: the chunks' (the old ones; or the close ground's large ones) and the fine ground's small ones — their shadows first, laid dark over the ground
+  const rocks = (P, own) => {
+    gl.uniform4f(P.u.fine, fineAt[0], fineAt[1], fineAt[2], 0); faceNow = -1;
+    for (const [c, far, p] of seen) {
+      if (!c.rocks || far > (own ? 20 : 12) || (!own && c.rockS !== 60)) continue;
+      onFace(P, p);
+      gl.bindBuffer(gl.ARRAY_BUFFER, c.rocks);
+      gl.vertexAttribPointer(0, 3, gl.FLOAT, false, c.rockS, 0); gl.vertexAttribPointer(1, 3, gl.FLOAT, false, c.rockS, 12);
+      gl.vertexAttribPointer(2, 1, gl.FLOAT, false, c.rockS, 24); gl.vertexAttribPointer(3, 4, gl.FLOAT, false, c.rockS, 28);
+      if (c.rockS === 60) { gl.enableVertexAttribArray(4); gl.vertexAttribPointer(4, 4, gl.FLOAT, false, 60, 44); } else gl.disableVertexAttribArray(4);
+      gl.drawArrays(gl.TRIANGLES, 0, c.rockN);
+    }
+    if (close && fineSeen[0].length) {
+      gl.uniform4f(P.u.fine, fineAt[0], fineAt[1], fineAt[2], fineEdge(0) / CUT_M); gl.enableVertexAttribArray(4);
+      for (const t of fineSeen[0]) {
+        if (!t.rocks) continue;
+        onFace(P, t);
+        gl.bindBuffer(gl.ARRAY_BUFFER, t.rocks);
+        gl.vertexAttribPointer(0, 3, gl.FLOAT, false, 60, 0); gl.vertexAttribPointer(1, 3, gl.FLOAT, false, 60, 12);
+        gl.vertexAttribPointer(2, 1, gl.FLOAT, false, 60, 24); gl.vertexAttribPointer(3, 4, gl.FLOAT, false, 60, 28); gl.vertexAttribPointer(4, 4, gl.FLOAT, false, 60, 44);
+        gl.drawArrays(gl.TRIANGLES, 0, t.rockN);
+      }
+    }
+    gl.disableVertexAttribArray(4);
+  };
+  if (close && shadeProg && through <= 0) {
+    scene(shadeProg, moon);
+    gl.enable(gl.BLEND); gl.blendFunc(gl.ZERO, gl.ONE_MINUS_SRC_ALPHA); gl.depthMask(false); gl.enable(gl.POLYGON_OFFSET_FILL); gl.polygonOffset(-1, -2);
+    rocks(shadeProg, false);
+    gl.disable(gl.POLYGON_OFFSET_FILL); gl.depthMask(true); gl.disable(gl.BLEND);
+    gl.useProgram(moonProg.p); faceNow = -1;
+  }
+  rocks(moonProg, true);
+  gl.disableVertexAttribArray(1); gl.disableVertexAttribArray(2); gl.disableVertexAttribArray(3);
+  if (through > 0) gl.disable(gl.BLEND);
+  if (moon.after) moon.after(gl);                      // (what stands on its ground: the Apollo landers — see /moon-apollo.js)
+}
+// The sun, out of the planet's air, is drawn by /sun.js (window.sunFx) where the page has it: its body, its corona
+// and what it throws off, and its glare. In the air the sky draws the sun itself, and between the two they cross-fade
+// (cam.sunFx: how much of it is sun.js's; see step). It goes in first, with depth, so the worlds hide it and are hidden by it.
+let sunOk = null;
+const sunP = { proj: [0, 0, 0], depth: [0, 0], cam: camW, center: [0, 0, 0], radius: sun.R, time: 0, size: [0, 0], fade: 0, visible: 1 };
+const sunReady = () => sunOk === true;                // (the file comes a moment after the page: until it has, the sky's own sun)
+function sunInit(){ if (sunOk === null && window.sunFx) { try { sunOk = window.sunFx.init(gl) !== false; } catch (e) { sunOk = false; } gl.activeTexture(gl.TEXTURE0); } }   // (some 40 ms, once: done as the file arrives, between frames)
+function drawSun(){
+  const v = sky.view, asp = sky.cv.width / sky.cv.height, d = sub(sun.pos, camPos);
+  sunP.proj[0] = 2 * cam.focal * v.visH / asp; sunP.proj[1] = 2 * cam.focal * v.visH; sunP.proj[2] = 1 - 2 * v.cy;
+  sunP.depth[0] = (farPlane + nearPlane) / (farPlane - nearPlane); sunP.depth[1] = -2 * farPlane * nearPlane / (farPlane - nearPlane);
+  sunP.center[0] = d[0]; sunP.center[1] = d[1]; sunP.center[2] = d[2];
+  sunP.radius = sun.R; sunP.time = s.t; sunP.size[0] = sky.cv.width; sunP.size[1] = sky.cv.height; sunP.fade = cam.sunFx;
+  // how much of its disc the planet or the moon hides from the camera: its glare, which is in the eye, goes with it
+  const far = len(d), wide = Math.asin(Math.min(1, sun.R / far));
+  let seen = 1;
+  for (const b of [planet, moon]) {
+    const w = sub(b.pos, camPos), wl = len(w);
+    if (wl > far) continue;
+    const size = Math.asin(Math.min(1, b.R / wl)), apart = Math.acos(clamp(dot(w, d) / (wl * far), -1, 1));
+    seen *= sstep(size - wide, size + wide, apart);
+  }
+  for (const b of PLANETS) {                         // (and one of the other planets, should it come before the sun)
+    const w = sub(b.pos, camPos), wl = len(w);
+    if (wl > far) continue;
+    const size = Math.asin(Math.min(1, b.R / wl)), apart = Math.acos(clamp(dot(w, d) / (wl * far), -1, 1));
+    seen *= sstep(size - wide, size + wide, apart);
+    if (b.airAt && wl < b.R + 40) seen *= b.airAt(sub(camPos, b.pos)).sun;   // (from within its air: what of the sun comes through)
+  }
+  sunP.visible = seen;
+  try { window.sunFx.draw(gl, sunP); } catch (e) { sunOk = false; }
+  gl.enable(gl.DEPTH_TEST); gl.depthMask(true); gl.disable(gl.BLEND); gl.activeTexture(gl.TEXTURE0);   // (as the worlds expect it, whatever was done)
+  for (let a = 1; a < 5; a++) gl.disableVertexAttribArray(a);
+}
+// The Earth seen from inside its own shadow — from the Moon in an eclipse, most of all — has the sun behind it, and
+// a thin ring of red light round its dark disc: the sunlight its air bends round to the eye (/sun.js draws it: see
+// ring there). It comes as the sun's disc goes behind the Earth, and from far enough out to be in that light at
+// all (as shipLight has it). It goes in after the clouds, over them: it is light in the air above them.
+const ringP = { center: [0, 0, 0], radius: PLANET_R, top: 3.5, sun: [0, 0, 0], sunRadius: sun.R, strength: 0, cam: camW, proj: sunP.proj, depth: sunP.depth };
+function drawRing(){
+  if (!(cam.sunFx > 0) || !window.sunFx.ring) return;
+  ringP.strength = cam.sunFx * Math.pow(1 - sunPast(camPos, planet), 3) * (1 - sstep(0.25, 0.60, eclipseAt.size));
+  if (ringP.strength < 0.003) return;
+  for (let i = 0; i < 3; i++) { ringP.center[i] = planet.pos[i] - camPos[i]; ringP.sun[i] = sun.pos[i] - camPos[i]; }
+  try { window.sunFx.ring(gl, ringP); } catch (e) {}
+  gl.enable(gl.DEPTH_TEST); gl.depthMask(true); gl.disable(gl.BLEND); gl.activeTexture(gl.TEXTURE0);
+}
+// The real stars and the Milky Way are drawn by /stars.js (window.starsFx), and the aurora over the Earth's poles
+// by /aurora.js (window.auroraFx), where the page has them. Both are lights behind the clouds: the stars go in
+// straight after the sky and before anything else (behind()); the aurora after the worlds, which hide it — what
+// of it lies beyond the cloud shell before the clouds are laid over (drawWorld(0)), the rest after (drawWorld(1)).
+// Under the cloud base, where the clouds are otherwise part of the sky, both go in between sky and cloud.
+let starsOk = null, auroraOk = null, auroraSeen = false;
+const fxProj = [0, 0, 0], fxDepth = [0, 0], fxSize = [0, 0];
+const starP = { cam: camW, sky: null, proj: fxProj, size: fxSize, scale: 1, time: 0, show: 0, air: 0, up: [0, 1, 0], dip: 0, sun: [0, 0, 1], glare: [0.10, 0.55] };
+const auroraP = { center: [0, 0, 0], radius: PLANET_R, earth: new Float32Array(9), sun: SUN_DIR, cam: camW, proj: fxProj, depth: fxDepth, time: 0, size: fxSize,
+  base: 7.0, top: 11.5, deckTop: sky.layer.top - SEA, part: 0, noDepth: false, strength: 1, airglow: 1 };   // (its foot just over the cloud deck, and the cloud towers standing up into it. base, top: its foot and its top over the sea)
+// Its look, for trying: aurora.js's own defaults unless the page's address says otherwise — ?dots=1 (0 smooth … 1 all
+// dots), ?airglow=1, ?dance=1, ?aurora=6.4,10 (its foot and its top).
+{ const q = new URLSearchParams(location.search), num = k => q.has(k) ? parseFloat(q.get(k)) : NaN, hs = (q.get("aurora") || "").split(",").map(parseFloat);
+  for (const k of ["dots", "airglow", "dance"]) if (isFinite(num(k))) auroraP[k] = num(k);
+  if (hs.length === 2 && isFinite(hs[0]) && hs[1] > hs[0]) { auroraP.base = hs[0]; auroraP.top = hs[1]; } }
+const starsReady = () => starsOk === true && !!window.starsFx.ready, auroraReady = () => auroraOk === true;
+function starsInit(){ if (starsOk === null && window.starsFx) { try { starsOk = window.starsFx.init(gl) !== false; starP.sky = window.starsFx.frame(POLE, SUN_DIR); } catch (e) { starsOk = false; } gl.activeTexture(gl.TEXTURE0); } }
+function auroraInit(){ if (auroraOk === null && window.auroraFx) { try { auroraOk = window.auroraFx.init(gl) !== false; } catch (e) { auroraOk = false; } gl.activeTexture(gl.TEXTURE0); } }
+function fxLens(){
+  const v = sky.view, asp = sky.cv.width / sky.cv.height;
+  fxProj[0] = 2 * cam.focal * v.visH / asp; fxProj[1] = 2 * cam.focal * v.visH; fxProj[2] = 1 - 2 * v.cy;
+  fxDepth[0] = (farPlane + nearPlane) / (farPlane - nearPlane); fxDepth[1] = -2 * farPlane * nearPlane / (farPlane - nearPlane);
+  fxSize[0] = sky.cv.width; fxSize[1] = sky.cv.height;
+}
+// Near the sun the ship heats: its hull glows by how hot it has got, and it sheds vapour, sparks and at the last
+// chips of itself. All of that is /heat.js (window.heatFx), where the page has it: it is told where the ship is,
+// from the sun, and says how hot (for the ship's shader, see SHIP_VS) and draws what is shed. Far from the sun it
+// says nothing, and nothing is done.
+let heatOk = null;
+const heatP = { time: 0, pos: [0, 0, 0], vel: [0, 0, 0], ax: null, push: null, radius: sun.R, alive: true, eye: [0, 0, 0], cam: camW, proj: fxProj, depth: fxDepth };
+function heatInit(){ if (heatOk === null && window.heatFx) { try { heatOk = window.heatFx.init(gl, mesh, OPAQUE, SCALE) !== false; } catch (e) { heatOk = false; } } }
+function heatNow(){
+  if (heatOk !== true) return null;
+  for (let i = 0; i < 3; i++) { heatP.pos[i] = s.pos[i] - sun.pos[i]; heatP.vel[i] = s.vel[i] - sun.vel[i]; heatP.eye[i] = s.pos[i] - camPos[i]; }
+  heatP.time = s.t; heatP.ax = s.shipAx; heatP.push = s.push; heatP.alive = !s.boom;
+  try { return window.heatFx.step(heatP); } catch (e) { heatOk = false; return null; }
+}
+// The deep-space drive (FAR_DRIVE: the autopilot's, and the hand's "warp drive"), as it is seen: /drive.js
+// (window.driveFx), where the page has it. Each frame it is told how much of the drive is on and what the engines
+// are doing, and says how far the camera is left behind as the ship lurches forward and where it then stands, how
+// much wider the view, how much longer and brighter the flames, how hot the metal round the engines and how the
+// retro jets run; and it draws the flash and the blast at the engines, the light at the nose, and the
+// stars' trails as the view widens. With the drive off, and what it left died away, it says nothing: every line
+// that asks it then gives what it gave before there was one.
+let driveOk = null, deepFx = null;                      // (deepFx: what it said this frame, or null)
+const driveP = { time: 0, drive: 0, full: 1, boost: 0, brake: 0, retro: 0, air: 0, high: 1e9, aloft: 1e9, alive: true, ax: null, eye: [0, 0, 0], cam: camW, proj: fxProj, depth: fxDepth, scale: SCALE };
+function driveInit(){ if (driveOk === null && window.driveFx) { try { driveOk = window.driveFx.init(gl) !== false; } catch (e) { driveOk = false; } } }
+function driveNow(){
+  if (driveOk !== true) return null;
+  driveP.time = s.t; driveP.drive = ((s.drive || 1) - 1) / (FAR_DRIVE - 1);   // (a hand's, lit stronger than the autopilot's, is more than 1: /drive.js shows more for it)
+  driveP.boost = s.warpNear ? 0 : s.boost * s.lit;   // (s.warpNear: too near a world the hand's drive only brakes, and the main engines burn as they ordinarily do)
+  driveP.brake = Math.max(-s.thr, 0); driveP.retro = Math.max(-s.push[2], 0) / RETRO; driveP.alive = !s.boom;
+  driveP.full = s.warp && typeof WARP === "number" ? (WARP - 1) / (FAR_DRIVE - 1) : 1; driveP.air = Math.max(s.air || 0, s.fair || 0); driveP.high = Math.min(s.alt, s.falt === undefined ? s.alt : s.falt); driveP.aloft = s.aloft;   // (how much drive there will be once it is all up: a hand's may be more than the autopilot's; the air the ship is in, its height over the world it is by, and how long since it stood on one)
+  try { return window.driveFx.step(driveP); } catch (e) { driveOk = false; return null; }
+}
+// What moves in the Earth's air — birds over its coasts and whatever else that file has (it says what) — is
+// /earth-fx.js (window.earthFx), where the page has it and the Earth is the real one. Each frame it is told where the
+// camera and the ship are, in the planet's own axes, and says whether anything of it is near; what is, it draws over
+// the planet's ground, under its clouds, and what of it is light again over them, by the ground's own light (it is
+// handed the text the ground's shaders share, and scene() tells its programs what theirs are told).
+let fxOk = null, fxSeen = false;
+const earthP = { time: 0, eye: null, fwd: null, ship: null, vel: null, sun: null, calm: false, scene: P => scene(P, planet) };
+function earthFxInit(){
+  if (fxOk !== null || !window.earthFx) return;
+  if (!real) return void setTimeout(earthFxInit, 250);   // (the Earth's ground has not come yet)
+  try { fxOk = real === 1 && window.earthFx.init(gl, { radius: PLANET_R, terrain: terra, sky, ground: p => PLANET_R + Math.max(earthLand(p), 0), glsl: WORLD + HEAD, program, lightning: SCRIPT_DIR + "terrain/lightning.bin" }) !== false; } catch (e) { fxOk = false; }
+  gl.activeTexture(gl.TEXTURE0);
+}
+function earthFxNow(){
+  fxSeen = false;
+  if (fxOk !== true) return;
+  earthP.time = s.t; earthP.eye = into(planet, camPos); earthP.fwd = into(planet, camView[2]); earthP.ship = into(planet, s.pos); earthP.vel = into(planet, sub(s.vel, windAt(s.pos)));
+  earthP.sun = into(planet, norm(sun.pos)); earthP.calm = s.mode === "intro";
+  try { fxSeen = !!window.earthFx.step(earthP); } catch (e) { fxOk = false; }
+}
+function drawEarthFx(part){
+  try { window.earthFx.draw(gl, earthP, part); } catch (e) { fxOk = false; }
+  gl.enable(gl.DEPTH_TEST); gl.depthMask(true); gl.disable(gl.BLEND); gl.activeTexture(gl.TEXTURE0);
+  for (let a = 1; a < 5; a++) gl.disableVertexAttribArray(a);
+}
+function drawAurora(part, noDepth){
+  auroraP.part = part; auroraP.noDepth = noDepth;
+  try { window.auroraFx.draw(gl, auroraP); } catch (e) { auroraOk = false; }
+  gl.depthMask(true); gl.disable(gl.BLEND); gl.activeTexture(gl.TEXTURE0);
+  for (let a = 1; a < 5; a++) gl.disableVertexAttribArray(a);
+}
+// What is behind the clouds and the worlds: called by the sky once it has drawn itself (under: from under the cloud base).
+function behind(under){
+  fxLens();
+  if (cam.starFx > 0 && starP.show > 0.004) { try { window.starsFx.draw(gl, starP); } catch (e) { starsOk = false; } }
+  if (deepFx && deepFx.streak && cam.starFx > 0) { try { window.driveFx.stars(gl, starP, cam.focal); } catch (e) {} }   // (as the deep-space drive lights and the view punches wider: the stars' trails, for that moment)
+  if (under && auroraSeen) drawAurora(0, true);
+  gl.disable(gl.BLEND); gl.disable(gl.DEPTH_TEST); gl.depthMask(true); gl.activeTexture(gl.TEXTURE0);
+  for (let a = 1; a < 5; a++) gl.disableVertexAttribArray(a);
+}
+// The other planets: Mercury, Venus and Mars (/planets.js, window.planetsFx: which see). That file says what they
+// are — their sizes, their pulls, their tracks round the sun — and draws them; here they are taken into the lists
+// of worlds (adoptPlanets), and from then on are locked on to, flown to, gone round and stood on as the Moon is.
+// It comes a moment after the page has begun, as /sun.js does. If it does not come, or cannot draw, there are no
+// other planets and nothing else is any different.
+// They are drawn with the worlds: those beyond the Earth with what lies under its clouds, any nearer than it in
+// front. planetP.veil: how much of what is already drawn where a planet stands is light of the Earth's own sky,
+// in front of it — all of it by day in the air, none by night or out in space — which a planet's unlit side
+// must not hide (see /planets.js).
+let planetsOk = null;
+const planetP = { list: [], eye: null, cam: camW, proj: fxProj, depth: fxDepth, size: fxSize, sun: sun.pos, sunR: sun.R, time: 0, veil: 0, glare: 0, front: 0, grounded: null, shadeOf: null };
+function adoptPlanets(){
+  if (planetsOk !== null || !window.planetsFx) return;
+  try {
+    const list = window.planetsFx.worlds({ sun, toSun: SUN_DIR, ecliptic: ECLIPTIC, pole: POLE, earthR: PLANET_R, earthG: planet.g });
+    planetsOk = window.planetsFx.init(gl, { gl, glsl: WORLD + HEAD, eclipse: ECLIPSE, lamp: { glsl: LAMP, tell: lampTell }, later, faceX, onGlobe: (b, x, z, out) => onGlobe(b, x, SEA, z, out) }) !== false;
+    if (planetsOk) for (const b of list) { b.move(s.t); PLANETS.push(b); WORLDS.push(b); OTHERS.push(b); HAILS.push(b); }
+  } catch (e) { planetsOk = false; }
+  gl.activeTexture(gl.TEXTURE0);
+  if (planetsOk && AT_PLANET) atPlanet();
+}
+// One of the other planets drawn as ground: its chunks, by the program /planets.js makes for them (b.program) with
+// what that program wants of this planet (b.paint) — once every chunk of it is built (b.todo 0), which is before
+// the camera is near enough to tell the ball from them: from far off its relief is drawn almost flat (as the
+// Moon's is), and should its ground come late it rises from flat over a second (b.rise), not all at once.
+let skirtIdx = null;                                  // (the triangles of a skirted chunk, built finely and coarsely: see buildGround)
+function planetGround(b){
+  if (b.todo || (b.hid && b.hid(len(b.eye)))) return false;   // (…or none of it can be seen: Venus's, from in its cloud or over it)
+  let P = null; try { P = b.program(); } catch (e) { b.pieces && leaveLand(b); b.land = null; return false; }
+  if (!P) return false;
+  gather(b);
+  scene(P, b);
+  const far = len(b.eye);
+  gl.uniform1f(P.u.tall, b.rise * (1 - 0.94 * sstep(2 * b.R, 0.95 * b.reach[1], far)));
+  planetP.eye = camPos; planetP.time = s.t;
+  b.paint(gl, P, planetP, sstep(2 * b.R, 0.95 * b.reach[1], far));
+  gl.enable(gl.DEPTH_TEST); gl.depthMask(true); gl.disable(gl.BLEND); gl.enableVertexAttribArray(0);
+  if (!skirtIdx) skirtIdx = [N, NF].map(n => { const buf = gl.createBuffer(); gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, buf); gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, quads(n + 2), gl.STATIC_DRAW); return buf; });
+  faceNow = -1;
+  gl.enableVertexAttribArray(1); gl.enableVertexAttribArray(2); gl.enableVertexAttribArray(3);
+  gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, skirtIdx[0]);
+  for (const [c, , p] of seen) ground(P, c, p, (N + 2) * (N + 2) * 6);
+  gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, skirtIdx[1]);
+  for (const p of bare) ground(P, p.far, p, (NF + 2) * (NF + 2) * 6);
+  gl.disableVertexAttribArray(1); gl.disableVertexAttribArray(2); gl.disableVertexAttribArray(3); gl.activeTexture(gl.TEXTURE0);
+  if (b.after) { fxLens(); b.after(gl, planetP, seen); }   // (what stands on its ground: Mars's rovers — see /planets-rovers.js)
+  return true;
+}
+// One of the other planets in the Earth's shadow — Mars, once a round of its track: what its own programs are told
+// (see /planets.js: tellShade), as the Moon's are told for an eclipse of the Moon. Nothing, unless some of the
+// planet is within the Earth's partial shadow.
+const shadeTold = { by: planet, red: 0 };
+function shadeOf(b){
+  if (b.far < sun.far) return null;
+  const es = sub(planet.pos, sun.pos), D = len(es), ax = es.map(v => v / D), q = sub(b.pos, planet.pos), z = dot(q, ax);
+  if (z <= 0) return null;
+  const off = Math.sqrt(Math.max(dot(q, q) - z * z, 0));
+  if (off > PLANET_R + z * (sun.R + PLANET_R) / D + b.R) return null;
+  const out = off > 1e-4 ? add(q, ax, -z).map(v => v / off) : norm(cross(ax, [0.3, 0.9, 0.1]));
+  sunPast(add(b.pos, out, b.R), planet);            // its outermost edge: the red comes up as the last of it goes into the full shadow (as moonRed has it)
+  shadeTold.red = 0.04 + 0.96 * sstep(-0.15, 0.02, eclipseAt.deep);
+  return shadeTold;
+}
+function drawPlanets(front){
+  if (planetsOk !== true) return;
+  const rc = len(camPos), list = planetP.list; list.length = 0;
+  for (const b of PLANETS) if ((len(sub(b.pos, camPos)) < rc) === !!front) list.push(b);
+  if (!list.length) return;
+  planetP.grounded = null;                             // (one with air whose ground has been drawn: its sky is still to draw, round that ground — Venus)
+  for (let i = list.length - 1; i >= 0; i--) if (list[i].pieces && planetGround(list[i])) { if (list[i].hid) planetP.grounded = list[i]; else list.splice(i, 1); }   // (one whose real ground is built round the camera is drawn as ground, not as a ball)
+  if (!list.length) return;
+  fxLens();
+  planetP.eye = camPos; planetP.time = s.t; planetP.front = front; planetP.shadeOf = shadeOf; planetP.veil = 1 - sstep(0, 0.3, starP.show); planetP.glare = cam.sunFx * sunP.visible;   // (the veil: as the Moon by day has it — gone once the stars begin to show)
+  try { window.planetsFx.draw(gl, planetP); } catch (e) { planetsOk = false; }
+  gl.enable(gl.DEPTH_TEST); gl.depthMask(true); gl.disable(gl.BLEND); gl.disable(gl.CULL_FACE); gl.activeTexture(gl.TEXTURE0);   // (as the worlds expect it, whatever was done)
+  for (let a = 1; a < 5; a++) gl.disableVertexAttribArray(a);
+}
+// The worlds. Called twice a frame: first (0) for what lies under the planet's clouds — the planet, and the moon
+// if it is beyond them; then (1) for what stands in front of them — the moon, when the camera is nearer to it.
+// Starts the depth buffer the ship then shares.
+function drawWorld(front){
+  if (loading) return;                               // (waiting for the real Earth: the sky alone)
+  const moonNear = len(sub(moon.pos, camPos)) < len(camPos);
+  gl.enable(gl.DEPTH_TEST); gl.depthMask(true);
+  if (!front) {
+    gl.clear(gl.DEPTH_BUFFER_BIT);
+    if (cam.sunFx > 0) drawSun();
+    drawPlanets(0);
+    earthFxNow();
+    if (inFrame(planet)) { drawPlanet(); if (fxSeen) drawEarthFx(0); }
+    if (!moonNear && inFrame(moon)) drawMoon();
+    if (auroraSeen && cam.alt >= BASE) { fxLens(); drawAurora(1, false); gl.enable(gl.DEPTH_TEST); }
+  } else {
+    drawRing();
+    if (fxSeen) drawEarthFx(1);                      // (its light in and over the clouds)
+    if (moonNear && inFrame(moon)) drawMoon();
+    drawPlanets(1);
+    if (auroraSeen && cam.alt >= BASE) { fxLens(); drawAurora(2, false); }
+  }
+  gl.disable(gl.DEPTH_TEST);
+}
+
+// The ship, its engine light and its trails, in front of the clouds.
+// (the ribbons of the trails, and an explosion's light: built each frame)
+const ribbon = new Float32Array(2 * (TRAIL_N - 1) * 2 * 12 * 10), ribbonGl = gl.createBuffer();
+gl.bindBuffer(gl.ARRAY_BUFFER, ribbonGl);
+gl.bufferData(gl.ARRAY_BUFFER, ribbon.byteLength, gl.DYNAMIC_DRAW);
+function draw(){
+  if (loading) return;
+  const P = shipProg;
+  gl.useProgram(P.p);
+  shipLight();
+  const hot = heatNow();                               // (near the sun: how hot the hull is; and its light there is stronger, and redder)
+  if (hot) for (let i = 0; i < 3; i++) sunc[i] *= hot.light[i];
+  lens(P, (0.92 + 0.08 * Math.sin(s.t * 31)) * (1 + 0.9 * s.boost));
+  const sun = toLocal(camView, lightDir), up = toLocal(camView, lightUp);
+  gl.uniform3f(P.u.sun, sun[0], sun[1], sun[2]);
+  gl.uniform3f(P.u.up, up[0], up[1], up[2]);
+  gl.uniform4f(P.u.fog, 1.2 * ambc[0] + 0.36 * sunc[0], 1.2 * ambc[1] + 0.36 * sunc[1], 1.2 * ambc[2] + 0.36 * sunc[2], 0.85 * Math.min(1, s.fog * 1.6));
+  gl.uniform3f(P.u.sunc, sunc[0], sunc[1], sunc[2]);
+  gl.uniform3f(P.u.ambc, ambc[0], ambc[1], ambc[2]);
+  gl.uniform1f(P.u.space, shipSpace);
+  { const g = hot ? toLocal(camView, hot.grad) : ZERO3; gl.uniform4f(P.u.heat, g[0], g[1], g[2], hot ? hot.mean : 0); gl.uniform1f(P.u.wrap, hot ? hot.wrap : 0); }
+  gl.uniform2f(P.u.noz, deepFx ? deepFx.noz[0] : 0, deepFx ? deepFx.noz[1] : 0);
+  const bind = buf => {
+    gl.bindBuffer(gl.ARRAY_BUFFER, buf);
+    gl.vertexAttribPointer(0, 3, gl.FLOAT, false, 40, 0);
+    gl.vertexAttribPointer(1, 3, gl.FLOAT, false, 40, 12);
+    gl.vertexAttribPointer(2, 4, gl.FLOAT, false, 40, 24);
+  };
+  for (let a = 0; a < 3; a++) gl.enableVertexAttribArray(a);
+  gl.enable(gl.DEPTH_TEST); gl.depthMask(true);
+
+  // the ship: its axes and position seen from the camera
+  const ax = s.shipAx.map(a => toLocal(camView, a));
+  const rot = [ax[0][0], ax[0][1], ax[0][2], ax[1][0], ax[1][1], ax[1][2], ax[2][0], ax[2][1], ax[2][2]];
+  const pos = toLocal(camView, sub(s.pos, camPos));
+  const place = () => { gl.uniformMatrix3fv(P.u.rot, false, rot); gl.uniform3f(P.u.pos, pos[0], pos[1] + s.drop, pos[2]); gl.uniform3f(P.u.scale, SCALE, SCALE, SCALE); };
+  if (!s.boom) { place(); bind(meshBuf); gl.drawArrays(gl.TRIANGLES, 0, OPAQUE); }
+  if (hot && hot.live) { fxLens(); try { window.heatFx.draw(gl, heatP); } catch (e) { heatOk = false; } gl.useProgram(P.p); }   // what the heat has it shed (it leaves the rest as it found it)
+
+  gl.enable(gl.BLEND); gl.depthMask(false);
+  // trails, already in camera space. Each is a ribbon along where its engine's exhaust now is: rounded between the
+  // points it is kept as, and turned to face the camera — the way across it carried on from point to point, so
+  // that it neither flips nor twists where the trail is seen end on (as it is, from behind a turning ship).
+  if (trailLive > 2 && s.drop < 0.02 && !s.boom) {
+    let n = 0;
+    const frac = clamp(trailT / TRAIL_DT, 0, 1), lerpAt = (arr, a) => { const i = Math.min(Math.floor(a), TRAIL_N - 2); return arr[i] + (arr[i + 1] - arr[i]) * (a - i); };
+    for (let e = 0; e < 2; e++) {
+      const raw = [], side = [], alpha = [], heat = [];
+      for (let i = 0; i < trailLive; i++) {
+        const q = toLocal(camView, [trailPts[e][3 * i] - camPos[0], trailPts[e][3 * i + 1] - camPos[1], trailPts[e][3 * i + 2] - camPos[2]]);
+        if (q[2] < 0.10) break;                                                    // the trail ends before it reaches the camera
+        raw.push(q);
+      }
+      if (raw.length < 3) continue;
+      const c = [], at = [];                             // the ribbon's middle line, two points to each one kept; and how far down the trail each is
+      for (let i = 0; i < raw.length - 1; i++) {
+        const p0 = raw[Math.max(i - 1, 0)], p1 = raw[i], p2 = raw[i + 1], p3 = raw[Math.min(i + 2, raw.length - 1)];
+        for (let k = 0; k < 2; k++) {
+          const u = k * 0.5, u2 = u * u, u3 = u2 * u, q = [0, 0, 0];
+          for (let j = 0; j < 3; j++) q[j] = 0.5 * (2 * p1[j] + (p2[j] - p0[j]) * u + (2 * p0[j] - 5 * p1[j] + 4 * p2[j] - p3[j]) * u2 + (3 * p1[j] - p0[j] - 3 * p2[j] + p3[j]) * u3);
+          c.push(q); at.push(i === 0 ? u * frac : i - 1 + frac + u);            // (the newest point is at the nozzle; the rest have each been out a step longer)
+        }
+      }
+      c.push(raw[raw.length - 1]); at.push(raw.length - 2 + frac);
+      const live = c.length, last = Math.max(trailLive - 2 + frac, 1);
+      let prev = null;
+      for (let i = 0; i < live; i++) {
+        const a = Math.max(at[i], 0), hot = lerpAt(trailHot, a), drv = lerpAt(trailFar, a), w = (0.0065 + 0.05 * a / (TRAIL_N - 1)) * (1 + 0.5 * hot + 0.9 * drv);   // as wide as the nozzle where it leaves it (drv: the deep-space drive in it — wider, stronger and paler; and it begins a little way behind the nozzle, where the flame ends: see the next line but four)
+        const tan = sub(c[Math.min(live - 1, i + 1)], c[Math.max(0, i - 1)]), x = cross(tan, c[i]), xl = len(x), tl = len(tan) * len(c[i]) + 1e-9;
+        let pr = xl > 1e-9 ? [x[0] / xl, x[1] / xl, x[2] / xl] : [1, 0, 0];           // across the trail, facing the camera
+        if (prev) {
+          if (dot(pr, prev) < 0) pr = [-pr[0], -pr[1], -pr[2]];
+          const sure = sstep(0.10, 0.32, xl / tl);                                   // seen end on, "across it" means little: the point before decides
+          if (sure < 1) pr = norm([prev[0] + (pr[0] - prev[0]) * sure, prev[1] + (pr[1] - prev[1]) * sure, prev[2] + (pr[2] - prev[2]) * sure]);
+        }
+        prev = pr;
+        side.push([pr[0] * w, pr[1] * w, pr[2] * w]);
+        alpha.push((0.16 * lerpAt(trailAir, a) + 0.50 * hot + 0.30 * drv) * (1 - Math.min(drv, 1) * (1 - sstep(0.2, 2.2, a))) * Math.pow(Math.max(1 - a / last, 0), 1.2) * sstep(0.25, 0.80 * pos[2], c[i][2]));   // gone before it reaches the camera
+        heat.push(hot + drv);                            // (hot is never more than 1: what is over is the drive's)
+      }
+      const put = (p, a, h) => { const x = Math.max(h - 1, 0); h = Math.min(h, 1); ribbon.set([p[0], p[1], p[2], 0, 0, 0, 1.0, 0.86 - 0.22 * h + 0.10 * x, 0.72 - 0.38 * h + 0.16 * x, a], n); n += 10; };   // cool vapour; hot exhaust glows orange; the drive's, paler
+      for (let i = 0; i < live - 1; i++) for (const sg of [-1, 1]) {
+        const a0 = [c[i][0] + sg * side[i][0], c[i][1] + sg * side[i][1], c[i][2] + sg * side[i][2]];
+        const a1 = [c[i + 1][0] + sg * side[i + 1][0], c[i + 1][1] + sg * side[i + 1][1], c[i + 1][2] + sg * side[i + 1][2]];
+        put(c[i], alpha[i], heat[i]); put(a0, 0, heat[i]); put(a1, 0, heat[i + 1]);
+        put(c[i], alpha[i], heat[i]); put(a1, 0, heat[i + 1]); put(c[i + 1], alpha[i + 1], heat[i + 1]);
+      }
+    }
+    gl.uniformMatrix3fv(P.u.rot, false, [1, 0, 0, 0, 1, 0, 0, 0, 1]);
+    gl.uniform3f(P.u.pos, 0, 0, 0);
+    gl.uniform3f(P.u.scale, 1, 1, 1);
+    bind(ribbonGl);
+    gl.bufferSubData(gl.ARRAY_BUFFER, 0, ribbon.subarray(0, n));
+    gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
+    gl.drawArrays(gl.TRIANGLES, 0, n / 10);
+  }
+  // An explosion: a flash, a ball of fire that swells and thins, and sparks thrown out all ways, slowing and
+  // falling; all of it light, drawn from nothing but the time since. Then nothing is left, and nothing else is drawn.
+  if (s.boom) {
+    const tt = s.boom.t, c0 = toLocal(camView, sub(s.pos, camPos)), down = toLocal(camView, norm(sub(s.boom.b.pos, s.pos)));
+    let n = 0;
+    const put = (x, y, z, r, g, b, a) => { ribbon.set([x, y, z, 0, 0, 0, r, g, b, a], n); n += 10; };
+    const disc = (R, r, g, b, a) => { for (let k = 0; k < 20; k++) { const a0 = k * 0.31416, a1 = a0 + 0.31416; put(c0[0], c0[1], c0[2], r, g, b, a); put(c0[0] + R * Math.cos(a0), c0[1] + R * Math.sin(a0), c0[2], r, g * 0.6, b * 0.3, 0); put(c0[0] + R * Math.cos(a1), c0[1] + R * Math.sin(a1), c0[2], r, g * 0.6, b * 0.3, 0); } };
+    disc(0.10 + 0.55 * (1 - Math.exp(-tt / 0.07)), 1.0, 0.96, 0.84, Math.exp(-tt / 0.16));             // the flash
+    disc(0.16 + 0.42 * (1 - Math.exp(-tt / 0.30)) + 0.10 * tt, 1.0, 0.56, 0.16, 0.85 * Math.exp(-tt / 0.42));   // the fire
+    for (let i = 0; i < 44; i++) {                       // the sparks
+      const h1 = h3(i, 7, 11), h2 = h3(i, 3, 29), h4 = h3(i, 13, 5), y = 2 * h1 - 1, q = Math.sqrt(1 - y * y), az = 6.2832 * h2, sp = 0.5 + 1.5 * h4;
+      const dir = [q * Math.cos(az), y, q * Math.sin(az) * 0.6], out = sp * (1 - Math.exp(-1.6 * tt)) / 1.6, vel = sp * Math.exp(-1.6 * tt), fall = 0.22 * tt * tt;
+      const px = c0[0] + dir[0] * out + down[0] * fall, py = c0[1] + dir[1] * out + down[1] * fall, pz = c0[2] + dir[2] * out + down[2] * fall;
+      const tx = dir[0] * vel + down[0] * 0.44 * tt, ty = dir[1] * vel + down[1] * 0.44 * tt, tl = Math.hypot(tx, ty) + 1e-6, L = 0.03 + 0.07 * vel, wd = 0.006 + 0.004 * h1;
+      const ex = tx / tl * L, ey = ty / tl * L, sx = -ty / tl * wd, sy = tx / tl * wd, a = Math.pow(Math.max(1 - tt / (0.9 + 0.6 * h2), 0), 1.4), g = 0.85 - 0.45 * Math.min(tt, 1);
+      put(px + sx, py + sy, pz, 1, g, 0.35, a); put(px - sx, py - sy, pz, 1, g, 0.35, a); put(px - ex, py - ey, pz, 1, g * 0.7, 0.2, 0);
+    }
+    gl.uniformMatrix3fv(P.u.rot, false, [1, 0, 0, 0, 1, 0, 0, 0, 1]);
+    gl.uniform3f(P.u.pos, 0, 0, 0);
+    gl.uniform3f(P.u.scale, 1, 1, 1);
+    bind(ribbonGl);
+    gl.bufferSubData(gl.ARRAY_BUFFER, 0, ribbon.subarray(0, n));
+    gl.blendFunc(gl.SRC_ALPHA, gl.ONE);
+    gl.drawArrays(gl.TRIANGLES, 0, n / 10);
+    gl.disable(gl.BLEND); gl.depthMask(true); gl.disable(gl.DEPTH_TEST);
+    gl.disableVertexAttribArray(1); gl.disableVertexAttribArray(2);
+    return;
+  }
+  // spray, thrown up off the water where the ship has just passed low over it
+  if (s.alt < 0.6 || (s.alt < planet.top + 0.6 && window.earthLife && window.earthLife.lake)) {   // (the sea; or, where the lakes are known, any water it may be low over)
+    let n = 0;
+    const dark = 1 - 0.86 * Math.min(Math.max(sky.night || 0, 0), 1), warm = 0.6 * Math.min(Math.max(sky.twi || 0, 0), 1), sr = (0.98 + 0.02 * warm) * dark, sg = (0.94 - 0.16 * warm) * dark, sb = (0.90 - 0.30 * warm) * dark;   // (spray is lit by the hour: white by day, warm at sunset, dim by night)
+    const frac = Math.min(s.t - wakeAt[1], 0.15), ageOf = i => i ? (i - 1) * 0.15 + frac : 0, w = [0, 0, 0];
+    for (let i = 0; i < 7 && wake[i * 4 + 7] > 0.001; i++) for (let m = 0; m < 3; m++) {      // three puffs to each stretch of its track
+      const t = (m + 0.5) / 3;
+      for (let k = 0; k < 3; k++) w[k] = wake[i * 4 + k] + (wake[i * 4 + 4 + k] - wake[i * 4 + k]) * t;
+      const wl = len(w), age = ageOf(i) + (ageOf(i + 1) - ageOf(i)) * t, wi = outof(planet, w), wg = groundR(planet, wi), h = wl - wg;   // (the wash is kept in the planet's axes; h: over the water there, the sea's or a lake's)
+      const f = (1 - sstep(0.10, 0.55, h)) * Math.exp(-age * 1.6) * (0.6 + 0.6 * s.boost);
+      if (f < 0.02 || n + 180 > sprayBuf.length || (wg > PLANET_R + 1e-4 ? lakeAt(wi) !== 1 : onIce(wi))) continue;   // (off water — the sea's, or a lake's: not off land, nor off ice)
+      const j = Math.max(i, 1) * 4, run = Math.hypot(wake[j + 4] - wake[j], wake[j + 5] - wake[j + 1], wake[j + 6] - wake[j + 2]);   // (how far the ship went in that stretch; its first, unfinished, is taken as long as the one before)
+      const r = 0.045 + 0.26 * age, lift = (wg + 0.6 * r + 0.10 * age) / wl, c = toLocal(camView, [wi[0] * lift - camPos[0], wi[1] * lift - camPos[1], wi[2] * lift - camPos[2]]), a = 0.22 * f * Math.min(1, Math.max(0.125, run / 0.21)) * (1 - sstep(0.10, 0.30, r / Math.max(c[2], 1e-3))) * sstep(0, 0.10, age);   // (a slow ship's puffs lie on top of one another: each the fainter, or they are a white glare. And one that has come to fill the view is not drawn: the wash lies along the ship's track, where the camera that follows it is, and it looked at the ship through them. And it is thrown up behind the ship, not on it: none in its first tenth of a second)
+      if (c[2] < 0.15 || a < 0.004) continue;
+      for (let k = 0; k < 6; k++) {
+        const t0 = k * 1.0472 + i + m, t1 = t0 + 1.0472;
+        sprayBuf.set([c[0], c[1], c[2], 0, 0, 0, sr, sg, sb, a,
+                      c[0] + r * Math.cos(t0), c[1] + 0.7 * r * Math.sin(t0), c[2], 0, 0, 0, sr, sg, sb, 0,
+                      c[0] + r * Math.cos(t1), c[1] + 0.7 * r * Math.sin(t1), c[2], 0, 0, 0, sr, sg, sb, 0], n);
+        n += 30;
+      }
+    }
+    if (n) {
+      gl.uniformMatrix3fv(P.u.rot, false, [1, 0, 0, 0, 1, 0, 0, 0, 1]);
+      gl.uniform3f(P.u.pos, 0, 0, 0);
+      gl.uniform3f(P.u.scale, 1, 1, 1);
+      bind(sprayGl);
+      gl.bufferSubData(gl.ARRAY_BUFFER, 0, sprayBuf.subarray(0, n));
+      gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
+      gl.drawArrays(gl.TRIANGLES, 0, n / 10);
+    }
+  }
+  // engine light: a pilot glow in each main nozzle, bright when it burns
+  const glow = 0.92 + 0.08 * Math.sin(s.t * 31);
+  lens(P, glow * (0.30 * s.lit + 1.6 * s.boost) * (deepFx ? deepFx.glow : 1));   // (standing on a world with its engines off: none. Under the deep-space drive: brighter)
+  place(); bind(meshBuf);
+  gl.blendFunc(gl.SRC_ALPHA, gl.ONE);
+  gl.drawArrays(gl.TRIANGLES, OPAQUE, GLOWS);
+  lens(P, glow * (1 + 0.9 * s.boost) * (deepFx ? deepFx.glow : 1));
+  // the main engines' flames, one behind each nozzle, as long as they are burning hard (and longer under the deep-space drive)
+  if (s.boost > 0.02) for (const x of [-0.262, 0.262]) {
+    const o = toLocal(camView, toWorld(s.shipAx, [x * SCALE, -0.012 * SCALE, -0.875 * SCALE]));
+    gl.uniform3f(P.u.pos, pos[0] + o[0], pos[1] + o[1] + s.drop, pos[2] + o[2]);
+    gl.uniform3f(P.u.scale, SCALE * (deepFx ? deepFx.fat : 1), SCALE * (deepFx ? deepFx.fat : 1), SCALE * s.boost * (2.3 + 0.35 * Math.sin(s.t * 53 + x * 9)) * (deepFx ? deepFx.flame : 1));
+    gl.drawArrays(gl.TRIANGLES, OPAQUE + GLOWS, FLAME);
+  }
+  lens(P, glow * (1 + 0.9 * s.boost));
+  // The retro boosters at the nose and the lift engines at the wingtips: a jet from each nozzle, as long as it is
+  // burning hard — forward from the one, down from the other.
+  const T = s.push, jets = [];
+  if (T[2] < -0.05 || (deepFx && deepFx.retroLen > 0.05)) for (const x of [-0.118, 0.118]) jets.push([x, -0.030, 0.71, 0, 0, 1, deepFx ? deepFx.retroLen : -T[2] / RETRO, deepFx ? 0.46 * deepFx.retroWide : 0.46]);   // (under the deep-space drive they run out, and fall back, over a moment: see /drive.js)
+  if (T[1] > 0.05) for (const x of [-1.0, 1.0]) jets.push([x, -0.17, -0.30, 0, -1, 0, T[1] / LIFT, 0.62]);
+  // The attitude jets, at the wingtips: small, and lit only while a turn is being started or stopped — up or down
+  // from the two tips together to pitch it (they sit behind its middle), opposite ways to roll it, fore and aft to
+  // swing its nose. In thick air its fins and wings do that work, and the jets are barely seen.
+  {
+    const q = 1 - 0.8 * airy(s.air), pt = s.rcs[0] * q, yw = s.rcs[1] * q, rl = s.rcs[2] * q;
+    for (const sd of [-1, 1]) {
+      const v = pt + sd * rl, y = sd * yw;              // (this tip to be pushed down, +; pushed back, +)
+      if (v > 0.07) jets.push([sd, 0.075, -0.30, 0, 1, 0, 0.12 + 0.62 * Math.min(v, 1), 0.30]);
+      if (v < -0.07) jets.push([sd, -0.13, -0.40, 0, -1, 0, 0.12 + 0.62 * Math.min(-v, 1), 0.30]);
+      if (y > 0.07) jets.push([sd * 1.02, -0.03, -0.14, 0, 0, 1, 0.12 + 0.62 * Math.min(y, 1), 0.30]);
+      if (y < -0.07) jets.push([sd * 1.02, -0.03, -0.46, 0, 0, -1, 0.12 + 0.62 * Math.min(-y, 1), 0.30]);
+    }
+  }
+  for (const j of jets) {
+    const z = [-j[3], -j[4], -j[5]], x = Math.abs(z[1]) > 0.5 ? [1, 0, 0] : [0, 1, 0], y = cross(z, x);
+    const to = v => toLocal(camView, toWorld(s.shipAx, v)), cx = to(x), cy = to(y), cz = to(z), o = to([j[0] * SCALE, j[1] * SCALE, j[2] * SCALE]);
+    gl.uniformMatrix3fv(P.u.rot, false, [cx[0], cx[1], cx[2], cy[0], cy[1], cy[2], cz[0], cz[1], cz[2]]);
+    gl.uniform3f(P.u.pos, pos[0] + o[0], pos[1] + o[1] + s.drop, pos[2] + o[2]);
+    gl.uniform3f(P.u.scale, SCALE * j[7], SCALE * j[7], SCALE * j[6] * (0.80 + 0.10 * Math.sin(s.t * 47 + j[0] * 31)));
+    gl.drawArrays(gl.TRIANGLES, OPAQUE + GLOWS, FLAME);
+  }
+  if (deepFx && deepFx.live && !s.boom) { fxLens(); for (let i = 0; i < 3; i++) driveP.eye[i] = s.pos[i] - camPos[i]; driveP.ax = s.shipAx; try { window.driveFx.draw(gl, driveP); } catch (e) { driveOk = false; } gl.useProgram(P.p); }   // the deep-space drive: the flash and the blast as it lights, the plume while it burns, the light at the nose
+  // the lamps themselves: a small bright point at each side of the nose, and a little glow round it, as they come up
+  if (lampGlow > 0.004) {
+    const g = lampGlow * lampGlow * (3 - 2 * lampGlow); let n = 0;
+    for (const x of [-LAMP_AT[0], LAMP_AT[0]]) {
+      const o = toLocal(camView, toWorld(s.shipAx, [x * SCALE, LAMP_AT[1] * SCALE, LAMP_AT[2] * SCALE])), c = [pos[0] + o[0], pos[1] + o[1] + s.drop, pos[2] + o[2]];
+      for (const [r, a, e] of [[0.0055, g, 0.72], [0.020, 0.30 * g, 0.50]]) for (let k = 0; k < 12; k++) {
+        const a0 = k * 0.5236, a1 = a0 + 0.5236;
+        ribbon.set([c[0], c[1], c[2], 0, 0, 0, 1.0, 0.95, 0.84, a,
+                    c[0] + r * Math.cos(a0), c[1] + r * Math.sin(a0), c[2], 0, 0, 0, 1.0, 0.86, e, 0,
+                    c[0] + r * Math.cos(a1), c[1] + r * Math.sin(a1), c[2], 0, 0, 0, 1.0, 0.86, e, 0], n);
+        n += 30;
+      }
+    }
+    lens(P, 1);
+    gl.uniformMatrix3fv(P.u.rot, false, [1, 0, 0, 0, 1, 0, 0, 0, 1]);
+    gl.uniform3f(P.u.pos, 0, 0, 0);
+    gl.uniform3f(P.u.scale, 1, 1, 1);
+    bind(ribbonGl);
+    gl.bufferSubData(gl.ARRAY_BUFFER, 0, ribbon.subarray(0, n));
+    gl.blendFunc(gl.SRC_ALPHA, gl.ONE);
+    gl.drawArrays(gl.TRIANGLES, 0, n / 10);
+  }
+
+  // …and their beam in the air, where the air shows it (see BEAM_FS): over the part of the picture it can be in,
+  // at the lamps' own depth — so the ship, which is nearer than its lamps, and any ground nearer still, hide it.
+  const murk = lampGlow > 0.004 ? lampMurk() : 0, L = murk > 0.004 ? lampsNow() : null;
+  if (L) {
+    if (!beamProg) beamProg = program(BEAM_VS, BEAM_FS, ["a_p"]);
+    const B = beamProg, to = toLocal(camView, L.to), mid = toLocal(camView, sub(L.at, camPos));
+    if (B && mid[2] > nearPlane * 1.5) {
+      // the part of the picture it can be in: round the lamps, and round the beam as far as any of it is seen (all of the picture, if that goes behind the eye)
+      const v = sky.view, asp = sky.cv.width / sky.cv.height, px = 2 * cam.focal * v.visH / asp, py = 2 * cam.focal * v.visH, pz = 1 - 2 * v.cy;
+      let x0 = 1, x1 = -1, y0 = 1, y1 = -1, all = false;
+      const take = (q, r) => { if (q[2] - r < 0.05) { all = true; return; } const z = q[2] - r, x = q[0] * px / q[2], y = q[1] * py / q[2] + pz, dx = r * px / z, dy = r * py / z; x0 = Math.min(x0, x - dx); x1 = Math.max(x1, x + dx); y0 = Math.min(y0, y - dy); y1 = Math.max(y1, y + dy); };
+      take(mid, 0.05);
+      for (const d of [2, 5, 10, 0.8 * LAMP_FAR]) take([mid[0] + to[0] * d, mid[1] + to[1] * d, mid[2] + to[2] * d], d * 0.235);   // (0.235: a little over the tangent of twelve and a half degrees)
+      if (all) { x0 = y0 = -1; x1 = y1 = 1; }
+      x0 = Math.max(x0, -1); y0 = Math.max(y0, -1); x1 = Math.min(x1, 1); y1 = Math.min(y1, 1);
+      if (x1 > x0 && y1 > y0) {
+        gl.useProgram(B.p);
+        lens(B, 1);
+        gl.uniform4f(B.u.box, x0, y0, x1 - x0, y1 - y0);
+        gl.uniform1f(B.u.at, mid[2]);
+        gl.uniform3f(B.u.a, mid[0], mid[1], mid[2]);
+        gl.uniform3f(B.u.to, to[0], to[1], to[2]);
+        const near = planetAt(s.pos) || (len(sub(s.pos, moon.pos)) < len(s.pos) ? moon : planet), c = toLocal(camView, sub(near.pos, camPos)), rg = near === sun ? 0 : groundR(near, sub(s.pos, near.pos));
+        gl.uniform4f(B.u.gnd, c[0], c[1], c[2], rg > 0 ? rg : 0);
+        gl.uniform4f(B.u.k, 1.5 * murk, Math.min(1, L.lit / LAMP_LIT), 0, LAMP_FAR);   // (how much the air shows; and the lamps coming up, or lost in daylight)
+        gl.uniform2f(B.u.thick, 0.20 * murk, LAMP_THIN * LAMP_THIN);
+        gl.bindBuffer(gl.ARRAY_BUFFER, beamBuf);
+        gl.vertexAttribPointer(0, 2, gl.FLOAT, false, 0, 0);
+        gl.blendFunc(gl.ONE, gl.ONE);
+        gl.drawArrays(gl.TRIANGLES, 0, 6);
+      }
+    }
+  }
+  gl.disable(gl.BLEND); gl.depthMask(true); gl.disable(gl.DEPTH_TEST);
+  gl.disableVertexAttribArray(1); gl.disableVertexAttribArray(2);
+}
+
+// ── Controls ──
+// The ship flies the way it is built, and the main engines at its tail are how it is flown: Space (or W) burns
+// them while it is held, and speed is height — in air its wings lift it by its speed, and out of the air its speed
+// across the sky is its orbit. Shift + Space locks them on; Space again, Shift + Space or S lets them go.
+// S: the retro boosters, at its nose. R: the lift engines, at its wingtips, for getting off the ground and settling
+// onto it. Left and right arrows (or A / D): bank — and in air a banked ship turns, its lift carrying it round and
+// its nose following; twice quickly, a barrel roll to that side. Up and down arrows: nose up, nose down. Q / E: the
+// rudder. Out of the air the same keys roll it, pitch it and swing its nose, and nothing else: there is no air to
+// turn on. With the mouse or a finger, press and hold: the ship banks and turns toward the pointer with its main
+// engines lit, and a quick swipe sideways is a barrel roll.
+// On the ground or the sea, Space alone runs it up to flying speed and its wings lift it off; R lifts it straight up.
+// It can be landed, or splashed down, slowly; struck too fast, it is destroyed and the page begins again.
+// A world near the middle of the view, or under the pointer, is marked with its name: a click or a tap on it locks
+// on to it (T does too: the Moon, the Earth, the sun, none). A locked world carries its own controls — match velocity
+// (X, held), autopilot (Enter), unlock — to click, tap or key. Any of the flying keys takes the ship back from the
+// autopilot. From the first touch of a flying control the ship is the visitor's — until it has been left alone at
+// the planet for a while (see AWAY), when it flies itself again until any control is touched.
+const KEYS = { " ": "fwd", w: "fwd", s: "back", r: "up", f: "warp", ArrowUp: "pu", ArrowDown: "pd", ArrowLeft: "rl", ArrowRight: "rr", a: "rl", d: "rr", q: "yl", e: "yr", x: "match", t: "lock", Enter: "go", c: "cruise", v: "view" };
+// (By a planet that has moons of its own — in its reach, or by one of them — T comes to those moons FIRST, before
+// the Earth's Moon and the rest: from Mars's orbit Phobos was seven presses away, behind every other world.)
+const lockOrder = () => { const at = sphereOf(s.pos), home = at && at.of ? at.of : at, mine = home ? HAILS.filter(b => b.of === home) : []; return mine.length ? mine.concat(HAILS.filter(b => b.of !== home)) : HAILS; };
+const nextLock = back => { const L = lockOrder(), i = L.indexOf(s.target), n = L.length; return back ? (i < 0 ? L[n - 1] : i ? L[i - 1] : null) : i + 1 < n ? L[i + 1] : null; };   // T goes round them: the moon, the planet, the sun (then Mercury, Venus and Mars, where the page has them), none; Shift + T, the other way
+function lock(b){ s.target = b; dialAt = -1; if (!b && s.pilot) { s.pilot = null; s.held = false; } if (b && b.wake) b.wake(); }   // (b.wake: one of the other planets, locked on to, sends for its real ground)
+function engage(){
+  if (s.mode === "intro") return;
+  if (!s.target) lock(refOf(s.pos) === planet ? moon : planet);
+  s.touched = true;
+  if (s.pilot === s.target) { s.pilot = null; s.held = false; return; }   // Enter again: hand it back
+  s.pilot = s.target; s.held = false; s.barrel = null; s.arrived = null; if (s.cruise) setCruise(false);
+}
+const lastTap = { rl: -1e9, rr: -1e9 };            // when each roll key last went down, for double-taps
+const keyOf = e => KEYS[e.key.length === 1 ? e.key.toLowerCase() : e.key];
+const used = { fwd: 0, steer: 0, pitch: 0, up: 0, back: 0, lock: 0, engLock: 0, warp: 0 };   // how often each thing has been done: a key is suggested only until it has been used
+let fwdSince = 0;                                    // since when the engines' key has been held down
+const note = k => { if (k === "fwd") { used.fwd++; fwdSince = performance.now(); } else if (k === "rl" || k === "rr" || k === "yl" || k === "yr") used.steer++; else if (k === "pu" || k === "pd") { used.pitch++; used.steer++; } else if (k === "up") used.up++; else if (k === "back") used.back++; };
+let woke = 0;                                         // when a key, a button or the pointer was last touched (the cruise's quiet screen comes back at that)
+let watching = /[?&](?:eclipse|transit|volcano)=/.test(location.search);   // the page was opened to watch something (an eclipse, a transit, a volcano), and no control has been touched yet
+const stir = () => { s.idle = 0; s.away = false; s.stay = false; watching = false; woke = performance.now(); };
+// T, or TARGET, while the readout is pointing a world out ("MARS … CLICK, OR T, TO LOCK ON"): that world, the one
+// its words name. (It used to go round the list whatever was pointed out: so that T under "MARS … T TO LOCK ON"
+// locked the Moon.) With no world pointed out it goes round the list as it always did, and Shift + T the other way,
+// always. And pressed again while the same world is still the one pointed out — the view has not changed since the
+// last press — it goes round too: so tapping T still steps through every world, and never back and forth between
+// two that are both near the middle. After a few seconds without a press, what is pointed out is taken again.
+let lockSaw = null, lockAt = -1e9;
+function lockHailed(back){
+  const now = performance.now(), b = !back && hailing && (hailing !== lockSaw || now - lockAt > 4000) ? hailing : null;
+  lockAt = now; lockSaw = null;
+  queueMicrotask(() => { lockSaw = hailed(); });       // (what is pointed out once this press has done its work: pressed again under that, it goes round)
+  if (b) { used.lock++; lock(b); }
+  return !!b;
+}
+// F (or WARP by touch): the drive lit by hand, or cut. Where it may not be lit, a word of why.
+function warpKey(){
+  if (s.mode === "intro" || s.boom) return;
+  if (s.warp) { s.warp = false; dialAt = -1; return; }
+  if (s.pilot) { cue.textContent = "THE AUTOPILOT HAS ITS OWN DRIVE\nTAKE THE SHIP BACK FIRST"; cueUntil = s.t + 4; return; }
+  const bar = warpOut();
+  if (bar) { cue.textContent = "THE WARP DRIVE IS NOT FOR BESIDE " + bar.the; cueUntil = s.t + 4; return; }
+  if (s.cruise) setCruise(false);                    // (F takes the ship, as any flying key does)
+  s.pilot = null; s.held = false; s.arrived = null; s.stay = false;
+  s.warp = true; s.touched = true; s.idle = 0; s.away = false; used.warp++; dialAt = -1;
+}
+planet.warp = () => { warpKey(); return s.warp; }; planet.warpOut = warpOut; planet.WARP = WARP;   // (for tests)
+// C: cruise on, or off. V: while it cruises, the other view of it.
+function cruiseKey(){ if (!setCruise(!s.cruise) && !s.cruise && s.mode !== "intro" && !s.boom && (!sphereOf(s.pos) || station(sphereOf(s.pos)))) { cue.textContent = "CRUISE IS FOR FLYING OVER A WORLD\nFLY INTO ONE\u2019S GRAVITY FIRST"; cueUntil = s.t + 4; } dialAt = -1; }
+function viewKey(){ if (s.cruise) { setView(cruiseView === "side" ? "chase" : "side"); dialAt = -1; } }   // any control touched: the ship is the visitor's again, at once
+addEventListener("keydown", e => {
+  if (!e.repeat && (e.key === "l" || e.key === "L") && !e.metaKey && !e.ctrlKey && !e.altKey) { s.lamps = !s.lamps; return; }   // (the lamps: a light, not a flying key — it takes the ship from nothing)
+  const k = keyOf(e);
+  if (!k || e.metaKey || e.ctrlKey || e.altKey) return;
+  stir();
+  if (e.key === " " && !e.repeat && s.mode !== "intro" && !s.boom) {   // Shift + Space: the main engines locked on, or let go; Space alone lets them go too
+    e.preventDefault();
+    if (e.shiftKey) { s.lock = !s.lock; used.engLock++; s.touched = true; s.pilot = null; s.held = false; dialAt = -1; return; }
+    if (s.lock) { s.lock = false; dialAt = -1; }
+  }
+  if (e.key === " " && e.shiftKey) { e.preventDefault(); return; }
+  if (k === "back" && s.lock) { s.lock = false; dialAt = -1; }
+  if (k === "lock" && !e.repeat && lockHailed(e.shiftKey)) return;   // (T under a world that is being pointed out: that world)
+  if (k === "warp") { if (!e.repeat) warpKey(); return; }   // (F: the drive, lit or cut)
+  if (k === "lock" || k === "go" || k === "cruise" || k === "view") {
+    if (e.repeat) return;
+    if (k === "lock") { used.lock++; lock(nextLock(e.shiftKey)); } else if (k === "go") engage(); else if (k === "cruise") cruiseKey(); else viewKey();
+    if (k === "go") e.preventDefault();
+    return;
+  }
+  if (!s.keys[k] && (k === "rl" || k === "rr")) {    // a second tap within a third of a second: a barrel roll that way
+    const now = performance.now();
+    if (now - lastTap[k] < 320) { barrelRoll(k === "rr" ? 1 : -1); lastTap[k] = -1e9; } else lastTap[k] = now;
+  }
+  if (!s.keys[k]) note(k);
+  if (!e.repeat) (s.taps || (s.taps = {}))[k] = true;   // (a key that goes down and up inside one frame is still a press: the flight reads it once, whatever the frame's length — see pilot)
+  if (s.cruise) setCruise(false);                    // (any flying key: the ship is handed straight back)
+  s.keys[k] = true;
+  if (e.key.startsWith("Arrow") || e.key === " ") e.preventDefault();
+});
+addEventListener("keyup", e => { const k = keyOf(e); if (k) { s.keys[k] = false; stir(); } });
+addEventListener("blur", () => { s.keys = {}; s.ptr = null; });
+const cv = sky.cv;
+cv.addEventListener("pointerdown", e => {
+  if (e.button > 0) return;
+  stir(); used.steer++; used.fwd++;
+  s.ptr = { id: e.pointerId, x: e.clientX, y: e.clientY, type: e.pointerType, sx: e.clientX, st: performance.now(), t0: performance.now(), x0: e.clientX, y0: e.clientY };
+  try { cv.setPointerCapture(e.pointerId); } catch (_) {}
+});
+let over = null;                                     // where a mouse's pointer is over the sky, and when it last moved
+cv.addEventListener("pointerleave", () => { over = null; });
+cv.addEventListener("pointermove", e => {
+  if (e.pointerType === "mouse") { over = { x: e.clientX, y: e.clientY, t: performance.now() }; woke = over.t; }
+  const p = s.ptr;
+  if (!p || p.id !== e.pointerId) return;
+  p.x = e.clientX; p.y = e.clientY;
+  // a quick swipe sideways (a fifth of the screen inside a fifth of a second) rolls that way
+  const now = performance.now();
+  if (now - p.st > 200) { p.sx = p.x; p.st = now; }
+  else if (Math.abs(p.x - p.sx) > 0.20 * Math.min(innerWidth, innerHeight)) { barrelRoll(Math.sign(p.x - p.sx)); p.sx = p.x; p.st = now; }
+});
+const letGo = e => { if (s.ptr && s.ptr.id === e.pointerId) s.ptr = null; };
+cv.addEventListener("pointerup", e => {               // a quick tap on a world locks on to it
+  const p = s.ptr;
+  if (p && p.id === e.pointerId && performance.now() - p.t0 < 280 && Math.hypot(e.clientX - p.x0, e.clientY - p.y0) < 12) { const b = worldAt(e.clientX, e.clientY); if (b && lockable(b)) lock(b); }
+  letGo(e);
+});
+cv.addEventListener("pointercancel", letGo);
+// press-and-hold flies: no text selection, long-press menu or pan on the sky (pinch-zoom still works)
+cv.style.touchAction = "pinch-zoom";
+cv.style.userSelect = cv.style.webkitUserSelect = "none";
+cv.style.webkitTouchCallout = "none";
+cv.addEventListener("contextmenu", e => { if (s.ptr) e.preventDefault(); });
+
+// Where a place in space is on the screen: leaves onScreen.x and .y (CSS px), and .k, pixels per unit of size
+// there; returns false if it is behind the camera.
+let cvBox = null;
+addEventListener("resize", () => { cvBox = null; });
+function onScreen(p){
+  const c = toLocal(camView, sub(p, camPos)), v = sky.view, asp = cv.width / cv.height, box = cvBox || (cvBox = cv.getBoundingClientRect());
+  const z = Math.max(Math.abs(c[2]), 1e-6), sx = 2 * cam.focal * v.visH / asp, sy = 2 * cam.focal * v.visH;
+  onScreen.x = box.left + (c[0] * sx / z + 1) * 0.5 * box.width; onScreen.y = box.top + (1 - (c[1] * sy / z + 1 - 2 * v.cy)) * 0.5 * box.height;
+  onScreen.k = sy / z * 0.5 * box.height;
+  return c[2] > 0;
+}
+// The world drawn at a point of the screen, if one is: the first that the line of sight through the point meets
+// (a world too small in the view to hit is given a little room round it).
+function worldAt(x, y, raw){
+  const v = sky.view, asp = cv.width / cv.height, box = cvBox || (cvBox = cv.getBoundingClientRect()), sy = 2 * cam.focal * v.visH, sx = sy / asp;
+  const ray = norm(toWorld(camView, [((x - box.left) / box.width * 2 - 1) / sx, 2 * (v.cy - (y - box.top) / box.height) / sy, 1]));
+  let best = null, near = 1e9;
+  for (const b of HAILS) {
+    const d = sub(b.pos, camPos), along = dot(d, ray), miss2 = dot(d, d) - along * along, R = Math.max(b.R, 26 * along / (0.5 * sy * box.height));
+    if (along <= 0 || miss2 > R * R) continue;
+    const hit = along - Math.sqrt(R * R - miss2);
+    if (hit < near) { best = b; near = hit; }
+  }
+  return best && !raw && unseen(best) ? null : best;
+}
+sky.seenAt = (x, y, raw) => { const b = worldAt(x, y, raw); return b ? b.name || (b === moon ? "moon" : b === planet ? "planet" : "sun") : null; };   // (for tests: the world under a place on the screen; raw: cloud or no cloud)
+// A world can be locked on to from wherever it is seen as a world: the moon always; the planet from out of its air.
+// A moon too small to pull (one of Mars's): the autopilot ends at a station beside it, not in an orbit round it, and
+// the lines about an orbit are about its planet. (s.meet: how the autopilot is meeting it — see meet(), where there is one.)
+const station = b => !!b && !!b.of && !b.mu;
+const meeting = () => { const M = s.meet; if (!M || M.b !== s.pilot || M.met) return ""; return M.run ? "   \u00b7   " + s.pilot.the + " IS COMING ALONGSIDE" : M.tc > s.t ? "   \u00b7   MEETING IT ON ITS TRACK   \u00b7   " + Math.ceil(M.tc - s.t) + " S" : ""; };
+let murk = false, murkCss = null, murkFor = 0; const MURK_REACH = 60;
+// Near a world's day side what is behind the words is bright — snow, sunlit grass and sand, cloud from over it, the
+// Moon's ground, Venus's cream deck: there the words have a whiter ink and a closer, darker edge. Not by night, not
+// out in space, and not with the sun as low as the opening has it. (Near: within MURK_REACH of the Earth's surface
+// or a planet's, 40 of the Moon's — as far as the world fills the foot of the picture. Day: the sun a little way up
+// over the place under the ship; it stays till the sun is lower than it came on at.)
+function daylit(){
+  let b = typeof planetAt === "function" ? planetAt(s.pos) : null;
+  if (!b) b = len(sub(s.pos, moon.pos)) < MOON_R + 40 ? moon : planet;
+  const d = sub(s.pos, b.pos), r = len(d);
+  if (r > b.R + (b === moon ? 40 : MURK_REACH)) return false;
+  return dot(d, norm(sub(sun.pos, b.pos))) / r > (murk ? 0.10 : 0.15);
+}
+// Under a world's cloud deck (Venus's) nothing beyond that world can be seen: no other is offered there, and a
+// click does not find one. (T still goes round them all: the autopilot can take the ship out to one unseen.)
+const unseen = b => { const w = typeof planetAt === "function" ? planetAt(s.pos) : null; return !!w && w !== b && !!w.veiled && w.veiled(sub(camPos, w.pos)); };
+const lockable = b => b !== planet || len(s.pos) - PLANET_R > 1.4 * AIR_TOP;
+// The marks. On the locked world: brackets round it, its name, how far off its surface is and how fast the ship is
+// closing with it (or drawing away), and its controls. On a world that could be locked — one near the middle of the
+// view, or under the pointer — fainter brackets, its name and how far, and the word that a click will lock it.
+// And a small readout, bottom left: how fast, how high, and what the ship is doing.
+// (Its ink is set on each thing by name, and put back by name: a colour cleared to "" would fall back to the page's
+// own, which is black. The shadow is what keeps it readable over bright cloud and the sun's glare.)
+const INK = "rgba(255,255,255,.72)", AMBER = "rgba(255,190,110,1)";
+const SHADOW = "0 1px 2px rgba(0,0,0,.6),0 0 5px rgba(0,0,0,.4)";
+const TEXT = "font:500 11px/1.6 ui-monospace,SFMono-Regular,Menlo,monospace;letter-spacing:.12em;color:" + INK + ";text-shadow:" + SHADOW + ";white-space:pre;pointer-events:none";
+function marker(ink){
+  const m = document.createElement("div"), box = document.createElement("div"), note = document.createElement("div");
+  m.style.cssText = "position:fixed;left:0;top:0;z-index:2;display:none;will-change:transform;" + TEXT;
+  box.style.cssText = "position:absolute";
+  for (const [v, h] of [["top", "left"], ["top", "right"], ["bottom", "left"], ["bottom", "right"]]) {
+    const k = document.createElement("div");
+    k.style.cssText = "position:absolute;width:9px;height:9px;" + v + ":0;" + h + ":0;border-" + v + ":1px solid " + ink + ";border-" + h + ":1px solid " + ink;
+    box.appendChild(k);
+  }
+  note.style.cssText = "position:absolute;transform:translateX(-50%);text-align:center";
+  m.append(box, note);
+  document.body.appendChild(m);
+  return { m, box, note, on: false, text: "" };
+}
+const mark = marker("rgba(255,255,255,.85)"), hail = marker("rgba(255,255,255,.5)");
+mark.m.setAttribute("role", "group"); mark.m.setAttribute("aria-label", "Locked world");
+hail.m.setAttribute("aria-hidden", "true"); hail.note.style.color = "rgba(255,255,255,.6)";
+const words = document.createElement("div"), acts = document.createElement("div");
+acts.style.cssText = "display:flex;flex-wrap:wrap;gap:6px;justify-content:center;margin-top:5px;pointer-events:auto;max-width:calc(100vw - 24px)";
+mark.note.append(words, acts);
+const chips = {};
+for (const k of ["match", "go", "lock"]) {
+  const b = chips[k] = document.createElement("div");
+  b.setAttribute("role", "button");
+  b.style.cssText = "padding:1px 8px;border:1px solid rgba(255,255,255,.4);border-radius:5px;background:rgba(8,12,28,.45);color:rgba(255,255,255,.86);font-size:10px;cursor:pointer;touch-action:none;user-select:none;-webkit-user-select:none";
+  const press = on => { b.style.background = on ? "rgba(255,255,255,.26)" : "rgba(8,12,28,.45)"; if (k === "match") s.keys.match = on; };
+  b.addEventListener("pointerdown", e => {
+    e.preventDefault(); e.stopPropagation();
+    try { b.setPointerCapture(e.pointerId); } catch (_) {}
+    press(true);
+    if (k === "go") engage(); else if (k === "lock") lock(null);
+  });
+  for (const ev of ["pointerup", "pointercancel", "lostpointercapture"]) b.addEventListener(ev, () => press(false));
+  b.addEventListener("contextmenu", e => e.preventDefault());
+  acts.appendChild(b);
+}
+// The readout, bottom left, once the visitor has flown: whose gravity the ship is in, how high it is over the
+// ground straight under it (the real ground: zero, standing on it), whether it is climbing or falling and how
+// fast, and its speed against that world. In open space, between the worlds' spheres, only its speed. And a line
+// across the top of the view for a few seconds, each time it crosses into a world's gravity.
+const dial = document.createElement("div"), cue = document.createElement("div");
+dial.setAttribute("aria-hidden", "true"); cue.setAttribute("aria-hidden", "true");
+dial.style.cssText = "position:fixed;left:22px;bottom:18px;z-index:2;opacity:0;transition:opacity .8s;" + TEXT;
+cue.style.cssText = "position:fixed;left:0;right:0;top:max(19%,108px);z-index:2;text-align:center;opacity:0;transition:opacity 1s;" + TEXT + ";white-space:pre-wrap;box-sizing:border-box;padding:0 12px";
+document.body.append(dial, cue);
+let sphere = planet, cueUntil = -1, dialOn = false, orbiting = false, escaping = false, placeSaid = null;
+// …and, out of the air and in a world's hold, two small marks on the sky for the ship's own motion (as the world it
+// is at sees it): PATH AHEAD, where it is going — the way to burn to raise the far side of its orbit — and PATH
+// BEHIND, where it has come from — the way to burn to lower it. They are diamonds with their names under them, so
+// as not to be taken for the brackets that mark a world; and they are shown only where they are of use: with the
+// orbit readout, near the world (within three of its radii of its ground), or wherever the path is one that escapes.
+const way = document.createElement("div"), back = document.createElement("div");
+let waysNear = false;
+for (const [el, name, mark] of [[way, "PATH AHEAD", "border:1px solid rgba(255,255,255,.85)"], [back, "PATH BEHIND", "border:1px dashed rgba(255,255,255,.7)"]]) {
+  el.setAttribute("aria-hidden", "true");
+  el.style.cssText = "position:fixed;left:0;top:0;width:0;height:0;z-index:2;display:none;pointer-events:none;will-change:transform";
+  const gem = document.createElement("i"), word = document.createElement("span");
+  gem.style.cssText = "position:absolute;left:-5px;top:-5px;width:10px;height:10px;box-sizing:border-box;transform:rotate(45deg);" + mark;
+  word.textContent = name;
+  word.style.cssText = "position:absolute;left:-70px;top:12px;width:140px;text-align:center;white-space:nowrap;font:500 9px/1 ui-monospace,SFMono-Regular,Menlo,monospace;letter-spacing:.14em;color:rgba(255,255,255,.62);text-shadow:0 0 6px rgba(0,0,0,.8)";
+  el.append(gem, word);
+  document.body.appendChild(el);
+}
+let wayOn = [false, false];
+// The controls, in a line or two that fades once the visitor has been flying a while. And, where there is a touch
+// screen, a few buttons for what a finger on the sky cannot say: the lift engines, sinking and the retro boosters
+// (each held), and locking on.
+let dialAt = -1;
+const hint = document.createElement("div"), pad = document.createElement("div");
+hint.setAttribute("aria-hidden", "true");
+hint.style.cssText = "position:fixed;z-index:2;opacity:0;transition:opacity 1.4s;" + TEXT;
+pad.style.cssText = "position:fixed;right:12px;bottom:14px;z-index:2;display:none;grid-template-columns:repeat(2,66px);gap:7px;touch-action:none;user-select:none;-webkit-user-select:none;-webkit-touch-callout:none";
+const padKeys = {};
+let padTap = -1e9;
+for (const [label, k] of [["ENGINES", "fwd"], ["BRAKE", "back"], ["LIFT", "up"], ["TARGET", "lock"]]) {
+  const b = padKeys[k] = document.createElement("div");
+  b.textContent = label;
+  b.setAttribute("role", "button");
+  b.style.cssText = "height:38px;display:flex;align-items:center;justify-content:center;border:1px solid rgba(255,255,255,.34);border-radius:9px;background:rgba(8,12,28,.5);font:500 10px/1 ui-monospace,SFMono-Regular,Menlo,monospace;letter-spacing:.1em;color:rgba(255,255,255,.8);touch-action:none";
+  const press = on => { b.style.background = on ? "rgba(255,255,255,.24)" : "rgba(8,12,28,.5)"; if (k !== "lock") s.keys[k] = on; };
+  b.addEventListener("pointerdown", e => {
+    e.preventDefault();
+    try { b.setPointerCapture(e.pointerId); } catch (_) {}
+    press(true); stir(); note(k);
+    if (s.keys[k]) { s.touched = true; s.pilot = null; s.held = false; if (s.cruise) setCruise(false); }   // (even the quickest tap of a flying button takes the ship)
+    if (k === "fwd") {                                 // ENGINES: a second tap within a third of a second locks them on; a tap while locked lets them go
+      const now = performance.now();
+      if (s.lock) { s.lock = false; padTap = -1e9; } else if (now - padTap < 340) { s.lock = true; used.engLock++; padTap = -1e9; } else padTap = now;
+      dialAt = -1;
+    }
+    if (k === "lock" && lockHailed(false)) return;     // (TARGET under a world that is being pointed out: that world)
+    if (k === "back" && s.lock) { s.lock = false; dialAt = -1; }
+    if (k === "lock") { used.lock++; lock(nextLock()); }
+  });
+  for (const ev of ["pointerup", "pointercancel", "lostpointercapture"]) b.addEventListener(ev, () => press(false));
+  b.addEventListener("contextmenu", e => e.preventDefault());
+  pad.appendChild(b);
+}
+document.body.append(hint, pad);
+// Cruise: its button, above the readout, there once the visitor has flown and the ship is at a world; and while it
+// cruises, its name, the way out of it, and the button for the other view of it.
+const cruiseBar = document.createElement("div"), cruiseWord = document.createElement("div"), cruiseBtn = document.createElement("div"), viewBtn = document.createElement("div");
+cruiseBar.style.cssText = "position:fixed;left:22px;bottom:64px;z-index:2;display:none;flex-wrap:wrap;align-items:center;gap:6px 8px;max-width:calc(100vw - 36px);opacity:.9;transition:opacity .8s;" + TEXT + ";pointer-events:none";
+cruiseWord.style.cssText = "letter-spacing:.22em;color:rgba(255,255,255,.9)";
+for (const [b, act] of [[cruiseBtn, cruiseKey], [viewBtn, viewKey]]) {
+  b.setAttribute("role", "button");
+  b.style.cssText = "padding:1px 8px;border:1px solid rgba(255,255,255,.4);border-radius:5px;background:rgba(8,12,28,.45);color:rgba(255,255,255,.86);font-size:10px;cursor:pointer;pointer-events:auto;touch-action:none;user-select:none;-webkit-user-select:none";
+  b.addEventListener("pointerdown", e => { e.preventDefault(); e.stopPropagation(); stir(); act(); });
+  b.addEventListener("contextmenu", e => e.preventDefault());
+}
+// The lamps' button, last in the same row: there in the dark near a ground (lampOffer), saying its key where there
+// are keys. It is not a hand on the ship: it takes it from nothing, and wakes nothing.
+const lampBtn = document.createElement("div");
+lampBtn.setAttribute("role", "button"); lampBtn.style.cssText = viewBtn.style.cssText; lampBtn.style.display = "none";
+lampBtn.addEventListener("pointerdown", e => { e.preventDefault(); e.stopPropagation(); s.lamps = !s.lamps; });
+lampBtn.addEventListener("contextmenu", e => e.preventDefault());
+cruiseBar.append(cruiseWord, cruiseBtn, viewBtn, lampBtn);
+document.body.appendChild(cruiseBar);
+let cruiseShown = "", quiet = false;
+let touchy = false, hintShown = -1, flown = 0, hintFoot = 0, padLocked = false;
+let aloft = 0, gravOwed = null, grav0 = planet;
+// The keys are not listed: each is said, in a line where the hint is, when it is of use — and no longer once it
+// has been used a time or two, or has been up for its share of time. One at a time, the first that applies:
+//   before any control is touched      how to fly at all
+//   standing on a world                the lift engines, and the take-off run
+//   the engines held a long burn       how to lock them on
+//   early on, not yet steered          the steering keys;  not yet burned: the engines' key
+//   holding a height a while           the keys that set it
+//   out of the air, nothing locked     how to lock on to a world
+// (And where they are of use the readout and the marks say their own: the brake when coming at the ground too fast,
+// T and the click on a world that can be locked, X and Enter on a locked one, C and V on the cruise's buttons.)
+let promptShown = null, holdSince = -1, spaceSince = -1, leftGround = false;   // (leftGround: it has been off the ground in the visitor's hands since the page began)
+const promptFor = {};                                // how long each has been up, seconds
+function promptNow(){
+  const now = performance.now();
+  if (s.boom) return ["", ""];
+  if (!s.touched && s.stood && s.on) return ["takeoff", touchy ? "HOLD ENGINES TO TAKE OFF" : "SPACE  TAKES OFF"];   // (standing where the page begins: the one thing to do, and R is not needed for it)
+  if (!s.on && s.touched) leftGround = true;
+  if (!s.touched) return ["fly", touchy ? "HOLD TO FLY: IT BANKS TO YOUR FINGER" : "SPACE  ENGINES   \u00b7   ARROWS  STEER   \u00b7   OR HOLD THE MOUSE TO FLY"];
+  if (s.mode !== "manual") return ["", ""];
+  holdSince = s.hold ? (holdSince < 0 ? s.t : holdSince) : -1; spaceSince = s.fair < 0.02 && !s.on ? (spaceSince < 0 ? s.t : spaceSince) : -1;
+  if (s.on) {
+    // On the ground. Where there is air a run along it takes off on the wings; where there is none (the Moon, the
+    // other planets as they stand) only the lift engines do, and it must not promise otherwise. And it says what
+    // will work again, whatever has been used before, to a visitor holding the engines on and going nowhere.
+    const stuck = s.keys.fwd && now - fwdSince > 1500;
+    if (s.stood && !leftGround && s.fair >= 0.1) return ["takeoff", touchy ? "HOLD ENGINES TO TAKE OFF" : "SPACE  TAKES OFF"];   // (it has not left the grass it began on yet: still the one thing)
+    if (s.fair < 0.1) return used.up < 2 || stuck ? ["liftonly", touchy ? "NO AIR HERE FOR THE WINGS\nLIFT  RISES OFF THE GROUND" : "NO AIR HERE FOR THE WINGS   \u00b7   R  LIFTS OFF"] : ["", ""];
+    return used.up < 2 || (stuck && now - fwdSince > 6000) ? ["lift", touchy ? "LIFT  RISES OFF THE GROUND\nENGINES  TAKES OFF ALONG IT" : "R  LIFT OFF   \u00b7   OR SPACE  TO TAKE OFF ALONG THE GROUND"] : ["", ""];
+  }
+  if (!s.warp && used.warp < 1 && (s.keys.fwd || s.lock) && now - fwdSince > 6000 && !s.on && s.fair <= 0.004 && !warpBarred()) return ["warp", touchy ? "WARP  LIGHTS THE WARP DRIVE" : "F  WARP DRIVE"];   // (burning steadily out of the air, where a hand's engines give a quarter of their push: the drive is offered, until it has been lit once)
+  if (s.keys.fwd && !s.lock && used.engLock < 1 && now - fwdSince > 5000) return ["englock", touchy ? "TAP ENGINES TWICE TO LOCK THEM ON" : "SHIFT + SPACE  LOCKS THE ENGINES ON"];
+  if (flown < 45 && used.steer < 1) return ["steer", touchy ? "HOLD TO STEER   \u00b7   SWIPE TO ROLL" : "ARROWS  BANK AND PITCH   \u00b7   Q E  RUDDER"];
+  if (flown < 45 && used.fwd < 1) return ["burn", touchy ? "ENGINES  DRIVES IT" : "SPACE  ENGINES"];
+  if (!touchy && holdSince >= 0 && s.t - holdSince > 12 && used.pitch < 2) return ["height", "UP / DOWN ARROWS  SET THE HEIGHT IT HOLDS"];
+  if (spaceSince >= 0 && s.t - spaceSince > 8 && !s.target && !hailing && used.lock < 1) return ["lockon", touchy ? "TARGET  LOCKS ON TO A WORLD" : "T  LOCKS ON TO A WORLD"];
+  return ["", ""];
+}
+// The game's name, top left under the site's bar, from the first frame until the visitor takes the controls; and
+// under it, while the page waits for the real Earth, what it is waiting for.
+const warpEl = document.createElement("div");
+warpEl.textContent = "WARP"; warpEl.setAttribute("role", "button");
+warpEl.style.cssText = "position:fixed;right:12px;bottom:112px;z-index:2;display:none;width:139px;height:34px;align-items:center;justify-content:center;border:1px solid rgba(255,255,255,.34);border-radius:9px;background:rgba(8,12,28,.5);font:500 10px/1 ui-monospace,SFMono-Regular,Menlo,monospace;letter-spacing:.1em;color:rgba(255,255,255,.8);touch-action:none;user-select:none;-webkit-user-select:none";
+warpEl.addEventListener("pointerdown", e => { e.preventDefault(); stir(); warpKey(); });
+document.body.appendChild(warpEl);
+let warpShown = null;
+function warpButton(){ const on = touchy && !s.boom && s.mode !== "intro" && (s.warp || (s.touched && aloft > 6 && !s.pilot && !warpOut()))   /* (by touch its button comes once the visitor has had the ship off the ground a little, six seconds all told: not beside the first prompt on the grass, and not for one who has touched a control and is standing there) */, look = on ? (s.warp ? "lit" : "may") : ""; if (look !== warpShown) { warpShown = look; warpEl.style.display = on ? "flex" : "none"; warpEl.style.background = s.warp ? "rgba(255,255,255,.24)" : "rgba(8,12,28,.5)"; } }
+const titleEl = document.createElement("div");
+titleEl.setAttribute("aria-hidden", "true");
+titleEl.style.cssText = "position:fixed;left:22px;top:96px;z-index:2;opacity:1;transition:opacity 1.6s;" + TEXT;
+titleEl.innerHTML = '<div style="font-size:13px;letter-spacing:.3em;color:rgba(255,255,255,.92)">POCKET SOLAR SYSTEM</div><div style="font-size:9px;letter-spacing:.24em;color:rgba(255,255,255,.6)">INSPIRED BY OUTER WILDS</div><div style="font-size:9px;letter-spacing:.24em;color:rgba(255,255,255,.6);margin-top:9px"></div>';
+document.body.appendChild(titleEl);
+let titleOn = true, titleWait = "";
+function layout(){
+  // (Whatever the window's width, with a touch screen or without: the readout and the prompt keep inside it, their
+  // lines turning where they must — beside the touch pad, where there is one.)
+  dial.style.whiteSpace = hint.style.whiteSpace = "pre-wrap";
+  titleEl.firstChild.style.letterSpacing = innerWidth < 400 ? ".16em" : ".3em";   // (in the narrowest windows the title keeps clear of what the page has at the right)
+  dial.style.maxWidth = touchy ? "calc(100vw - 176px)" : "calc(100vw - 44px)"; hint.style.maxWidth = touchy ? "calc(100vw - 28px)" : "calc(100vw - 44px)";
+  const narrow = innerWidth < 1180;
+  pad.style.display = touchy ? "grid" : "none";
+  dial.style.left = touchy ? "14px" : "22px"; dial.style.letterSpacing = touchy ? ".06em" : ".12em";
+  cruiseBar.style.maxWidth = touchy ? "calc(100vw - 176px)" : "calc(100vw - 36px)"; cruiseBar.style.left = touchy ? "14px" : "22px";   // (by touch the row of buttons over the readout — CRUISE, LEAVE CRUISE, the view, the lights — keeps left of the pad and the WARP button, as the readout does, and turns onto a second row and a third where it must: four of them ran under the WARP button at 375 wide)
+  hint.style.letterSpacing = touchy ? ".06em" : ".12em";
+  promptShown = null;
+  hint.style.textAlign = touchy || narrow ? "left" : "right";
+  hint.style.left = touchy ? "14px" : narrow ? "22px" : "auto"; hint.style.right = touchy || narrow ? "auto" : "22px";
+  hint.style.bottom = touchy ? "112px" : narrow ? "44px" : "18px"; hintFoot = 0;
+  cruiseBar.style.left = touchy ? "14px" : "22px"; cruiseShown = "";
+  for (const b of [cruiseBtn, viewBtn]) b.style.padding = touchy ? "7px 9px" : "1px 8px";
+  chips.match.textContent = touchy ? "MATCH" : "X  MATCH VELOCITY"; chips.lock.textContent = touchy ? "UNLOCK" : "T  UNLOCK";
+  for (const k in chips) chips[k].style.padding = touchy ? "7px 9px" : "1px 8px";
+}
+const setTouchy = on => { if (on !== touchy) { touchy = on; layout(); dialAt = -1; } };
+addEventListener("resize", layout);
+layout();
+setTouchy(matchMedia("(pointer: coarse)").matches);
+cv.addEventListener("pointerdown", e => { if (e.pointerType === "touch") setTouchy(true); });
+const fig = v => v < 100 ? v.toFixed(1) : String(Math.round(v));
+// The world that could be locked on to now, if there is one to point out: the one under the mouse; or one near the
+// middle of the view. Nothing is pointed out while the ship flies itself over the clouds and no one has touched it.
+function hailed(){
+  if (s.mode === "intro") return null;
+  const W = innerWidth, H = innerHeight, now = performance.now(), mouse = over && now - over.t < 6000;
+  if (mouse) { const b = worldAt(over.x, over.y); if (b && b !== s.target && lockable(b)) return b; }
+  if (!flown && s.fair > 0.02) return null;
+  if (s.drive > 1.05) return null;                    // (under the drive, the hand's or the autopilot's: the camera stands well back, the ship is small, and whatever is ahead is right beside it — the sun's and the Moon's words sat on the ship. A world the pointer is put on is still pointed out, above)
+  if (s.stay || watching) return null;                // (set down, or brought, to watch something — an eclipse, a transit, a volcano — on the ground, on the Moon or out in space: no world is offered beside it till a control is touched; but one the pointer is put on, above)
+  let best = null, least = 0.26 * Math.min(W, H);
+  for (const b of HAILS) {
+    if (b === s.target || !lockable(b) || !onScreen(b.pos)) continue;
+    const off = Math.hypot(onScreen.x - 0.5 * W, onScreen.y - 0.46 * H);   // (its middle, that is: a world that merely fills the view is not being looked at)
+    if (off < least && worldAt(onScreen.x, onScreen.y) === b) { best = b; least = off; }   // (and it is not hidden behind the other)
+  }
+  // A moon that is a point beside its planet does not win the prompt from the planet: with both near the middle of
+  // the view it is the planet that is pointed out (and T then locks the planet) — unless the planet is the world
+  // already locked, when its moons are what is left to point out. (The pointer put on a moon points it out always.)
+  if (best && best.of && best.of !== s.target && lockable(best.of) && onScreen(best.of.pos) && Math.hypot(onScreen.x - 0.5 * W, onScreen.y - 0.46 * H) < 0.26 * Math.min(W, H)) best = best.of;
+  // …and, its planet locked or not, only where it stands clear of its planet on the screen: from far off the pair
+  // is one thing, and the moon's words lay across the planet's.
+  if (best && best.of && onScreen(best.pos)) { const mx = onScreen.x, my = onScreen.y; if (onScreen(best.of.pos) && Math.hypot(onScreen.x - mx, onScreen.y - my) < 90 + best.of.R * onScreen.k) best = null; }
+  // The Earth's own Moon likewise, seen from far off (from Mars the pair is a disc and a point beside it, straight
+  // ahead for the whole trip home, and the Moon's words lay over the ship): where the Earth is a small disc and the
+  // Moon does not stand clear of it, it is the Earth that is pointed out, or nothing if the Earth is the world locked.
+  // (Near the Earth, where it fills the view, the Moon is pointed out as it always was.)
+  if (best === moon && onScreen(moon.pos)) { const mx = onScreen.x, my = onScreen.y; if (onScreen(planet.pos) && planet.R * onScreen.k < 80 && Math.hypot(onScreen.x - mx, onScreen.y - my) < 90 + planet.R * onScreen.k) best = planet !== s.target && lockable(planet) ? planet : null; }
+  return best;
+}
+// Put a mark on a world: its brackets round it, its words under it. Out of the frame, the mark waits at the edge
+// the world lies toward; and round a world too big for the frame the brackets are left out.
+// Whether the ship is low over a world: standing on it, flying in its air, or (where it has none to fly in) within a
+// sixth of its radius of its surface.
+let markTop = 0, markFoot = 0, cueTop = -1;                          // where the lock's panel is on the screen, and where the cue has been put
+let markH = 112, footClear = 62;                                   // how much of the foot of the window the readout's rows take up: the lock's panel keeps above them (measured as the readout is written)
+const lowOver = b => b !== sun && (s.on === b || (FLIES(b) ? AW === b && s.fair > 0.004 : len(sub(s.pos, b.pos)) - b.R < 0.15 * b.R));
+function place(mk, b, room){
+  const front = onScreen(b.pos), W = innerWidth, H = innerHeight;
+  let x = onScreen.x, y = onScreen.y, r = Math.max(b.R * onScreen.k + 6, 14), box = true;
+  if (mk === mark && lowOver(b)) { box = false; r = 0; x = W / 2; y = barFoot + 20; }   // (the world it is flying low over, or standing on: its words up under the site's bar, out of the picture — not over the ground the whole flight)
+  else if (!front || x < 0 || x > W || y < 0 || y > H) {
+    const dx = (x - W / 2) * (front ? 1 : -1), dy = (y - H / 2) * (front ? 1 : -1);
+    const f = Math.min((W / 2 - 34) / Math.max(Math.abs(dx), 1e-6), (H / 2 - 110) / Math.max(Math.abs(dy), 1e-6));
+    x = W / 2 + dx * f; y = Math.min(H / 2 + dy * f, H - (touchy ? 290 : 150)); r = 8;   // (on a phone, clear of the buttons and the readout at the foot of the screen)
+  } else if (r > 0.46 * Math.min(W, H)) {              // it fills the view: the words go where the pointer is, or in the middle
+    box = false; r = 0;
+    if (mk === hail && over) { x = over.x; y = over.y + 18; } else { x = W / 2; y = Math.min(Math.max(y, 0.30 * H), 0.62 * H); }
+  }
+  mk.m.style.transform = "translate(" + x.toFixed(1) + "px," + y.toFixed(1) + "px)";
+  let top = Math.max(Math.min(r + 6, H - y - (touchy ? room + 170 : mk === mark ? markH + footClear : room)), barFoot + 8 - y);
+  if (mk === mark && box && station(b) && len(sub(s.pos, b.pos)) < 4) top = barFoot + 8 - y;   // (at its station by a moon no bigger than itself: the brackets stay on the rock, and the words and buttons go up under the site's bar — they lay over the rock and the ship both)
+  // …and it keeps clear of the ship, as it does of the readout's rows: a world flown to by the autopilot is
+  // straight ahead for the whole trip, and its words and buttons lay across the ship, or just under it. Where they
+  // would, they go up under the site's bar (the brackets stay on the world).
+  if (mk === mark && front) {
+    const mx = clamp(x, 120, W - 120), half = 0.5 * (mk.note.offsetWidth || 190);
+    if (onScreen(s.pos) && Math.abs(mx - onScreen.x) < half + 70 && y + top < onScreen.y + 44 && y + top + markH > onScreen.y - 44) top = barFoot + 8 - y;   // (not just above the world's mark: that is where the ship's flames are, seen from behind)
+  }
+  if (mk === hail && front && box) {                    // (and a world that is only pointed out: its words go ABOVE its mark where under it they would lie over the ship — seen from well back, as under the drive, the ship is small and right beside whatever is ahead)
+    const mx = clamp(x, 120, W - 120), half = 0.5 * (mk.note.offsetWidth || 190), tall = mk.note.offsetHeight || 30;
+    if (onScreen(s.pos) && Math.abs(mx - onScreen.x) < half + 50 && y + top < onScreen.y + 40 && y + top + tall > onScreen.y - 40) top = Math.max(-(r + 8 + tall), barFoot + 8 - y);
+  }
+  if (top < r - 2 && r < 12) box = false;              // (its words have had to come up over the small mark that says which way an unseen world lies: the mark gives way)
+  mk.box.style.display = box ? "block" : "none";
+  mk.box.style.left = mk.box.style.top = (-r).toFixed(1) + "px"; mk.box.style.width = mk.box.style.height = (2 * r).toFixed(1) + "px";
+  mk.note.style.top = top.toFixed(1) + "px";   // (and below the site's bar, when its world is up under it)
+  if (mk === mark) { const up = y + top < barFoot + 40 ? "0 0 3px rgba(4,8,20,.95), 0 0 7px rgba(4,8,20,.8)" : ""; if (mk.edge !== up) { mk.edge = up; mk.note.style.textShadow = up; } }   // (up under the bar a bright world may stand behind its words: a darker edge to them there, as the readout has by day)
+  if (mk === mark) { markTop = y + top; markFoot = y + top + markH; }   // (where on the screen its words and buttons are: the cue keeps below them)
+  mk.note.style.left = (clamp(x, 120, W - 120) - x).toFixed(1) + "px";   // (kept on the screen)
+}
+const show = (mk, on) => { if (on !== mk.on) { mk.on = on; mk.m.style.display = on ? "block" : "none"; } };
+let hailing = null;
+// With ?debug in the page's address: the ship's state and the sky's, on screen, so that a screenshot carries them.
+// The top of the page is the site's bar's (whatever bar the page has): nothing of the ship's is put in it.
+const barEl = document.querySelector(".topbar");
+let barFoot = 0;
+const measureBar = () => { barFoot = barEl ? Math.max(0, Math.round(barEl.getBoundingClientRect().bottom)) : 0; if (debugEl) debugEl.style.top = (barFoot + 6) + "px"; };
+const debugEl = /[?&]debug\b/.test(location.search) ? document.createElement("div") : null;
+if (debugEl) { debugEl.style.cssText = "position:fixed;left:14px;top:62px;z-index:3;font:500 10px/1.5 ui-monospace,SFMono-Regular,Menlo,monospace;color:#fff;background:rgba(0,0,0,.5);padding:6px 9px;border-radius:6px;white-space:pre;pointer-events:none"; document.body.appendChild(debugEl); }
+measureBar(); addEventListener("resize", measureBar); addEventListener("load", measureBar);
+let debugN = 0, debugAt = 0, debugFps = 0;
+function debugLine(){
+  const f = v => v.toFixed(2), v3 = a => a.map(v => v.toFixed(1)).join(" "), u3 = a => a.map(v => v.toFixed(2)).join(" "), up = norm(s.pos), at = sphereOf(s.pos);
+  const now = performance.now(); if (now - debugAt > 1000) { debugFps = Math.round((frames - debugN) * 1000 / (now - debugAt)); debugN = frames; debugAt = now; }
+  debugEl.textContent = "BUILD solar   t " + s.t.toFixed(1) + "   " + debugFps + " fps   mode " + s.mode + (s.touched ? " (touched)" : "") + "   pilot " + (s.pilot ? s.pilot.name : "-") + "   lock " + (s.target ? s.target.name : "-") + "   on " + (s.on ? s.on.name : "-") + "   in " + (at ? at.name : "space")
+    + "\nPOS " + v3(s.pos) + "   from centre " + f(len(s.pos)) + "   HEIGHT over sea " + f(s.alt) + "   over ground " + f(len(s.pos) - groundR(planet, s.pos)) + "   air " + s.air.toFixed(3)
+    + "\nVEL " + u3(s.vel) + "   speed " + f(s.v) + "   climb " + f(dot(s.vel, up)) + "   throttle " + f(s.thr)
+    + "\nNOSE " + u3(s.ax[2]) + "   TOP " + u3(s.ax[1]) + "   nose up " + Math.round(Math.asin(clamp(dot(s.ax[2], up), -1, 1)) * 57.3) + "\u00b0   bank " + Math.round(bankNow() * 57.3) + "\u00b0"
+    + "\nSKY " + (sky.usingFlight && sky.usingFlight() ? "flight shader" : "CLASSIC SHADER (wrong, flying)") + "   planet centre 0 0 0   radius " + f(sky.radius) + " (ground's " + f(PLANET_R) + ")   sea " + f(sky.sea) + "   camera height " + f(cam.alt - SEA) + "   camera " + v3(camPos)
+    + "\nSUN " + u3(SUN_DIR) + "   MOON " + v3(moon.pos) + "   window " + innerWidth + "x" + innerHeight + " @" + (window.devicePixelRatio || 1) + "   buffer " + sky.cv.width + "x" + sky.cv.height + "   view " + sky.view.visH.toFixed(3) + " " + sky.view.cy.toFixed(3);
+}
+// When the ship is destroyed the screen fades for a moment, and the page begins again.
+const veilEl = document.createElement("div");
+veilEl.setAttribute("aria-hidden", "true");
+veilEl.style.cssText = "position:fixed;left:0;top:0;right:0;bottom:0;z-index:2;background:#0b0f1e;opacity:0;pointer-events:none;transition:opacity .38s";
+document.body.appendChild(veilEl);
+let veilOn = false;
+onReset = () => { leftGround = false; flown = 0; dialOn = false; dial.style.opacity = "0"; dial.style.color = INK; cueUntil = -1; sphere = planet; lock(null); dialAt = -1; hintShown = -1; };
+function readout(){
+  if (groundWait && (groundIn() || performance.now() - stoodAt > 3000)) groundWait = false;   // (put standing at the start after a wreck: the picture comes back when the ground round it, and what grows there, is built — three seconds at the most)
+  warpButton();
+  const fade = (!!s.boom && s.boom.t > BOOM_T[0]) || groundWait;
+  if (fade !== veilOn) { veilOn = fade; veilEl.style.transitionDuration = fade ? ".38s" : ".9s"; veilEl.style.opacity = fade ? "1" : "0"; }
+  const b = s.target;
+  if (b) place(mark, b, 78);                         // the marks follow their worlds every frame
+  if (orbiting || wayOn[0] || wayOn[1]) {
+    const rv = sub(s.vel, sphere ? sphere.vel : planet.vel), sp = len(rv), W = innerWidth, H = innerHeight;
+    [way, back].forEach((el, i) => {
+      // (in front of the camera but out of the frame — as the way ahead is, above it, when the camera leans down over a
+      // world — it is kept at the frame's edge on that side; behind the camera, it is not shown)
+      const on = orbiting && waysNear && sp > 0.3 && onScreen(add(camPos, rv, (i ? -1 : 1) * 1e4 / sp)) && onScreen.x > -0.6 * W && onScreen.x < 1.6 * W && onScreen.y > -0.9 * H && onScreen.y < 1.9 * H;
+      if (on) el.style.transform = "translate(" + clamp(onScreen.x, 16, W - 16).toFixed(1) + "px," + clamp(onScreen.y, barFoot + 14, H - 46).toFixed(1) + "px)";
+      if (on !== wayOn[i]) { wayOn[i] = on; el.style.display = on ? "block" : "none"; }
+    });
+  }
+  if (hailing) place(hail, hailing, 44);
+  show(mark, !!b); show(hail, !!hailing && !quiet);
+  if (s.t - dialAt < 0.2 && dialAt <= s.t) return;
+  dialAt = s.t;
+  const pale = daylit();
+  murkFor = pale === murk ? 0 : murkFor + 1;           // (…and not until it has been so for a second: no flicker)
+  const dim = murkFor >= 5 ? pale : murk;
+  if (dim !== murk) { murk = dim; murkFor = 0;         // (the stronger ink, on or off — see daylit: one rule for every line in the readout's type, whoever made it)
+    const root = document.documentElement;
+    if (root && root.classList && document.head) {     // (…where there is a page: a test may have none)
+      if (!murkCss) { murkCss = document.createElement("style"); murkCss.textContent = 'html.pss-murk [style*="ui-monospace"]{text-shadow:0 0 0 rgba(255,255,255,.8),0 0 2px rgba(0,0,0,.95),0 1px 3px rgba(0,0,0,.9),0 0 10px rgba(0,0,0,.75) !important}'; document.head.appendChild(murkCss); }
+      root.classList.toggle("pss-murk", dim); } }
+  const far = w => fig(Math.max(len(sub(w.pos, s.pos)) - w.R, 0));
+  if (b) {
+    const d = sub(b.pos, s.pos), closing = dot(sub(s.vel, b.vel), d) / len(d);
+    words.textContent = b.label + "\n" + far(b) + "  \u00b7  " + (closing >= 0 ? "CLOSING " : "OPENING ") + fig(Math.abs(closing));
+    const go = (touchy ? "" : "ENTER  ") + (s.pilot ? "CANCEL AUTOPILOT" : "AUTOPILOT");
+    if (go !== mark.text) chips.go.textContent = mark.text = go;
+  }
+  hailing = hailed();
+  if (hailing) hail.note.textContent = hailing.label + "  \u00b7  " + far(hailing) + "\n" + (touchy ? "TAP" : used.lock < 2 ? "CLICK, OR T," : "CLICK") + " TO LOCK ON";
+  const want = !touchy && over && performance.now() - over.t < 6000 && hailing && worldAt(over.x, over.y) === hailing ? "pointer" : "";
+  if (cv.style.cursor !== want) cv.style.cursor = want;
+  const in0 = sphere, at = sphere = sphereOf(s.pos), ref = at || planet, doing = s.boom ? "" : s.mode === "pilot" ? (station(s.pilot) ? "AUTOPILOT   \u00b7   TO A STATION BY " + s.pilot.the + meeting() : "AUTOPILOT   \u00b7   " + (s.drive > 1.05 ? "WARP DRIVE   \u00b7   " : "") + "TO ORBIT ROUND " + s.pilot.the) : s.arrived && s.t - s.arrived.t < 20 && sphereOf(s.pos) === s.arrived.b ? (station(s.arrived.b) ? "KEEPING STATION BY " + s.arrived.b.the + "   \u00b7   " + fig(Math.max(len(sub(s.pos, s.arrived.b.pos)) - s.arrived.b.R, 0)) + " OFF" : "IN ORBIT ROUND " + s.arrived.b.the + "   \u00b7   " + fig(len(sub(s.pos, s.arrived.b.pos)) - s.arrived.b.R) + " UP") + "   \u00b7   AUTOPILOT OFF" : s.mode === "cruise" ? "CRUISE   \u00b7   ANY FLYING CONTROL TAKES IT BACK" : s.mode === "away" ? "AUTOPILOT   \u00b7   TOUCH ANY CONTROL TO FLY" : s.matching ? "MATCHING VELOCITY" + (s.target && s.target === at && s.target !== sun && !station(at) && !s.on && s.fair < 0.004 ? "   \u00b7   THIS STOPS IT GOING ROUND " + at.the + ", AND IT WILL FALL" : "") :   /* (matching velocity with the world it is in orbit round stops it going round, and nothing then holds it up: said while X is held, out of that world's air) */ s.warp ? "WARP DRIVE" + (s.warpNear ? "   \u00b7   THIS NEAR " + s.warpNear.the + " IT ONLY BRAKES   \u00b7   " + (touchy ? "BRAKE" : "S") : (touchy ? " LIT" + (s.lock ? "   \u00b7   ENGINES LOCKED" : "") : (s.lock ? "   \u00b7   ENGINES LOCKED" : "") + "   \u00b7   F  CUTS IT"))   /* (by touch: "WARP DRIVE LIT": the lit WARP button beside the readout is the rest of it, and the longer words ran to a second row) */ : s.warpCut && s.t - s.warpCut.t < 5 ? "WARP DRIVE CUT   \u00b7   " + (s.warpCut.b.of && !s.warpCut.b.mu ? "TOO NEAR " + s.warpCut.b.the : "") : s.lock ? "ENGINES LOCKED   \u00b7   " + (touchy ? "TAP ENGINES" : "SPACE OR S") + " TO RELEASE" : "";
+  let holding = "";
+  if (s.hold && s.mode === "manual" && !s.on) { const q = AW === planet ? s.pos : sub(s.pos, AW.pos), rv = AW === planet ? s.vel : sub(s.vel, AW.vel), up = norm(q), vo = dot(rv, up), across = Math.sqrt(Math.max(dot(rv, rv) - vo * vo, 0)); holding = "HOLDING HEIGHT " + fig(s.hold.h) + (across >= Math.sqrt(AW.mu / len(q)) ?   /* (the world it is flying over: its own orbital speed, about its own centre) */ "   \u00b7   ORBITAL SPEED: EASE UP TO CLIMB OUT" : ""); }
+  let going = "SPEED " + fig(ref === AW && s.fair > 0 ? s.v : len(sub(s.vel, ref.vel)));   // (in the air: its speed through the air)
+  if (at) {
+    const d = sub(s.pos, at.pos), r = len(d), high = Math.max(at === sun ? r - sun.R : r - (r < at.R + at.top + 0.5 ? standR(at, d) : groundR(at, d)) - REST, 0), rate = dot(sub(s.vel, at.vel), d) / r;
+    going = at.label + "   ELEVATION " + fig(high) + (touchy || innerWidth < 700 ? "\n" : "   ") + (Math.abs(rate) < 0.05 ? "LEVEL" : (rate > 0 ? "CLIMBING " : "FALLING ") + fig(Math.abs(rate))) + "   " + going;
+    if (at !== in0 && at.wake) at.wake();              // (one of the other planets, come to: its real ground is sent for)
+    if (at !== in0 && (flown || s.air < 0.02)) { cue.textContent = "ENTERING " + at.the + "\u2019S GRAVITY\nELEVATION " + fig(high); cueUntil = s.t + 5; }
+    if (at.placeAt && s.t > cueUntil && !s.boom && s.mode !== "intro") {   // (a thing with a name, come to low and close — a world's placeAt says which, if any: its name and a line about it, said once, and again only after the ship has been well away. Mars's rovers: see /planets-rovers.js)
+      const pl = into(at, d), r = at.placeAt(pl);
+      if (r && r !== placeSaid) { placeSaid = r; cue.textContent = r.name + "\n" + r.line; cueUntil = s.t + 6; }
+      else if (!r && placeSaid && len(sub(pl, placeSaid.at)) > 10) placeSaid = null;
+    }
+    // Out of the air, its orbit: its speed across the sky against the speed that holds a circle at this height, and
+    // (Beside a moon too small to pull the ship is not in its gravity but alongside it: the words on coming to it say so,
+    // and the orbit told of is the one round its planet.)
+    // the lowest and highest points of the path it is on — which is all that its speed and its height decide.
+    if (at !== in0 && station(at) && s.t < cueUntil && cue.textContent.indexOf("ENTERING") === 0) cue.textContent = "ALONGSIDE " + at.the + "\n" + fig(high) + " OFF ITS GROUND";
+    const ob = station(at) ? at.of : at, od = ob === at ? d : sub(s.pos, ob.pos), orr = ob === at ? r : len(od), orate = ob === at ? rate : dot(sub(s.vel, ob.vel), od) / orr;   // (ob: the world its orbit is round — beside a moon too small to pull, that moon's planet)
+    orbiting = flown > 0 && !s.on && !s.pilot && (!FLIES(ob) || s.fair < 0.004);   // (not while the autopilot flies: it is for the visitor's own burns)
+    if (orbiting) {
+      const rv = sub(s.vel, ob.vel), v2 = dot(rv, rv), across = Math.sqrt(Math.max(v2 - orate * orate, 0)), e = 0.5 * v2 - ob.mu / orr, l2 = v2 * orr * orr - (orate * orr) * (orate * orr);
+      let path = "ESCAPING " + ob.the + "   \u00b7   " + (touchy ? "BRAKE TO SLOW" : "HOLD S TO SLOW") + ", OR LOCK ON AND " + (touchy ? "TAP AUTOPILOT" : "PRESS ENTER");
+      escaping = e >= 0;
+      waysNear = e >= 0 || orr - ob.R < 3 * ob.R;
+      if (e < 0) { const a = -ob.mu / (2 * e), ecc = Math.sqrt(Math.max(1 + 2 * e * l2 / (ob.mu * ob.mu), 0)), low = a * (1 - ecc) - ob.R, top = a * (1 + ecc) - ob.R; path = (low < (FLIES(ob) ? 12 * flyOf(ob).air : 0.5) ? "LOW  " + (low < 0 ? "THE GROUND" : fig(low) + (FLIES(ob) ? ob === planet || ob.airAt ? ", IN THE AIR" : ", TOO LOW TO KEEP" : "")) : "LOW " + fig(low)) + "   HIGH " + fig(top) + (ob === planet && top > 300 ? "   \u00b7   NEARLY ESCAPING" : ""); }
+      const slim = touchy || innerWidth < 900;
+      going = (ob === at ? "ORBIT" : "ORBIT ROUND " + ob.the) + "   SPEED ACROSS " + fig(across) + (slim ? "\n" : "   ") + "CIRCULAR AT THIS HEIGHT " + fig(Math.sqrt(ob.mu / orr)) + (slim ? "\n" : "   ") + path + "\n" + going;
+    }
+  } else orbiting = false;
+  if (!orbiting) escaping = false;
+  if (lostAway) { lostAway = false; cue.textContent = "THE SHIP WAS LOST WHILE YOU WERE AWAY\nTHE FLIGHT HAS BEGUN AGAIN"; cueUntil = s.t + 9; }
+  // "ENTERING … GRAVITY" is said when the world is near enough to mean something: within six of its radii. The
+  // Earth's pull is the main one from eighteen hundred units out, and "ENTERING EARTH'S GRAVITY · ELEVATION 1830" on
+  // the way home from Mars read oddly. Said at the edge of a world's reach from further off than that, it is taken
+  // back, and said as the ship comes within that distance.
+  if (sphere !== grav0) { grav0 = sphere; gravOwed = null; if (sphere && cueUntil > s.t + 4.9 && cue.textContent.startsWith("ENTERING ") && len(sub(s.pos, sphere.pos)) > 7 * sphere.R) { cueUntil = -1; gravOwed = sphere; } }
+  if (gravOwed && gravOwed === sphere && len(sub(s.pos, sphere.pos)) < 7 * sphere.R && s.t > cueUntil) { const w = gravOwed, d = sub(s.pos, w.pos); gravOwed = null; cue.textContent = "ENTERING " + w.the + "\u2019S GRAVITY\nELEVATION " + fig(Math.max(len(d) - (w === sun ? sun.R : groundR(w, d)) - REST, 0)); cueUntil = s.t + 5; }
+  // The cue keeps clear of the lock's panel: sent up under the site's bar (its world straight ahead under the
+  // autopilot, or flown low over) the panel stands where the cue is said, and the two were printed over each other.
+  { const ct = Math.max(0.19 * innerHeight, 108), put = mark.on && markFoot > ct - 8 && markTop < ct + 44 ? Math.round(markFoot + 10) : -1;
+    if (put !== cueTop && (s.t >= cueUntil || cue.style.opacity !== "1" || put > cueTop)) { cueTop = put; cue.style.top = put < 0 ? "max(19%,108px)" : put + "px"; } }   // (not moved back up while it is being read)
+  if (s.t < cueUntil !== (cue.style.opacity === "1")) cue.style.opacity = s.t < cueUntil ? "1" : "0";
+  const say = [doing, s.warp && (touchy || innerWidth < 700) ? "" : holding].filter(x => x).join("   \u00b7   ");   // (with the drive lit on a narrow screen the height hold's words give way: its first row ran to two)
+  dial.textContent = touchy || innerWidth < 900 ? (say ? say + "\n" : "") + going : going + (say ? "   " + say : "");   // (a narrow window: what it is doing on a line of its own, as on a touch screen)
+  footClear = (dialOn ? dial.offsetHeight || 36 : 0) + 26; markH = mark.note.offsetHeight || 112;   // (the lock's panel, as tall as it is just now, keeps above the readout's rows, as many as there are just now)
+  // Coming at a surface too fast to land on it (see CRASH): the readout says so, in amber, while there is time to act.
+  let warn = 0;
+  if (at && at !== sun && !s.on && !s.boom && s.mode === "manual") {   // (the sun has its own caution, below)
+    const d = sub(s.pos, at.pos), r = len(d), rv = sub(sub(s.vel, at.vel), at.spin ? cross(at.spin, d) : ZERO3), sink = -dot(rv, d) / r, over = Math.max(at === sun ? r - sun.R - sun.floor : r - groundR(at, d) - REST, 0);
+    landingLimits(len(rv));   // (the caution goes by the limits in force at the speed it has: see DROP)
+    const lim = at === sun ? CRASH.sun : at === planet && (groundR(at, d) < at.R + 1e-6 ? !onIce(d) : lakeAt(d) === 1) ? CRASH.sea : CRASH.land;
+    if ((sink > 0.85 * lim[0] && over < 4.0 * sink) || (len(rv) > 0.92 * lim[1] && sink > 0.05 && over < 1.2)) warn = 1;
+  }
+  if (escaping) warn = 2;
+  // The sun, where there is no landing. Within a few units of its surface: too close. Or falling into it — on a
+  // path that ends in it, with little more room left than the lift engines need to stop the fall (against its pull,
+  // less what the ship's speed across carries), and three seconds to see it in.
+  let scorch = "";
+  if (at === sun && !s.boom && s.mode === "manual") {
+    const d = sub(s.pos, sun.pos), r = len(d), rv = sub(s.vel, sun.vel), sink = -dot(rv, d) / r, over = r - sun.R - sun.floor, v2 = dot(rv, rv), l2 = (v2 - sink * sink) * r * r;
+    const near = l2 / sun.mu / (1 + Math.sqrt(Math.max(1 + 2 * (0.5 * v2 - sun.mu / r) * l2 / (sun.mu * sun.mu), 0)));   // the nearest its path comes to the sun's centre
+    if (over < 5) scorch = "TOO CLOSE TO THE SUN";
+    else if (sink > 0 && near < sun.R + sun.floor && over < 5 + 3 * sink + sink * sink / Math.max(LIFT - sun.mu / (r * r) + (v2 - sink * sink) / r, 0.2)) scorch = "FALLING INTO THE SUN";
+    if (scorch) warn = 3;
+  }
+  if ((warn === 3) !== (s.caution === 3)) dial.style.textShadow = warn === 3 ? "0 0 5px rgba(0,0,0,.95),0 1px 2px rgba(0,0,0,.9)" : SHADOW;   // (over the sun's own glare the caution needs a darker edge to be read)
+  if (warn !== s.caution) { s.caution = warn; dial.style.color = warn ? AMBER : INK; }
+  if (warn === 1) dial.textContent += (touchy ? "\n" : "   ") + "TOO FAST TO LAND" + (used.back < 3 ? "   \u00b7   " + (touchy ? "BRAKE" : "S  BRAKE") : "");
+  if (warn === 3) dial.textContent += (touchy ? "\n" : "   ") + scorch;
+  if (debugEl) debugLine();
+  // Taken back late in the autopilot's approach, closing on a world faster than the visitor's own engines can stop
+  // (see closingOn): the readout says so and names what will help, unless a nearer caution is up (too fast to
+  // land, the sun's).
+  {
+    const hit = s.strike, say = (!!s.closing || !!hit) && (warn === 0 || warn === 2);   // (it comes before the word that it is escaping the world it left: that is the lesser matter)
+    // (…and where its coast as it stands ends ON that world, the readout says that, with the seconds left and what
+    // will save it: said whether or not a hand is on the controls. Nothing takes the ship.)
+    if (say && hit) { dial.textContent += "\nON COURSE TO STRIKE " + hit.b.the + "   \u00b7   " + Math.max(Math.ceil(hit.t), 1) + " S   \u00b7   TURN AWAY" + (s.warp && hit.t > 1.3 * hit.v / (2 * RETRO * s.drive) ? (touchy ? ", OR HOLD BRAKE" : ", OR HOLD S") : "") + (!hit.can ? "" : s.target === hit.b ? (touchy ? ", OR TAP AUTOPILOT" : ", OR ENTER FOR THE AUTOPILOT") : (touchy ? ", OR TAP IT, THEN AUTOPILOT" : ", OR CLICK IT, THEN ENTER")); dial.style.color = AMBER; }
+    else if (say) { dial.textContent += "\nCLOSING FAST ON " + s.closing.the + "   \u00b7   " + (s.target === s.closing ? (touchy ? "TAP AUTOPILOT TO BRAKE" : "ENTER LETS THE AUTOPILOT BRAKE") : (touchy ? "TAP IT, THEN AUTOPILOT" : "CLICK IT, THEN ENTER")); dial.style.color = AMBER; }
+    else if (s.closingSaid && !warn) dial.style.color = INK;
+    s.closingSaid = say;
+  }
+  // Cruising is for watching: a few seconds after the last key or movement of the pointer, everything on the screen
+  // but the word CRUISE and its two buttons fades away; any key, or the pointer moving, brings it back.
+  const hush = s.mode === "cruise" && performance.now() - woke > 4500;
+  if (hush !== quiet) { quiet = hush; dial.style.opacity = hush ? "0" : dialOn ? "1" : "0"; pad.style.opacity = hush ? "0.16" : "1"; pad.style.transition = "opacity .8s"; hintShown = -1; }
+  if (!dialOn && (flown || s.fair < 0.02)) { dialOn = true; if (!quiet) dial.style.opacity = "1"; }
+  {
+    const can = s.mode !== "intro" && !s.boom && (s.cruise || !!at), view = cruiseView === "side" ? "CHASE VIEW" : "SIDE VIEW";
+    const lamps = !s.boom && lampOffer(at);       // (the lamps' button: with the cruise's, or by itself where those are not offered — before the controls are first taken, at night)
+    const key = (!can ? "" : s.cruise ? "on " + view : "off") + (lamps ? (s.lamps ? " lit" : " dark") : "") + (touchy ? "t" : "k");
+    if (key !== cruiseShown) {
+      cruiseShown = key; cruiseBar.style.display = can || lamps ? "flex" : "none";
+      cruiseWord.textContent = s.cruise ? "CRUISE" : ""; cruiseWord.style.display = can && s.cruise ? "block" : "none";
+      cruiseBtn.textContent = (touchy ? "" : "C  ") + (s.cruise ? "LEAVE CRUISE" : "CRUISE"); cruiseBtn.style.display = can ? "block" : "none"; viewBtn.textContent = (touchy ? "" : "V  ") + view; viewBtn.style.display = can && s.cruise ? "block" : "none";
+      lampBtn.textContent = (touchy ? "" : "L  ") + (s.lamps ? "LIGHTS OFF" : "LIGHTS"); lampBtn.style.display = lamps ? "block" : "none";
+    }
+    if (can || lamps) { const foot = Math.max(Math.round(innerHeight - dial.getBoundingClientRect().top + 8), touchy ? 112 : 0); if (foot !== cruiseBar.foot) { cruiseBar.foot = foot; cruiseBar.style.bottom = foot + "px"; } }
+  }
+  const barUp = cruiseBar.style.display !== "none" && (touchy || innerWidth < 1180) ? (touchy ? 44 : 30) : 0;   // (where the hint is on the left, it keeps above the cruise button too)
+  const crowd = !touchy && innerWidth >= 1180 && !!promptShown && dial.getBoundingClientRect().right > innerWidth - 22 - (hint.offsetWidth || 0) - 28;   // (a wide window, where the prompt stands at the right of the readout's own line: the readout's row has grown long enough to reach it)
+  if (touchy || orbiting || hintFoot || barUp || crowd) { const foot = (touchy ? Math.max(Math.round(innerHeight - dial.getBoundingClientRect().top + 10), 112) : orbiting || barUp || crowd ? Math.round(innerHeight - dial.getBoundingClientRect().top + 8) : 0) + barUp; if (foot !== hintFoot) { hintFoot = foot; hint.style.bottom = foot ? foot + "px" : innerWidth < 1180 ? "44px" : "18px"; } }   // (the hint keeps above the readout, however many lines that has)
+  padKeys.lock.style.borderColor = s.target ? "rgba(255,255,255,.9)" : "rgba(255,255,255,.34)";
+  if (s.lock !== padLocked) { padLocked = s.lock; padKeys.fwd.textContent = s.lock ? "LOCKED" : "ENGINES"; padKeys.fwd.style.borderColor = s.lock ? "rgba(255,190,110,.95)" : "rgba(255,255,255,.34)"; padKeys.fwd.style.color = s.lock ? "rgba(255,205,140,1)" : "rgba(255,255,255,.8)"; }
+  // the hint: whatever key is of use now (see promptNow), if any
+  if (s.mode === "manual" || s.mode === "pilot" || s.mode === "cruise") { flown += 0.2; if (!s.on) aloft += 0.2; }   // (aloft: how long the visitor has had it OFF THE GROUND, all told: the phone's WARP button waits for that, not for the first touch — one who touches a control and stands looking at the sunset is not offered the drive)
+  let [id, said] = promptNow();
+  if (id && id !== "fly" && id !== "lift") { promptFor[id] = (promptFor[id] || 0) + 0.2; if (promptFor[id] > 24) said = ""; }
+  if (quiet) said = "";
+  if (said !== promptShown) { promptShown = said; if (said) hint.textContent = !touchy && innerWidth < 760 ? said.replace(/   \u00b7   /g, "\n") : said; }   // (a narrow window: each key on a line of its own)
+  const shown = said ? 0.86 : 0;
+  if (shown !== hintShown) { hintShown = shown; hint.style.opacity = String(shown); }
+  // the title: there until the controls are taken; and what the page is waiting for, while it waits
+  const wait = loading ? "LOADING THE EARTH" : "";
+  if (wait !== titleWait) { titleWait = wait; titleEl.lastChild.textContent = wait; }
+  const tOn = !s.touched && !debugEl;
+  if (tOn !== titleOn) { titleOn = tOn; titleEl.style.opacity = tOn ? "1" : "0"; }
+  if (titleOn && titleEl.top !== barFoot) { titleEl.top = barFoot; titleEl.style.top = (barFoot + 18) + "px"; titleEl.style.left = touchy ? "14px" : "22px"; }
+}
+// For tests: put the ship somewhere, moving some way, nose some way (or along its motion). The place is in the
+// system's axes, as it is now; in the planet's air the motion given is through the air, which turns with the planet.
+function put(pos, vel, nose, top){
+  const up = top || norm(pos), f = norm(nose || vel), r = norm(cross(up, f));
+  s.pos = pos.slice(); AW = planet; s.vel = len(pos) < PLANET_R + 12 ? add(vel, windAt(pos), 1) : vel.slice(); s.ax = [r, cross(f, r), f]; s.rate = [0, 0, 0];   // (in the planet's air, vel is its motion through the air)
+  s.mode = "manual"; s.touched = true; s.thr = 0; s.pilot = null; s.drive = 1; s.warp = false; s.held = false; s.on = null; s.acc = 0; s.barrel = null; s.rolled = 0; s.drop = 0; s.idle = 0; s.away = false; s.lock = false; s.boom = null; s.hold = null; s.holdA = 0; s.free = false; s.pitched = false; s.arrived = null; s.cruise = false; s.seenTop = -9; s.stay = false;
+  gravity(s.pos, s.g); airNow(); s.v = len(vel);
+  camAx = s.ax.map(a => a.slice()); camYaw = 0; trailLive = 0; s.stood = false; washHere();
+}
+// ?eclipse=moon: once the Moon's real ground is in, the ship is stood on the Moon where the Earth is low over the horizon — on the most level ground there is round that ring of places — its nose to the Earth: to watch the sun go behind the Earth, and the ground, the ship and the Earth's edge turn red. (It stands there as long as it is left.)
+// ?transit=mercury, ?eclipse=venus: the ship is stood on the ground — or set down on the sea — where the planet's
+// shadow will pass straight over, level, its nose to where the sun will then be, EVENT_UP high: at the next time the
+// planet is in line with the sun and the Earth (or one of the five after it: the first with a clear view of the sun),
+// and of the two such places the evening one, so that the day is seen to fail. The Earth turns fast — the sun crosses
+// a quarter of the sky in the time Venus takes over it — so the clock is set a little short of that with the sun
+// still high, out of sight over the nose: the day dims, and the sun comes down into view with Mercury a dark disc
+// on its face (a quarter of its light gone), or wholly hidden by Venus, twice its width — a black disc with the
+// corona round it — and sets so.
+// ?eclipse=mars: the ship is put before Mars, on the side the sun and the Earth are but a little to one side of the
+// line to them (out of the Earth's shadow itself), six of its radii off and at rest beside it, a little short of the
+// time Mars goes into the Earth's shadow: to watch it darken and turn red.
+if (WATCH2) { const go = () => {
+  const b = PLANETS.find(p => p.name === WATCH2);
+  if (!real || (typeof loading !== "undefined" && loading) || !b) return setTimeout(go, 100);
+  if (WATCH2 === "mars") {
+    const mid = b.lineUp(s.t + 120); s.t = mid - 95; setMoon(s.t);
+    const toE = norm(sub(planet.pos, b.pos)), side = norm(cross(b.north, toE)), from = norm(add(toE.map(v => v * 0.9), side, 0.44)), at = add(b.pos, from, 6 * b.R);
+    put(at, b.vel.slice(), from.map(v => -v), b.north); lock(b);
+    return;
+  }
+  const EVENT_UP = 0.38, high0 = Math.sin(EVENT_UP), round = 6.283185307 / Math.abs(b.rate);
+  const under = t => { setMoon(t); const d = norm(sub(b.pos, sun.pos)), q = dot(b.pos, d), in2 = q * q - dot(b.pos, b.pos) + PLANET_R * PLANET_R; return in2 < 0 ? null : add(b.pos, d, -q - Math.sqrt(in2)); };   // where its shadow's axis meets the Earth at a time, if it does (the worlds are set to that time: and to the time chosen, below)
+  let best = null; const now = s.t;
+  for (let k = 0; k < 14 && !(best && best.shut < 0.035); k++) for (const side of [-1, 1]) {
+    const mid = b.lineUp(now + 120) + k * round; let near = 0, far = 0;
+    if (shadeOwner(mid, false) !== b) continue;       // (a line-up that meets a pass of the Moon's shadow goes without its own: not that one — see shadeOwner)
+    for (let m = 1; m < 300 && under(mid + side * m); m++) far = m;   // how long from the middle its axis is on the Earth at all
+    for (let i = 0; i < 24; i++) { const m = (near + far) / 2, at = under(mid + side * m); if (at && dot(norm(at), norm(sub(sun.pos, at))) > high0) near = m; else far = m; }
+    const when = mid + side * near, hit = under(when); if (!hit) continue;
+    const up = norm(hit), toSun = norm(sub(sun.pos, hit)), flat = norm(add(toSun, up, -dot(toSun, up))), across = cross(up, flat), g = groundR(planet, up), place = into(planet, up);
+    let shut = g > PLANET_R + 0.01 ? 0.03 : 0;
+    for (const yaw of [-0.14, 0, 0.14]) for (let d = 0.4; d < 60; d *= 1.5) {
+      const way = norm(add(flat, across, yaw)), to = norm(add(up.map(v => v * Math.cos(d / PLANET_R)), way, Math.sin(d / PLANET_R))), line = norm(sub(to.map(v => v * groundR(planet, to)), up.map(v => v * (g + 0.15))));
+      shut = Math.max(shut, dot(line, up) + (g > PLANET_R + 0.01 ? 0.03 : 0));
+    }
+    const ahead = into(planet, flat); setMoon(when - 12);
+    const was = outof(planet, place), morning = dot(was, norm(sub(sun.pos, was.map(v => v * PLANET_R)))) < high0;   // (was the sun lower there a little earlier? then it is morning there)
+    if (!best || shut + (morning ? 1 : 0) < best.shut) best = { shut: shut + (morning ? 1 : 0), when, place, ahead };
+  }
+  if (!best) { setMoon(now); return; }
+  s.t = best.when - (WATCH2 === "venus" ? 40 : 16); setMoon(s.t);
+  const up = outof(planet, best.place), nose = outof(planet, best.ahead), at = up.map(v => v * (groundR(planet, up) + REST));
+  put(at, [0, 0, 0], nose, up); s.stay = true;
+}; go(); }
+if (WATCH === "moon") { const go = () => {
+  if (!real || (typeof loading !== "undefined" && loading)) return setTimeout(go, 100);
+  const e = norm(moon.pos).map(v => -v), t = norm(cross(e, MOON_N)), q = cross(e, t), high = u => groundR(moon, norm(u)), was = u => { const p = into(moon, norm(u)); return groundR(moon, norm(u)) + terra.moon.height(p[0], p[1], -p[2]) * (MOON_WAS - MOON_TALL) * MOON_R / 1737400; }; let up = t, least = 1e9;   // (was: the ground with its measured part as tall as it stood at MOON_WAS, by which the smoothest place is chosen: the same place whatever MOON_TALL is, so the eclipse is watched from where it always was)
+  for (let k = 0; k < 48; k++) { const a = k * 0.1309, u = norm(add(add(t.map(v => v * Math.cos(a)), q, Math.sin(a)), e, 0.25)), g = was(u), rough = Math.abs(was(add(u, t, 0.03)) - g) + Math.abs(was(add(u, q, 0.03)) - g) + Math.abs(was(add(u, e, 0.03)) - g) + Math.abs(was(add(u, e, -0.03)) - g); if (rough < least) { least = rough; up = u; } }
+  const at = add(moon.pos, up, high(up) + REST); put(at, add(moon.vel, cross(moon.spin, sub(at, moon.pos)), 1), norm(add(e, up, -dot(e, up))), up); s.stay = true;   // (stood there to watch: left standing till a control is touched — the Moon flies low as the Earth does now, and a ship left standing on such a world is otherwise taken up again)
+}; go(); }
+// ?eclipse=sun: the ship is carried along with the Moon's shadow. The flight's cruise (where the page has it) flies
+// level at one speed through the air, and the air turns with the Earth: the ship is aimed for that. At the middle of
+// the eclipse it is to be where the shadow's spot is, going the spot's way; from there its flight is followed back
+// to now, and it is put where that says, going as that says.
+// Left alone it is then in the full shadow for some 28 seconds: it sets out before its dawn, meets a sun already
+// bitten as it rises, and comes out toward its dusk. (First the Moon's Earthward ground is built, which otherwise
+// waits its turn behind all the Earth's that such a flight comes to — and the Moon is the black disc before the sun.)
+//
+// ?eclipse=corona: the ship is stood on the ground — or set down on the sea — in the middle of the shadow's path, level,
+// its nose to the sun, at a place where the sun will be CORONA_UP high as the shadow's axis crosses it: low enough
+// to be in the picture from a ship standing level. There, 18 seconds on, the Moon comes over the sun, the day goes
+// to twilight, and for two seconds the sun is a black disc with its corona round it. (Two seconds is all a place on
+// the ground gets, anywhere: the long darkness is the flight's, ?eclipse=sun.) Such a place may have a mountain
+// before the sun: so the places of this eclipse and of the seven after it are looked at, the morning one and the
+// evening one of each, and the first with a clear view is taken — the game's clock is set on to that eclipse, which
+// is as real as the first; the Earth has only turned to another face under it.
+const CORONA_UP = 0.25;
+if (WATCH === "sun" || WATCH === "corona") { const go = () => {
+  if (!real || (typeof loading !== "undefined" && loading)) return setTimeout(go, 100);
+  const part = pieces.find(p => p.b === moon && p.far === undefined && p.mid[0] > -3);
+  if (part && real === 1) { const c = buildGround(moon, part.x0, part.z0, NM); if (c) c.hts = c.ds = c.who = null; part.far = c; return setTimeout(go, 0); }
+  if (WATCH === "corona") {
+    const round = 6.283185307 / MOON_W, noon = (1.570796 - MOON_AT) / MOON_W, high0 = Math.sin(CORONA_UP);
+    const under = t => { setMoon(t); const d = norm(sub(moon.pos, sun.pos)), b = dot(moon.pos, d); return add(moon.pos, d, -b - Math.sqrt(b * b - dot(moon.pos, moon.pos) + PLANET_R * PLANET_R)); };   // where the shadow's axis meets the Earth at a time (the worlds are set to that time: and to the time chosen, below)
+    let best = null;
+    for (let k = 0; k < 8 && !(best && best.shut < 0.035); k++) for (const side of [-1, 1]) {   // this eclipse and the seven after it, each in its morning and its evening: the first with a clear view of the sun
+      let near = 12, far = 15.5;                       // how long from the middle of the eclipse the axis is where the sun stands that high: found by halving
+      for (let i = 0; i < 24; i++) { const m = (near + far) / 2, at = under(noon + k * round + side * m); if (dot(norm(at), norm(sub(sun.pos, at))) > high0) near = m; else far = m; }
+      const when = noon + k * round + side * near, hit = under(when), up = norm(hit), toSun = norm(sub(sun.pos, hit)), flat = norm(add(toSun, up, -dot(toSun, up))), across = cross(up, flat), g = groundR(planet, up);
+      let shut = g > PLANET_R + 0.01 ? 0.03 : 0;       // how high the ground stands before the sun, seen from there (and a little against land, for its trees)
+      for (const yaw of [-0.14, 0, 0.14]) for (let d = 0.4; d < 60; d *= 1.5) {
+        const way = norm(add(flat, across, yaw)), to = norm(add(up.map(v => v * Math.cos(d / PLANET_R)), way, Math.sin(d / PLANET_R))), line = norm(sub(to.map(v => v * groundR(planet, to)), up.map(v => v * (g + 0.15))));
+        shut = Math.max(shut, dot(line, up) + (g > PLANET_R + 0.01 ? 0.03 : 0));
+      }
+      if (!best || shut < best.shut) best = { shut, when, place: into(planet, up), ahead: into(planet, flat) };   // (the place, and the way to the sun from it, as the turning Earth has them then)
+    }
+    s.t = best.when - 18; setMoon(s.t);                // the clock is set 18 seconds short of the shadow's coming there, as the sun rises or before it sets…
+    const up = outof(planet, best.place), nose = outof(planet, best.ahead), at = up.map(v => v * (groundR(planet, up) + REST));   // (…and that place is here now)
+    put(at, [0, 0, 0], nose, up); s.stay = true;      // (at rest in the air there, which is at rest on the ground. stay: it is not to be taken and flown on for being left alone, as a ship left in the air is)
+    return;
+  }
+  const H = 3, V = 4.7, mid = (1.570796 - MOON_AT) / MOON_W, r = PLANET_R + H;
+  const spot = t => {                                 // where the shadow's axis meets that height at a time
+    const a = MOON_AT + MOON_W * t, m = add(MOON_E1.map(x => x * moon.far * Math.cos(a)), MOON_E2, moon.far * Math.sin(a)), d = norm(sub(m, sun.pos)), b = dot(m, d);
+    return add(m, d, -b - Math.sqrt(b * b - dot(m, m) + r * r));
+  };
+  // (Measured, such a flight keeps to one great circle in the system's fixed axes, the air's turning only speeding
+  // or slowing it along that and setting its nose a little across it. The spot keeps to a great circle too, the one
+  // the Moon's orbit cuts in the Earth: so the ship is put on that one, to be at its middle when the spot is.)
+  const u = norm(spot(mid)), ahead = sub(spot(mid + 0.05), spot(mid)), v = norm(add(ahead, u, -dot(ahead, u))), n = cross(u, v);
+  const flown = t => {                                // where such a flight is at a time, and its velocity through the air there: followed from the middle of the eclipse, back or on
+    let phi = 0, at, way, wind, fast;
+    for (let k = Math.round(Math.abs(t - mid) / 0.02), h = t < mid ? -0.02 : 0.02; ; k--) {
+      at = add(u.map(x => x * r * Math.cos(phi)), v, r * Math.sin(phi)); way = add(u.map(x => -x * Math.sin(phi)), v, Math.cos(phi)); wind = windAt(at);
+      fast = dot(wind, way) + Math.sqrt(Math.max(V * V - dot(wind, n) * dot(wind, n), 0));   // its speed along the circle: its own, less what goes to holding against the air's drift across it, and the air's own along it
+      if (k <= 0) break;
+      phi += fast / r * h;
+    }
+    return [at, add(way.map(x => x * fast), wind, -1)];
+  };
+  const [at, vel] = flown(s.t);
+  put(at, vel, norm(vel), norm(at));
+  if (typeof setCruise !== "function") return;
+  setCruise(true, { height: H, speed: V });
+  const trim = setInterval(() => {                    // (ground that rises under it slows it: its speed is trimmed to keep it to its place on that flight)
+    if (s.mode !== "cruise" || s.t > mid + 16) return clearInterval(trim);
+    const [due, going] = flown(s.t);
+    setCruise(true, { height: H, speed: clamp(V + 0.5 * dot(sub(due, s.pos), norm(going)), 3.6, 6) });
+  }, 300);
+}; go(); }
+// The rest of the page's own files come after it has begun, so that nothing waits on them (and a page that does not
+// fly never asks for them): the sun's look now, the worlds' real ground once the first frame is drawn.
+const fetchScript = src => new Promise((done, fail) => { const el = document.createElement("script"); el.src = src; el.async = true; el.onload = done; el.onerror = fail; document.head.appendChild(el); });
+fetchScript(SCRIPT_DIR + "drive.js").then(() => setTimeout(driveInit, 0)).catch(() => {});   // (what is seen of the autopilot's deep-space drive: small)
+fetchScript(SCRIPT_DIR + "heat.js").then(() => setTimeout(heatInit, 0)).catch(() => {});   // (what the sun's heat does to the ship: small, and wanted only near the sun)
+if (!/[?&]planets=0\b/.test(location.search)) fetchScript(SCRIPT_DIR + "planets.js").then(() => setTimeout(adoptPlanets, 0)).catch(() => {});   // (the other planets: what they are, and their look from far off — a small file; their real ground is sent for only when one of them is locked on to or come to. ?planets=0 in the page's address: none of them, for tests — every flight is then, to the last digit, what it was before there were any)
+fetchScript(SCRIPT_DIR + "sun.js").then(() => setTimeout(sunInit, 0)).catch(() => {});   // (its shaders and its texture are made as it arrives — some 40 ms, once — not in the middle of a frame)
+// The Earth's and the Moon's real ground, from /terrain.js and /terrain/*.bin. Data: NOAA NCEI ETOPO 2022 (CC0); NASA MODIS land cover and
+// greenness via GIBS (CC0); NASA Scientific Visualization Studio CGI Moon Kit, from LRO LOLA and LROC (public domain). terrain.js gives the full credits.
+function realWorlds(){
+  if (real === 2) return;                             // (too late: the page has begun over the stand-in, and stays on it)
+  const T = window.terrain, pic = (unit, g) => {
+    const tex = gl.createTexture(); gl.activeTexture(gl.TEXTURE0 + unit); gl.bindTexture(gl.TEXTURE_2D, tex);
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, g.w, g.h, 0, gl.RGBA, gl.UNSIGNED_BYTE, g.data);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR); gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE); gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+    gl.activeTexture(gl.TEXTURE0);
+  };
+  pic(5, T.earth.grids.rgba); pic(6, T.moon.grids.rgba);   // (units 5 and 6 are theirs for good: nothing else binds there)
+  terra = T; real = 1;
+}
+fetchScript(SCRIPT_DIR + "terrain.js").then(() => window.terrain.load()).then(realWorlds).catch(() => { real = 2; });   // (asked for at once: the page does not begin until it has come — see stillLoading)
+// …and with it /airless.js, the Moon's small craters (see tendMoon). It is asked for now, not after the first frame,
+// so that it is in before the page begins: what it adds to the Moon must never arrive under a ship already
+// standing there. It is small, and nothing waits on it: if it has not come by the time the page begins, or does not
+// come at all, the Moon is as it was without it, for this visit.
+fetchScript(SCRIPT_DIR + "airless.js").catch(() => {});
+requestAnimationFrame(() => requestAnimationFrame(() => {
+  // …and the lights of the sky: the aurora, and the real stars (which fetch their own data; until that is in, and
+  // wherever the page has no star map, the sky draws its own).
+  // (The star map is asked for only where the page says it has one — its canvas marked data-stars — or is asked
+  // for it by ?stars: a page without the files is not made to look for them.)
+  if (sky.cv.hasAttribute("data-stars") || /[?&]stars\b/.test(location.search))
+    fetchScript(SCRIPT_DIR + "stars.js").then(() => setTimeout(() => { starsInit(); if (starsOk) window.starsFx.load(); }, 0)).catch(() => {});
+  fetchScript(SCRIPT_DIR + "aurora.js").then(() => setTimeout(auroraInit, 0)).catch(() => {});
+  fetchScript(SCRIPT_DIR + "earth-fx.js").then(() => setTimeout(earthFxInit, 0)).catch(() => {});   // what moves in its air (see earthFxInit)
+  fetchScript(SCRIPT_DIR + "earth-life.js").catch(() => {});       // the Earth's life: what its ground's shaders are given (see drawPlanet)
+}));
+sky.sea = SEA; sky.radius = PLANET_R;
+// (the last few are for tests: the worlds, the ground under a place, and putting the ship somewhere)
+sky.pilot = { step, draw, drawWorld, behind, meadow: (r, q) => meadowAt(r === null ? null : q || into(planet, s.pos), r), awayFor: sec => { owed += sec; }, pageSeen, comeBack, loading: () => loading, loadedAt: () => loadedAt, used, cruise: (on, ask) => setCruise(on, ask), view: v => { if (v) setView(v); return cruiseView; }, moonAir: (a, w) => { MOON_AIR = a; MOON_WARM = w; }, moonCraters: on => { if (moonClose) moonProg = on ? moonClose : moonPlain; return !!moonClose; }, landShadows: on => { landShadows = on ? 1 : 0; return landShadows; }, moonNow: () => { tendMoon(0, true); return !!moon.fx; }, fine: () => ({ R: fineR.slice(), drawn: fineSeen.map(a => a.length), built: fineTiles.map(m => m.size), ms: fineMs }), sky: { pole: POLE, ecliptic: ECLIPTIC, moonNorth: MOON_N, starP, auroraP, seen: () => [cam.starFx, starP.show, auroraSeen, cam.behind] }, state: s, planet, moon, sun, groundR, gravity, reset, put, lock, engage, standoff, worldAt, onScreen, pieces, moonLand, marks: { mark, hail, chips, dial, cue, way, back }, asked: () => [want.slice(), turn.slice()], CRASH, AWAY, limits: { land: CRASH.land, sea: CRASH.sea, wing: WING_V }, sunTo: d => { const l = Math.hypot(d[0], d[1], d[2]); for (let i = 0; i < 3; i++) { SUN_DIR[i] = d[i] / l; sun.pos[i] = SUN_DIR[i] * sun.far; SUN_G[i] = sun.pos[i] * sun.mu / (sun.far * sun.far * sun.far); } }, ready: () => real, toGlobe: (x, z, out) => onGlobe(planet, x, SEA, z, out || [0, 0, 0]), features: { craters, rilles, rockIn }, sphereOf, REST, reach: { moon: MOON_REACH, moonHold: MOON_HOLD, planetHold: PLANET_HOLD, sunHold: SUN_HOLD }, into, outof, hailed: () => hailing, look: a => { camSide = a; }, bank: () => bankNow(), route: { at: (phi, out) => { const q = outof(planet, routeAt(phi, out)); out[0] = q[0]; out[1] = q[1]; out[2] = q[2]; return out; }, sun: SUN_DIR, get ring(){ return [outof(planet, routeAt(0, [0, 0, 0])), outof(planet, routeAt(1.5707963, [0, 0, 0]))].map(v => norm(sub(v, POLE.map(x => x * dot(v, POLE))))); }, station: STATION, pole: POLE, lat: LAT, day: DAY, pace: PACE }, toEarth: v => into(planet, v), fromEarth: v => outof(planet, v), windAt, cam: () => ({ pos: camPos, view: camView, near: nearPlane, far: farPlane }) };
+// With ?at=moon in the page's address the ship begins in a low orbit round the Moon, 1.2 over its datum, from pole
+// to pole along the line of early morning (or late evening, whichever the Earth's side has): over ground on which
+// the sun stands twelve degrees up at the most, so every rim and stone throws a shadow. (Half of each round, some
+// twenty seconds, is over the night side.) It begins there again after it is destroyed.
+if (/[?&]at=moon\b/.test(location.search)) {
+  const atMoon = () => {
+    const sd = norm(sub(sun.pos, moon.pos)), k = norm(cross(MOON_N, sd)), side = dot(k, sub(planet.pos, moon.pos)) > 0 ? 0.978 : -0.978, u0 = norm(add(k.map(v => v * side), sd, 0.208));
+    const r = moon.R + 1.2, up = norm(add(u0.map(v => v * 0.259), MOON_N, -0.966)), fwd = norm(add(u0.map(v => v * 0.966), MOON_N, 0.259));   // (from 75 degrees south, northward: the lit half of the round is all before it)
+    put(add(moon.pos, up, r), add(moon.vel, fwd, Math.sqrt(moon.mu / r)), fwd, up);
+    setCruise(true);                                   // (the Moon flies low as the Earth does: 1.2 up is in its flight air, where a ship left alone slows and settles — so it begins in cruise, which keeps to the morning line for as long as it is left)
+  }, was = onReset;
+  onReset = () => { if (was) was(); atMoon(); };
+  atMoon();
+}
+// With ?at=coast in the page's address (or another of the places /earth-fx.js knows: it lists them) the ship begins
+// somewhere that file has a thing to show, at an hour that shows it — the Earth is turned to that hour — cruising
+// toward it, or (for a storm) stood on the ground before it.
+{ const q = new URLSearchParams(location.search), at = q.get("at");
+  if (at && at !== "sun") { const go = () => {
+    if (loading || fxOk === null) return void setTimeout(go, 150);
+    let v = null; try { v = fxOk && window.earthFx.start(at, into(planet, norm(sun.pos)), q.get(at)); } catch (e) {}
+    if (!v) return;
+    if (v.turn) { earthAt += v.turn; setMoon(s.t); }
+    if (v.stand) {                                   // (stood on the ground there — or set down on the sea — at rest, its nose where it is told: and left there until a control is touched)
+      const up = norm(outof(planet, v.pos)); put(up.map(x => x * (groundR(planet, up) + REST)), [0, 0, 0], outof(planet, v.nose), up); s.stay = true;
+    } else { put(outof(planet, v.pos), outof(planet, v.nose).map(x => x * v.speed)); setCruise(true, v.cruise); }
+  }; go(); } }
+// With ?at=sun in the page's address the ship begins in a low orbit round the sun, not over the Earth, and begins
+// there again after it is destroyed: for trying what the sun's heat does (see /heat.js) without the flight out.
+if (/[?&]at=sun\b/.test(location.search)) {
+  const atSun = () => { const d = norm(sub(planet.pos, sun.pos)), t = norm(cross(d, POLE)), r = sun.R + 25; put(add(sun.pos, d, r), t.map(v => v * Math.sqrt(sun.mu / r)), t, d); }, was = onReset;
+  onReset = () => { if (was) was(); atSun(); };
+  atSun();
+}
+// ?at=mercury, ?at=venus, ?at=mars: the same at one of the other planets, once /planets.js has brought them (see
+// adoptPlanets) — in the orbit the autopilot would have left it in, over the planet's day side; and its real ground
+// is sent for at once.
+// …and ?at=jezero, ?at=gale: on Mars, standing beside the rover that is there (see /planets-rovers.js), in its
+// daylight (&sun=8: the sun that many degrees up, not 32), facing it — once Mars's heights have come.
+const AT_ROVER = (/[?&]at=(jezero|gale)\b/.exec(location.search) || [])[1];
+const AT_PLANET = AT_ROVER ? "mars" : (/[?&]at=(mercury|venus|mars|phobos|deimos)\b/.exec(location.search) || [])[1];
+function atRover(b, tries){
+  if (!b.rover || !b.terra) { if ((tries || 0) < 400) setTimeout(() => atRover(b, (tries || 0) + 1), 50); return; }   // (its file, or its heights, have not come yet)
+  const v = b.rover(AT_ROVER);
+  if (!v) return;
+  b.solid = true;                                      // (as atVent: its real ground from now)
+  const want = Math.sin((+(/[?&]sun=([0-9.]+)/.exec(location.search) || [])[1] || 32) * Math.PI / 180);
+  let best = s.t, most = -9;                           // the sun that high over it, and climbing: the nearest such time ahead, within one of its days
+  for (let k = 0, was = -2; k < 180; k++) { const t = s.t + k * 2; b.move(t); const up = dot(norm(outof(b, v.at)), norm(sub(sun.pos, b.pos))), good = -Math.abs(up - want) - (up < was ? 0.5 : 0); was = up; if (k && good > most) { most = good; best = t; } }
+  s.t = best; setMoon(s.t);
+  const up = norm(outof(b, v.at)), toS = norm(sub(sun.pos, b.pos)), sunward = norm(add(toS, up, -dot(toS, up))), side = cross(up, sunward), rr = groundR(b, up);
+  let from = up, off = sunward, least = 9;             // a little way off it, round from the side the sun is on (so that it is seen lit, its shadow falling across the view): of a few such places, the one most nearly level with it
+  for (const a of [0.96, -0.96, 0.44, -0.44, 1.57, -1.57]) { const d = add(sunward.map(x => x * Math.cos(a)), side, Math.sin(a)), f = norm(add(up.map(x => x * rr), d, 0.33)), tall = Math.abs(groundR(b, f) - rr) + 0.004 * Math.abs(a); if (tall < least) { least = tall; from = f; off = d; } }
+  const rel = from.map(x => x * (groundR(b, from) + REST + 0.002)), there = add(up.map(x => x * rr), cross(up, off), 0.07), way = norm(sub(there, from.map(x => x * dot(there, from))));   // (its nose a little to one side of it: the ship is not between the camera and its tracks)
+  put(add(b.pos, rel, 1), add(b.vel, cross(b.spin, rel), 1), way, from); s.stay = true;   // (standing, facing it: left there till a control is touched)
+}
+// …and with &volcano=maat (sif, idunn; or one that sleeps: ozza, sapas, gula, theia, rhea…) beside ?at=venus: low
+// beside that volcano, in its daylight (the clock is put on to when the sun is well up there), standing beside it
+// with its summit and its plume ahead — once the planet's heights have come to say where its summit is.
+const AT_VENT = (/[?&]volcano=([a-z]+)\b/.exec(location.search) || [])[1], AT_VENT_SUN = /[?&]night\b/.test(location.search) ? -0.60 : 0.80;   // (…&night: by night there — the sun well down, where without it the link opens with the sun well up)
+function atVent(b, tries){
+  const v = b.vent(AT_VENT);
+  if (v === undefined) { if ((tries || 0) < 400) setTimeout(() => atVent(b, (tries || 0) + 1), 50); return; }   // (its heights have not come yet)
+  if (!v) return;
+  b.solid = true;                                      // (its heights are there, and the ship is about to be put over them: its real ground from now — see tendPlanets, which would not make it so under a ship already this low)
+  let best = s.t, most = -9;                           // the sun well up over it: the nearest such time ahead, within one of its days
+  for (let k = 0; k < 140; k++) { const t = s.t + k * 20; b.move(t); const up = dot(norm(outof(b, v.at)), norm(sub(sun.pos, b.pos))), good = -Math.abs(up - AT_VENT_SUN); if (good > most) { most = good; best = t; } if (Math.abs(up - AT_VENT_SUN) < 0.06) break; }
+  s.t = best; setMoon(s.t);
+  const up = norm(outof(b, v.at)), wind = norm(outof(b, v.wind)), side = v.from ? norm(outof(b, v.from)) : cross(up, wind);   // (v.from: the side its lava runs down, where it has any; v.off: how far off to stand, where the ground file says)
+  const from = norm(add(add(up.map(x => x * (b.R + v.h)), side, v.off || 2.6 + 1.1 * v.h), wind, v.from ? 0 : -0.5));   // (across the wind from its summit and a little upwind: far enough off, the taller it is, that the summit and the foot of its plume are in the picture)
+  const rel = from.map(x => x * (groundR(b, from) + REST + 0.002)), top = up.map(x => x * (b.R + v.h)), way = norm(sub(top, from.map(x => x * dot(top, from))));
+  put(add(b.pos, rel, 1), add(b.vel, cross(b.spin, rel), 1), way, from); s.stay = true;   // (standing, facing the summit: left there till a control is touched)
+}
+function atPlanet(again){
+  const b = PLANETS.find(w => w.name === AT_PLANET);
+  if (!b) { const m = PLANETS.find(w => w.name === "mars"); if (m && /phobos|deimos/.test(AT_PLANET)) m.wake(); return; }   // (one of Mars's moons: sent for with Mars's data — see tendPlanets)
+  if (b.of) {                                        // (a moon: at rest at its station, when it is over its planet's noon — the ship beyond it, a little behind it on its track and north, looking back past it at the planet)
+    for (let k = 0; k < 900; k++) { const t = s.t + k * 0.5; b.move(t); if (dot(norm(sub(b.pos, b.of.pos)), norm(sub(sun.pos, b.of.pos))) > 0.92) { s.t = t; break; } }
+    setMoon(s.t);
+    const out = norm(sub(b.pos, b.of.pos)), back = norm(sub(b.of.vel, b.vel)), n = norm(b.spin).map(v => -v), d = norm(add(add(out, back, 0.5), n, 0.3)), r = standoff(b), side = norm(cross(n, d));
+    put(add(b.pos, d, r), b.vel.slice(), norm(add(add(d.map(v => -v), n, -0.24), side, 0.20)), n);
+    if (!again) { const was = onReset; onReset = () => { if (was) was(); atPlanet(true); }; }
+    return;
+  }
+  // (over its afternoon, the sun a quarter of the way up, going round against the planet's turning — toward its noon
+  // and on over its morning: so that the way ahead is in the light, and a cruise begun from here has the whole day
+  // before it, for as long as may be)
+  const n = norm(b.spin), toS = norm(sub(sun.pos, b.pos)), noon = norm(add(toS, n, -dot(toS, n))), e = cross(n, noon), A = b.dawn || 1.15, d = add(noon.map(v => v * Math.cos(A)), e, Math.sin(A)), r = standoff(b);
+  const t = add(noon.map(v => v * Math.sin(A)), e, -Math.cos(A));
+  put(add(b.pos, d, r), add(b.vel, t, Math.sqrt(b.mu / r)), t, d);
+  if (b.wake) b.wake();
+  if (AT_VENT && b.vent) atVent(b);                   // (…and again whenever the page begins again: it was taken once only, and anything that put the ship elsewhere afterwards undid it)
+  if (AT_ROVER && !again) atRover(b);
+  if (!again) { const was = onReset; onReset = () => { if (was) was(); atPlanet(true); }; }
+}
+// ?at=apollo11 (12, 14, 15, 16, 17): on the Moon, standing beside the lander that is there (see /moon-apollo.js), the
+// sun as high as it stood while its crew was out (&sun=8: that many degrees) and climbing, facing the lander with
+// its flag beside it — once the Moon's real ground, its craters and that file have come.
+const AT_APOLLO = (/[?&]at=(apollo1[124567])\b/.exec(location.search) || [])[1];
+function atApollo(tries){
+  const again = () => { if ((tries || 0) < 600) setTimeout(() => atApollo((tries || 0) + 1), 50); };
+  if (real !== 1 || loading) return again();
+  if (!window.airless && (tries || 0) < 200) return again();   // (the file its craters are made by: a moment after the page)
+  tendMoon(0, true);                                   // (its craters are ground: all of them now, as at a page that begins on the Moon)
+  const v = moon.site ? moon.site(AT_APOLLO) : undefined;
+  if (v === undefined) return again();                 // (the file has not come yet)
+  if (!v) return;
+  const want = Math.sin((+(/[?&]sun=([0-9.]+)/.exec(location.search) || [])[1] || v.sun) * Math.PI / 180), round = 2 * Math.PI / MOON_W;
+  const high = t => { setMoon(t); return dot(norm(outof(moon, v.at)), norm(sub(sun.pos, moon.pos))); };
+  let best = s.t, most = -9;                           // the sun that high over it, and climbing: the nearest such time ahead, within one round of the Moon — found coarsely, then finely
+  for (let k = 1, was = high(s.t); k <= 360; k++) { const t = s.t + k * round / 360, up = high(t), good = -Math.abs(up - want) - (up < was ? 0.5 : 0); was = up; if (good > most) { most = good; best = t; } }
+  for (let k = -20, t0 = best; k <= 20; k++) { const t = t0 + k * round / 7200, good = -Math.abs(high(t) - want); if (t > s.t && good > most) { most = good; best = t; } }
+  s.t = best; setMoon(s.t);
+  // Where it stands: 0.45 or so from the middle of the line between the lander and its flag, square off that line on the
+  // side the sun is on, its nose to a point on that line a little past the flag. So in the picture the lander stands
+  // whole to one side of the ship with its flag between them, both clear of the ship and above its wing; the sun is
+  // over the camera's shoulder, and the shadows run away across the view.
+  const up = norm(outof(moon, v.at)), toS = norm(sub(sun.pos, moon.pos)), sunward = norm(add(toS, up, -dot(toS, up)));
+  const reach = outof(moon, sub(v.flag, v.at)), along = norm(add(reach, up, -dot(reach, up)));
+  let off = cross(up, along); if (dot(off, sunward) < 0) off = off.map(x => -x);
+  const foot = up.map(x => x * moon.R), past = norm(add(foot, reach, 1.6)), steep = u => { const g = groundR(moon, u); return Math.hypot(groundR(moon, norm(add(u, off, 0.1 / moon.R))) - g, groundR(moon, norm(add(u, along, 0.1 / moon.R))) - g) / 0.1; };
+  let from = null, least = 1e9;                         // (…or a little nearer, further or to one side, where the ground there is steep: the first of these places that is nearly level, or else the most level of them — a ship stood on a slope leans, and the picture with it)
+  for (const dd of [0.45, 0.40, 0.50, 0.55]) for (const e of [0, 0.08, -0.08]) { const u = norm(add(add(add(foot, reach, 0.5), off, dd), along, e)), sl = steep(u); if (sl < least - (least < 0.07 ? 1 : 0)) { least = sl; from = u; } }
+  const rel = from.map(x => x * (groundR(moon, from) + REST + 0.002)), there = past.map(x => x * groundR(moon, past)), way = norm(sub(there, from.map(x => x * dot(there, from))));
+  put(add(moon.pos, rel, 1), add(moon.vel, cross(moon.spin, rel), 1), way, from); s.stay = true;   // (standing, moving as the ground there moves: left there till a control is touched)
+}
+if (AT_APOLLO) atApollo();
+sky.pilot.worlds = WORLDS; sky.pilot.planets = PLANETS; sky.pilot.planetAt = planetAt; sky.pilot.adoptPlanets = adoptPlanets;   // (for tests: every world, the other planets among them once they have come)
+sky.pilot.shadeOf = b => { const r = shadeOf(b); return r ? { red: r.red, seen: sunPast(b.pos, planet) } : null; };   // (for tests: one of the other planets in the Earth's shadow — how much of the red is seen on it, and the share of the sun seen from its centre)
+sky.pilot.lamp = { glsl: LAMP, tell: lampTell };   // (for the other files' shaders: the lamps' light as GLSL — u_lamp, u_lampTo, lamp(P, n) — and what sets its uniforms)
+sky.pilot.lamps = (on, now) => { if (on !== undefined) s.lamps = !!on; if (now) { lampGlow = s.lamps ? 1 : 0; lampFor = -1; } return { on: s.lamps, glow: lampGlow }; };   // (for tests: the lamps put on or out — at once, with `now` — and how far up they have come)
+sky.pilot.eclipse = () => ({ on: shade.on, seen: shade.seen, moonlit: shade.moonlit, by: shade.by === moon ? "moon" : shade.by.name });   // (for tests: the Moon's shadow on the Earth now — whether it is, the share of the sun seen from the camera — and the Moon's own light)
+sky.pilot.sunLeft = p => shade.on ? sunPast(p, shade.by) : 1;   // (for whatever else is lit by the sun over the Earth: the share of its disc the Moon leaves showing at a place — in the system's axes, as the ship's place is — 1 at once when the Moon's shadow is nowhere near)
+})();
