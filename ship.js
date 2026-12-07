@@ -346,37 +346,51 @@ let real = 0, terra = null;
 // /airless.js makes are life-size whatever it is. What was judged by eye when it was 12 and should not change with
 // it — where boulders lie, the land's shadows, the far Moon's shape and shading — is written below in terms of
 // MOON_WAS / MOON_TALL, so that it means at any scale what it meant at 12.)
-const EARTH_TALL = 40, MOON_TALL = 3, MOON_WAS = 12;
+// (The Earth's land is drawn 20 times taller than life. At 40 a range was a wall: Everest's ground stood 3.1 units,
+// sixteen times the ship's width, and the Alps 1.9; at 20 they stand 1.6 and 0.95, and a plain before them reads as
+// a plain. The heights are a grid's, 26 km to a cell, which holds no peak whole: its Everest is 6,005 m. Much of the
+// land's look was written for 40 and says what kind of place a place is, not how tall it is drawn; that is asked of
+// the ground as it stood at EARTH_WAS (earthLand.was): the distance from the shore that is made for the real land
+// out of its height (see buildGround), and how steep a place is, wherever that tells a mountain's flank from a
+// plain — where rock shows, where forest, snow, grass and trees stop, where a river or a town's lamps are hidden
+// (steepWas in the ground's shader; the plants' and the grass's own tests). A flank drawn half as steep is still a
+// flank. The small islands that were already held to a slope of their own stand as they stood, and are asked as
+// they are.)
+const EARTH_TALL = 20, EARTH_WAS = 40, MOON_TALL = 3, MOON_WAS = 12;
 const EARTH_UP = EARTH_TALL * PLANET_R / 6371008.8, MOON_UP = MOON_TALL * MOON_R / 1737400;
 // The Earth's ground at the place under p (from its centre): how high it stands over the sea, in the world's units —
 // or, under the sea, how deep (negative). The real shape, with ridges and hills of the land's own roughness added
 // where the real thing is too coarse to have them; the coast is left where it is.
 const ISLE_SLOPE = 0.6;                                // (rise over half its width, as drawn)
 const ISLE_STEEP = 1.0;                                // (and for each island of a patch: its top over how far its innermost land is from its coast, as drawn)
-function isleEase(q, one){                             // how much of the Earth's exaggeration an island patch's land is given: 1, or less for the steep ones
-  if (q.ease === undefined) { const rise = q.top * EARTH_UP, half = 0.5 * q.wtop * PLANET_R / 6371.0088; q.ease = Math.min(1, ISLE_SLOPE * half / Math.max(rise, 1e-6)); }
+function isleEase(q, one, was){                        // how much of the Earth's exaggeration an island patch's land is given: 1, or less for the steep ones (was: of the exaggeration at EARTH_WAS)
+  const up = was ? EARTH_UP * EARTH_WAS / EARTH_TALL : EARTH_UP, ease = was ? "easeWas" : "ease";
+  if (q[ease] === undefined) { const rise = q.top * up, half = 0.5 * q.wtop * PLANET_R / 6371.0088; q[ease] = Math.min(1, ISLE_SLOPE * half / Math.max(rise, 1e-6)); }
   // A patch is eased by its tallest island; a small one beside it (La Palma beside Tenerife) is as tall and a third
   // as wide, and at the patch's share would be a wedge: so each island is eased by its own shape too, where the
   // islands' file says what that is (terrain.js: markIsles).
-  if (one) { if (one.ease === undefined) one.ease = Math.min(q.ease, ISLE_STEEP * one.reach * PLANET_R / 6371.0088 / Math.max(one.top * EARTH_UP, 1e-6)); return one.ease; }
-  return q.ease;
+  if (one) { if (one[ease] === undefined) one[ease] = Math.min(q[ease], ISLE_STEEP * one.reach * PLANET_R / 6371.0088 / Math.max(one.top * up, 1e-6)); return one[ease]; }
+  return q[ease];
 }
 function earthLand(p){
   const m = terra.earth.height(p[0], p[1], -p[2]);   // (-z: see realUv)
-  if (m <= 0) return m * EARTH_UP;
+  if (m <= 0) { earthLand.was = m * EARTH_UP * EARTH_WAS / EARTH_TALL; return m * EARTH_UP; }
   // The small real islands (terrain.js: finer patches of the grid) are oceanic volcanoes, steeper than any range the
-  // coarse grid can hold: drawn 25 times too tall like the rest, the steepest would stand taller than they are wide.
+  // coarse grid can hold: drawn as many times too tall as the rest, the steepest would stand taller than they are wide.
   // So inside a patch the land is raised by less, by as much as keeps that island's mean slope to ISLE_SLOPE — eased
   // in over a cell and a half from the patch's rim, which lies in the sea, so nothing steps.
   const isle = terra.earth.hit;
   const UP = isle ? EARTH_UP * (1 + (isleEase(isle, terra.earth.isle) - 1) * Math.min(terra.earth.deep / 1.5, 1)) : EARTH_UP;
+  const UP_WAS = EARTH_UP * EARTH_WAS / EARTH_TALL * (isle ? 1 + (isleEase(isle, terra.earth.isle, true) - 1) * Math.min(terra.earth.deep / 1.5, 1) : 1);
   const l = Math.hypot(p[0], p[1], p[2]), x = p[0] / l, y = p[1] / l, z = p[2] / l;
   let rug = sstep(250, 2600, m), low = sstep(0, 150, m);
   // A lake lies level. The data has it so (Titicaca is 3,810 m from shore to shore); the roughness made up here for
-  // high ground would stand ridges a third of a unit tall in the middle of it. So where the land's cover says water
+  // high ground would stand ridges a sixth of a unit tall in the middle of it. So where the land's cover says water
   // — on ground high enough to be given any ridges at all — there is none of it.
   if (m > 250) { terra.earth.cover(p[0], p[1], -p[2]); const still = 1 - sstep(0.15, 0.85, terra.earth.weights[0]); rug *= still; low *= still; }
-  const h = m * UP * (1 + 0.5 * rug * (ridge3(x * 61, y * 61 + 3, z * 61) - 0.45)) + low * (0.036 * (vn3(x * 140, y * 140, z * 140 + 5) - 0.5) + 0.05 * rug * (vn3(x * 290 + 2, y * 290, z * 290) - 0.5));
+  const ridged = 1 + 0.5 * rug * (ridge3(x * 61, y * 61 + 3, z * 61) - 0.45), rough = low * (0.036 * (vn3(x * 140, y * 140, z * 140 + 5) - 0.5) + 0.05 * rug * (vn3(x * 290 + 2, y * 290, z * 290) - 0.5));
+  const h = m * UP * ridged + rough;
+  earthLand.was = Math.min(Math.max(m * UP_WAS * ridged + rough, 0.004), planet.top - 0.02);   // (the same place with the land EARTH_WAS times taller than life: the made roughness is of one size at any scale)
   return Math.min(Math.max(h, 0.004), planet.top - 0.02);
 }
 // Which of the made-up islands a world has room for. The real Earth has room for none: every one of them was land
@@ -1166,23 +1180,28 @@ const COUNTRY = [null, null, WILDS.fell, WILDS.taiga, WILDS.woods, WILDS.jungle,
 function buildGround(b, x0, z0, n, part){
   const cell = (b.ch || CH) / n, W = n + 3, earth = b === planet && real === 1, list = b === planet ? islesIn(x0 - cell, z0 - cell, x0 + CH + cell, z0 + CH + cell) : null;
   if (list && !list.length && !earth) return null;
-  const st = part && part.hts ? part : Object.assign(part || {}, { hts: new Float32Array(W * W), ds: new Float32Array(W * W), who: list ? new Array(W * W) : null, more: new Float32Array(W * W * 3), most: -9, j: 0 });
-  const { hts, ds, who, more } = st, p = [0, 0, 0], j1 = part ? Math.min(W, st.j + part.rows) : W;
+  const st = part && part.hts ? part : Object.assign(part || {}, { hts: new Float32Array(W * W), ds: new Float32Array(W * W), who: list ? new Array(W * W) : null, was: list ? new Float32Array(W * W) : null, more: new Float32Array(W * W * 3), most: -9, j: 0 });
+  const { hts, ds, who, was, more } = st, p = [0, 0, 0], j1 = part ? Math.min(W, st.j + part.rows) : W;
   let most = st.most;
   for (let j = st.j; j < j1; j++) for (let i = 0; i < W; i++) {
     const k = j * W + i, x = x0 + (i - 1) * cell, z = z0 + (j - 1) * cell;
     if (list) {
-      let d = list.length ? shoreOf(list, x, z) : -9, isle = d > -9 ? shore.isle : null, h = d <= 0 ? 0 : relief(isle, x, z, d);
+      let d = list.length ? shoreOf(list, x, z) : -9, isle = d > -9 ? shore.isle : null, h = d <= 0 ? 0 : relief(isle, x, z, d), stood = h;
       if (earth) {                                     // the real ground, where it stands higher than any island does; its shallows, where they are shallower
+        // (The real land has no shore to measure from, so how far "inland" a place is — which the plants, the grass's
+        // edge, the beach, the surf and the shallows all go by — is made out of its height: 0.06 and nine times the
+        // height it had with the land EARTH_WAS times taller than life, which is what those rules were written for;
+        // and at sea, fourteen times its depth at that scale. was: that height, kept for the ground's corners and
+        // the planting.)
         const g = earthLand(onGlobe(b, x, SEA, z, p));
         if (g > h) {
-          h = g; d = 0.06 + 9 * g; isle = null; more[k * 3] = -1;
+          h = g; stood = earthLand.was; d = 0.06 + 9 * stood; isle = null; more[k * 3] = -1;
           const kind = terra.earth.cover(p[0], p[1], -p[2]), wt = terra.earth.weights, warm = Math.abs(p[1]) < 0.47 * Math.hypot(p[0], p[1], p[2]);
           more[k * 3 + 1] = wt[0];                                                 // how much of a lake
           if (wt[0] < 0.3) isle = kind === 7 && warm && terra.earth.green(p[0], p[1], -p[2]) > 0.35 ? WILDS.meadow : COUNTRY[kind];
-        } else if (d <= 0) { if (d <= -9) more[k * 3] = -1; d = Math.max(d, g * 14); }   // (the sea is as far "offshore" as it is deep: 14 units of depth to the unit; and where no island is near, its bed is the real ground's to colour)
+        } else if (d <= 0) { if (d <= -9) more[k * 3] = -1; d = Math.max(d, earthLand.was * 14); }   // (the sea is as far "offshore" as it is deep: 14 units of depth to the unit, as its depth stood at EARTH_WAS; and where no island is near, its bed is the real ground's to colour)
       }
-      ds[k] = d; who[k] = isle; hts[k] = SEA + h; if (d > most) most = d;
+      ds[k] = d; who[k] = isle; hts[k] = SEA + h; was[k] = stood; if (d > most) most = d;
     }
     else if (b.land) { most = 9; hts[k] = SEA + b.land(onGlobe(b, x, SEA, z, p)); }   // (one of the other planets: its own ground — see /planets.js)
     else { most = 9; hts[k] = moonLand(onGlobe(b, x, SEA, z, p)); ds[k] = moonLand.rim; more[k * 3] = moonLand.floor; more[k * 3 + 1] = moonLand.mare; more[k * 3 + 2] = moonLand.ray; }   // (the moon: how much of a rim, and of a crater's floor, go where an island's shore and growth would)
@@ -1200,18 +1219,22 @@ function buildGround(b, x0, z0, n, part){
     return { b, grid: buf, most, hts, ds, who, W, cell, x0, z0, veg: null, vegN: 0, grass: null, grassN: 0 };
   }
   const grid = new Float32Array((n + 1) * (n + 1) * 11), smooth = b === moon && n === N && moon.fx && moonMaps ? Math.floor(x0 / PITCH + 3) : -1, tilt = [0, 0, 0];   // (the Moon's ground near the camera, once its close look is in: see moonTilt)
+  const taller = k => list && more[k * 3] < 0 && hts[k] > SEA ? Math.min(Math.max(was[k] / (hts[k] - SEA), 1), Math.max(EARTH_WAS / EARTH_TALL, 1)) : 0;   // (of the real land; 0: sea, or an island's)
   for (let j = 0, q = 0; j <= n; j++) for (let i = 0; i <= n; i++) {
     const k = (j + 1) * W + i + 1, nx = hts[k - 1] - hts[k + 1], ny = 2 * cell, nz = hts[k - W] - hts[k + W], nl = Math.hypot(nx, ny, nz);
     grid[q++] = x0 + i * cell; grid[q++] = hts[k]; grid[q++] = z0 + j * cell;
     if (smooth < 0) { grid[q++] = nx / nl; grid[q++] = ny / nl; grid[q++] = nz / nl; } else { moonTilt(smooth, x0 + i * cell - faceX(smooth), z0 + j * cell, tilt); grid[q++] = tilt[0]; grid[q++] = tilt[1]; grid[q++] = tilt[2]; }
-    // (how far inland, for the picture: near the shore the real land's is 14 times its height, as the sea's is 14 times its depth, so that it comes to nothing where the height does: see LAND_FS. The planting keeps the number as it was, in ds.)
-    grid[q++] = list && more[k * 3] < 0 && ds[k] > 0 ? ds[k] + (14 * (hts[k] - SEA) - ds[k]) * (1 - sstep(0.006, 0.03, hts[k] - SEA)) : ds[k];
+    // (how far inland, for the picture: near the shore the real land's is 14 times its height as it stood at EARTH_WAS, as the sea's is 14 times its depth, so that it comes to nothing where the height does: see LAND_FS. The planting keeps the number as it was, in ds.)
+    grid[q++] = list && more[k * 3] < 0 && ds[k] > 0 ? ds[k] + (14 * was[k] - ds[k]) * (1 - sstep(0.006, 0.03, was[k])) : ds[k];
     if (!list) { grid[q++] = more[k * 3]; grid[q++] = more[k * 3 + 1]; grid[q++] = more[k * 3 + 2]; q++; }
-    else if (more[k * 3] < 0) { grid[q++] = -1; grid[q++] = more[k * 3 + 1]; q += 2; }          // real ground: marked so (−1), and how much of a lake it is
+    else if (more[k * 3] < 0) {                        // real ground: marked so (−1), how much of a lake it is, and how many times taller it stood at EARTH_WAS than it is drawn (a corner in the sea: as the lowest land beside it)
+      let t = taller(k); if (!t) { t = Math.min(taller(k - 1) || 9, taller(k + 1) || 9, taller(k - W) || 9, taller(k + W) || 9); if (t > 8) t = EARTH_WAS / EARTH_TALL; }
+      grid[q++] = -1; grid[q++] = more[k * 3 + 1]; grid[q++] = t; q++;
+    }
     else { const g = who[k] ? who[k].growth : GROWTH[0]; grid[q++] = g[0]; grid[q++] = g[1]; grid[q++] = g[2]; grid[q++] = g[3]; }
   }
   const buf = gl.createBuffer(); gl.bindBuffer(gl.ARRAY_BUFFER, buf); gl.bufferData(gl.ARRAY_BUFFER, grid, gl.STATIC_DRAW);
-  return { b, grid: buf, most, hts, ds, who, W, cell, n, x0, z0, veg: null, vegN: 0, grass: null, grassN: 0 };
+  return { b, grid: buf, most, hts, ds, who, was, W, cell, n, x0, z0, veg: null, vegN: 0, grass: null, grassN: 0 };
 }
 // The boulders of one chunk of the moon's map: each a rough lump of twenty faces, squat and half sunk in the dust.
 // They are given to the GPU as ground is (see buildGround), so the moon's own shader lights them.
@@ -1282,8 +1305,8 @@ function buildChunk(cx, cz, cells, part){
   const c = buildGround(planet, cx * CH, cz * CH, cells, part), cell = CH / cells;   // (cell: the ground's own cell; CELL and N stay the plants' grid)
   if (c && c === part) return part;                    // (its ground is not all built yet)
   if (!c) return { grid: null };
-  const { hts, ds, who, W, x0, z0 } = c;
-  c.hts = c.ds = c.who = null;
+  const { hts, ds, who, was, W, x0, z0 } = c;
+  c.hts = c.ds = c.who = c.was = null;
   if (c.most <= 0.1) return c;
   // A spot on the ground as it is drawn: its height (returned), and at.d, at.isle and at.steep (rise over run) there.
   const at = (px, pz) => {
@@ -1292,7 +1315,7 @@ function buildChunk(cx, cz, cells, part){
     const gx = lower ? b - a : dd - cc, gz = lower ? cc - a : dd - b;
     at.d = (ds[k] * (1 - tx) + ds[k + 1] * tx) * (1 - tz) + (ds[k + W] * (1 - tx) + ds[k + W + 1] * tx) * tz;
     at.isle = who[tx < 0.5 ? (tz < 0.5 ? k : k + W) : (tz < 0.5 ? k + 1 : k + W + 1)];
-    at.steep = Math.hypot(gx, gz) / cell;
+    at.steep = at.isle && at.isle.real ? Math.hypot(lower ? was[k + 1] - was[k] : was[k + W + 1] - was[k + W], lower ? was[k + W] - was[k] : was[k + W + 1] - was[k + 1]) / cell : Math.hypot(gx, gz) / cell;   // (of the real land: as steep as it stood at EARTH_WAS, which is what the planting's tests were written for)
     return lower ? a + gx * tx + gz * tz : dd - gx * (1 - tx) - gz * (1 - tz);
   };
   // what grows here, the same every time this chunk is built
@@ -1474,11 +1497,12 @@ function buildChunk(cx, cz, cells, part){
       if (!isle) continue;
       const d = ds[k], up = hts[k] - SEA, steep = Math.hypot(hts[k + 1] - hts[k - 1], hts[k + W] - hts[k - W]) / (2 * cell), kind = isle.kind;
       let t;
-      if (isle.real) t = SWARD_REAL[kind - RAINFOREST] * (1 - sstep(0.45, 0.80, steep)) * sstep(0.0003, 0.0012, up);
+      const stoodSteep = isle.real ? Math.hypot(was[k + 1] - was[k - 1], was[k + W] - was[k - W]) / (2 * cell) : steep;   // (of the real land: the slope it had at EARTH_WAS, and below the height: the same faces bare, the same strip bare at the water)
+      if (isle.real) t = SWARD_REAL[kind - RAINFOREST] * (1 - sstep(0.45, 0.80, stoodSteep)) * sstep(0.0003, 0.0012, was[k]);
       else if (isle.growth[0] > 2 || kind === SKERRY) t = 0;
       else t = (kind === JUNGLE || kind === KARST || kind === VOLCANO || kind === GREAT ? 0.34 : 1) * Math.max(sstep(isle.growth[0] + 0.02, isle.growth[0] + 0.16, d), sstep(0.09, 0.13, up))
              * sstep(0.12, 0.22, d) * (1 - sstep(0.60, 0.90, steep)) * (1 - sstep(2.2, 2.5, up)) * (kind === VOLCANO ? 1 - sstep(0.5, 0.7, up) : 1);
-      if (isle.real && t > 0 && snowDays && steep < 0.5) { onGlobe(planet, x0 + i * cell, SEA, z0 + j * cell, lp); if (snowDays(lp[0], lp[1], -lp[2]) >= 0.90) snowed[j * V + i] = 1; }   // (certainly under snow: the ground's shader has it lying wherever the picture's days, less the most its ragged edge takes off, pass 0.60: from 0.83)
+      if (isle.real && t > 0 && snowDays && stoodSteep < 0.5) { onGlobe(planet, x0 + i * cell, SEA, z0 + j * cell, lp); if (snowDays(lp[0], lp[1], -lp[2]) >= 0.90) snowed[j * V + i] = 1; }   // (certainly under snow: the ground's shader has it lying wherever the picture's days, less the most its ragged edge takes off, pass 0.60: from 0.83)
       thickAt[j * V + i] = t;
     }
     const per = cells / 8, blocks = [], groups = [], mid = [0, 0, 0], ea = [0, 0, 0], eb = [0, 0, 0], third = per * cell / 3;
@@ -1498,7 +1522,7 @@ function buildChunk(cx, cz, cells, part){
             t00 = by(t00, l00); t10 = by(t10, l10); t01 = by(t01, l01); t11 = by(t11, l11);
           }
         }
-        SODS[n++] = x0 + i * cell; SODS[n++] = z0 + j * cell; SODS[n++] = cell; SODS[n++] = isle.real ? 1 : 0;
+        SODS[n++] = x0 + i * cell; SODS[n++] = z0 + j * cell; SODS[n++] = cell; SODS[n++] = isle.real ? Math.min(Math.max((was[k] + was[k + 1] + was[k + W] + was[k + W + 1]) / Math.max(h00 + h10 + h01 + h11 - 4 * SEA, 1e-6), 1), Math.max(EARTH_WAS / EARTH_TALL, 1)) : 0;   // (the real land's: how many times taller it stood at EARTH_WAS — 1 or more; 0: an island's)
         SODS[n++] = h00; SODS[n++] = h10; SODS[n++] = h01; SODS[n++] = h11;
         SODS[n++] = t00; SODS[n++] = t10; SODS[n++] = t01; SODS[n++] = t11;
         SODS[n++] = isle.real ? SWARD_TALL[isle.kind - RAINFOREST] : 1; SODS[n++] = isle.real ? SWARD_SEED[isle.kind - RAINFOREST] : 0.13; SODS[n++] = isle.growth[1]; SODS[n++] = (ds[k] + ds[k + 1] + ds[k + W] + ds[k + W + 1]) / 4 - isle.growth[0];
@@ -1661,13 +1685,13 @@ function tendChart(budget){
       if ((job.at & 255) === 0 && performance.now() - t0 > (s.t < 3 ? 2.5 : 1.5)) return false;
       const i = job.at % MAPW, j = (job.at - i) / MAPW, x = (i + 0.5) * MAPCELL - MAPX, z = (j + 0.5) * MAPCELL - MAPZ, f = clamp(Math.floor(x / PITCH + 3), 0, 5);
       if (Math.abs(x - faceX(f)) > MAPZ + MAPCELL) continue;                     // (between two faces' maps: nothing)
-      let g = earthLand(onGlobe(planet, clamp(x, faceX(f) - MAPZ, faceX(f) + MAPZ), SEA, z, chartP));
+      let g = earthLand(onGlobe(planet, clamp(x, faceX(f) - MAPZ, faceX(f) + MAPZ), SEA, z, chartP)), stood = earthLand.was;
       if (terra.earth.hit && g <= 0) {                  // (among the islands' finer ground, and the texel's middle is sea: the highest of eight more places in the texel, for an island smaller than it)
-        for (let q = 0; q < 9; q++) if (q !== 4) { const g2 = earthLand(onGlobe(planet, clamp(x + (q % 3 - 1) * MAPCELL / 3, faceX(f) - MAPZ, faceX(f) + MAPZ), SEA, z + (Math.floor(q / 3) - 1) * MAPCELL / 3, chartP)); if (g2 > g) g = g2; }
+        for (let q = 0; q < 9; q++) if (q !== 4) { const g2 = earthLand(onGlobe(planet, clamp(x + (q % 3 - 1) * MAPCELL / 3, faceX(f) - MAPZ, faceX(f) + MAPZ), SEA, z + (Math.floor(q / 3) - 1) * MAPCELL / 3, chartP)); if (g2 > g) { g = g2; stood = earthLand.was; } }
         onGlobe(planet, clamp(x, faceX(f) - MAPZ, faceX(f) + MAPZ), SEA, z, chartP);   // (chartP: back to the texel's middle, for what follows)
       }
-      if (g > 0) { job.d[job.at] = 0.06 + 9 * g; terra.earth.cover(chartP[0], chartP[1], -chartP[2]); job.px[job.at * 4 + 1] = 255; job.px[job.at * 4 + 2] = Math.round(255 * terra.earth.weights[0]); job.px[job.at * 4 + 3] = 255; }   // (marked in two channels at once, as no island is)
-      else job.d[job.at] = Math.max(g * 14, -2.5);
+      if (g > 0) { job.d[job.at] = 0.06 + 9 * stood; terra.earth.cover(chartP[0], chartP[1], -chartP[2]); job.px[job.at * 4 + 1] = 255; job.px[job.at * 4 + 2] = Math.round(255 * terra.earth.weights[0]); job.px[job.at * 4 + 3] = 255; }   // (marked in two channels at once, as no island is)
+      else job.d[job.at] = Math.max(stood * 14, -2.5);   // (as buildGround makes it: from the ground as it stood at EARTH_WAS)
     }
   }
   if (!job.list) { job.list = []; for (let f = 0; f < 6; f++) job.list.push(...islesIn(faceX(f) - MAPZ, -MAPZ, faceX(f) + MAPZ, MAPZ)); }
@@ -2087,7 +2111,7 @@ const FS_HEAD = (FINE ? "#extension GL_OES_standard_derivatives : enable\n" : ""
 const COUNTRY_GLSL = `// What kind of country a place of the real land is, and (returned) its colour before anything is drawn on it. P: the
 // place in the map (y its height); upv: straight up there; steep: 1 less how nearly level it lies; v3: a fine number
 // of the place's own, 0..1 (the ground gives the turf picture's there; 0.5 is its mean). What it finds it leaves in K_….
-vec4 K_e; vec3 K_wood; float K_m, K_lat, K_v1, K_v2, K_g, K_warm, K_conifer, K_leafy, K_arid, K_tundra, K_savanna, K_level, K_rocky, K_beach, K_snow, K_run, K_shore = -1.0; vec3 K_true; vec4 K_hue;   // (K_true: the land's true colour at the place, as read; K_hue: what its colour close to is turned toward, and how far that is to be trusted: see hueOf)   // (K_shore: the place's height over the sea by its corners' numbers, set by the ground's own shader near a shore; else -1)
+vec4 K_e; vec3 K_wood; float K_m, K_lat, K_v1, K_v2, K_g, K_warm, K_conifer, K_leafy, K_arid, K_tundra, K_savanna, K_level, K_rocky, K_beach, K_snow, K_run, K_shore = -1.0, K_was = ${(EARTH_WAS / EARTH_TALL).toFixed(4)}; vec3 K_true; vec4 K_hue;   // (K_true: the land's true colour at the place, as read; K_hue: what its colour close to is turned toward, and how far that is to be trusted: see hueOf)   // (K_shore: the place's height over the sea by its corners' numbers, set by the ground's own shader near a shore; else -1)
 vec3 K_rk = vec3(0.0); float K_close = 0.0, K_high = 0.0;   // (K_high: how much of a high plateau the place is. Rock seen close, from the ground's own shader; else nothing: the rock's face there, its tilt and its shade, and how much of the rock is such faces: see rockFace)
 // What the land's colour close to is to be turned toward, from its true colour t there: that colour's hue at a
 // brightness of 1, with a little of its darkness; and (w) how far to trust it: not where it is grey or white.
@@ -2097,7 +2121,13 @@ vec4 hueOf(vec3 t){
   float real = dot(seen, vec3(0.30, 0.59, 0.11));
   return vec4(seen / real * mix(1.0, clamp(real / 0.40, 0.55, 1.25), 0.35), smoothstep(0.08, 0.25, (hi - lo) / max(hi, 0.02)));
 }
+// How steep a face of the real land was when the land stood EARTH_WAS times taller than life, from how steep it is
+// drawn (both as 1 less how nearly level the face lies): its slope was K_was times what it is now — K_was, how many
+// times taller the ground stood there: EARTH_WAS / EARTH_TALL, but for the small islands that were held lower, which
+// the built ground's corners say (see buildGround) and the far land's picture does not.
+float steepWas(float s){ float c = 1.0 - s; return 1.0 - c / sqrt(c * c + K_was * K_was * (1.0 - c * c)); }
 vec3 countryAt(vec3 P, vec3 upv, float steep, float v3){
+  float drawn = steep; steep = steepWas(steep);        // (what kind of place it is goes by the slope it had; the beach's reach, below, by the face as it is drawn)
   vec2 uv = realUv(P.xz);
   vec4 e = texture2D(u_earth, uv), bi = mix(vec4(0.0, 0.0, 0.5, 0.0), texture2D(u_biome, vec2(uv.x, uv.y * mix(1.0, 0.6660900, u_tint))), u_life);
   // (the land's true colour there, once it has come (u_hue is over 0 from then): it lies under the biomes in the same
@@ -2139,7 +2169,7 @@ vec3 countryAt(vec3 P, vec3 upv, float steep, float v3){
   // (Only land within 32 m of the sea's level can be a beach: the rest of the world, and every blade of its grass, is spared the working out.)
   float beach = 0.0, run = 9.0;
   if (m < 32.0) {
-    float lie = 1.0 - steep, strand = 0.07 + 0.09 * v2;
+    float lie = 1.0 - drawn, strand = 0.07 + 0.09 * v2;   // (a height as it is drawn over the lie as it is drawn: the level distance to the water)
     run = (K_shore >= 0.0 ? K_shore : max(P.y - u_sea, 0.0)) * lie / max(sqrt(max(1.0 - lie * lie, 0.0)), 0.008);
     beach = (1.0 - smoothstep(0.50 * strand, strand, run)) * (1.0 - smoothstep(18.0, 32.0, m)) * (1.0 - smoothstep(0.30, 0.55, steep)) * (1.0 - smoothstep(0.80, 0.93, lat));
   }
@@ -2169,6 +2199,7 @@ vec2 coarse(vec2 c){ return mat2(0.8, 0.6, -0.6, 0.8) * c * ${(10 * 32 / (2 * pl
 // K_hedge, K_tilled, K_forest, K_crown and K_erg.
 float K_farm, K_hedge, K_tilled, K_forest, K_crown, K_erg;
 vec3 countryDrawn(vec3 alb, float steep, float turf, vec4 f1, vec4 f2, float w1, float w2, float a1, float a2, float dist){
+  steep = steepWas(steep);
   vec4 e = K_e; vec3 wood = K_wood;
   float m = K_m, lat = K_lat, v1 = K_v1, v2 = K_v2, g = K_g, warm = K_warm, conifer = K_conifer, leafy = K_leafy, arid = K_arid, tundra = K_tundra, savanna = K_savanna, level = K_level, rocky = K_rocky, erg = 0.0, beach = K_beach, snow = K_snow;
   K_hedge = K_tilled = 0.0;
@@ -2598,9 +2629,9 @@ ${FINE ? `  { float pr = 0.5 * (a1 - 0.004), wq = u_life * (1.0 - ramp(0.009, 0.
   float cellw = u_R * 1.5707963 / 384.0, wet = smoothstep(0.45, 0.75, lake);
   if (u_life > 0.5) {
     float px = max(pxw, 1e-4) / cellw, lakes, rv = riverAt(P.xz, 0.14 * (vec2(v2, v1) - 0.5), lakes);   // (bent by the broad noise: by the turf's grain a river's edge was a saw's)
-    if (rv < px + 0.045) col = mix(col, col * vec3(0.66, 0.71, 0.58), (1.0 - ramp(px, px + 0.045, rv)) * (1.0 - ramp(0.30, 0.55, steep)) * (1.0 - ramp(0.012, 0.045, px)) * (1.0 - snow));   // its bank: the ground darkens toward the water
+    if (rv < px + 0.045) col = mix(col, col * vec3(0.66, 0.71, 0.58), (1.0 - ramp(px, px + 0.045, rv)) * (1.0 - ramp(0.30, 0.55, steepWas(steep))) * (1.0 - ramp(0.012, 0.045, px)) * (1.0 - snow));   // its bank: the ground darkens toward the water
     if (u_lit > 0.5 && (lakes > 0.5 || px > 0.3)) wet = max(wet, 1.0 - ramp(-px, px, lakeShore(uv) + 0.03 * (v3 - 0.5)));
-    if (rv < px) wet = max(wet, (1.0 - ramp(-px, px, rv)) * (1.0 - ramp(0.30, 0.55, steep)) * clamp(0.16 / px, 0.0, 1.0));
+    if (rv < px) wet = max(wet, (1.0 - ramp(-px, px, rv)) * (1.0 - ramp(0.30, 0.55, steepWas(steep))) * clamp(0.16 / px, 0.0, 1.0));
   }
   if (wet > 0.0) {
     vec3 water = show(vec3(0.030, 0.120, 0.200) * (AMBC + 0.45 * SUNC)) * 0.62 + mix(HAZE, ZEN, 0.35) * 0.40;
@@ -2609,7 +2640,7 @@ ${FINE ? `  { float pr = 0.5 * (a1 - 0.004), wq = u_life * (1.0 - ramp(0.009, 0.
   }
   // By night, the lights of the towns: close to, lamps — a cell of the facets here and there lit at its middle, more
   // of them the brighter the real place is, each with its pool of light on the ground — and from far off the glow of them all.
-  float night = u_life * max(ramp(0.07, -0.09, dot(upv, u_sun)), 1.0 - ramp(0.02, 0.12, ECL)) * (1.0 - ramp(0.15, 0.40, steep)) * (1.0 - beach);   // (by night — or in the Moon's shadow; and not on a beach's sand)
+  float night = u_life * max(ramp(0.07, -0.09, dot(upv, u_sun)), 1.0 - ramp(0.02, 0.12, ECL)) * (1.0 - ramp(0.15, 0.40, steepWas(steep))) * (1.0 - beach);   // (by night — or in the Moon's shadow; and not on a beach's sand)
   if (night > 0.0) {
     float lit = texture2D(u_lights, bandUv(uv, 0.0)).r * night;   // (the first of that picture's bands: under it are the sea's ice, the lakes, the reefs)
     float many = clamp(lit * 1.9, 0.0, 1.0), on = step(fract(f1.a * 13.7), many) * (0.6 + 0.6 * fract(f1.a * 5.3));
@@ -2656,7 +2687,7 @@ void main(){
     if (m.g > 0.78 && a > 204.0 * m.g) {                 // the real land: its own colours, and its relief told by the light (a little larger than life, from so far)
       vec3 t1 = normalize(cross(up, vec3(0.31, 0.83, 0.46))), t2 = cross(up, t1);
       float m0 = max(metresAt(x), 0.0), k = 2.2 * ${EARTH_UP.toExponential(6)} / (0.0045 * u_R);
-      if (m0 <= 0.0) m0 = (d - 0.06) / (9.0 * ${EARTH_UP.toExponential(6)});   // (an island of the finer ground: the Earth's own picture has sea there, and the chart tells its height — up to 440 m of it)
+      if (m0 <= 0.0) m0 = (d - 0.06) / (9.0 * ${(EARTH_UP * EARTH_WAS / EARTH_TALL).toExponential(6)});   // (an island of the finer ground: the Earth's own picture has sea there, and the chart tells its height — up to 440 m of it)
       float s1 = (max(metresAt(mapOf(normalize(up + t1 * 0.0045))), 0.0) - m0) * k, s2 = (max(metresAt(mapOf(normalize(up + t2 * 0.0045))), 0.0) - m0) * k;
       col = realShade(vec3(x.x, u_sea + m0 * ${EARTH_UP.toExponential(6)}, x.y), normalize(up - t1 * s1 - t2 * s2), up, d, m.b, length(rel), vec3(0.0, 1.0, 0.0), 1.0 - step(${(FAR_REACH - 12).toFixed(1)}, length(rel)));   // (plain, where the built ground will cover it)
     } else
@@ -2720,7 +2751,8 @@ const LAND_FS = FS_HEAD + `varying vec3 v_P; varying vec3 v_n; varying vec3 v_w;
   vec3 lampOn = lamp(sea ? up * u_R : v_P, sea ? up : normalize(v_n)); AMBC += (sea ? LAMP_SEA : 1.0) * lampOn;   // (the ship's lamps: on the land; and on the water, as the sea's own shader has them)
   float d = max(v_d, 0.0);
   K_hue = v_hue;                                         // (what the land's colour is turned toward, from the ground's corners: see countryAt)
-  if (!sea && v_d < 0.30) K_shore = d / 14.0;            // (near a shore: the ground's height as its corners' numbers have it, which comes to nothing at the waterline: for the beach — see countryAt)
+  K_was = v_k.x < -0.5 ? clamp(v_k.z, 1.0, ${Math.max(EARTH_WAS / EARTH_TALL, 1).toFixed(4)}) : 1.0;
+  if (!sea && v_d < 0.30) K_shore = d / (14.0 * K_was);  // (near a shore: the ground's height as its corners' numbers have it — theirs is of the ground as it stood at EARTH_WAS — which comes to nothing at the waterline: for the beach — see countryAt)
   gl_FragColor = vec4(haze(sea ? seaShade(up * u_R, v_w.xz, rel, -v_d) + lampOn * LAMP_BACK : v_k.x < -0.5 ? realShade(v_w, normalize(v_n), up, d, v_k.y, length(rel), normalize(v_m), 0.0) : groundShade(v_w, normalize(v_n), up, d, v_k, smoothstep(14.0, 26.0, length(rel))), v_P, rel), 1.0);
 }`;
 // The light in the Earth's full shadow (see ECLIPSE, and shipLight, which share it): toward the shadow's edge, on its axis, the grey-blue at the very edge, and how deep that band is.
@@ -3076,7 +3108,7 @@ varying vec3 v_c; varying vec4 v_t;
 }`;
 // Grass: blades, leaning and rocking with the wind. Each is one of a sod's (see SOD),
 // set on its cell of ground: a_b — where in the cell, its rank, a number of its own; a_c — which corner of the blade,
-// and two numbers more; a_o — the cell's corner and size, and whether it is the real land's; a_h — the cell's four
+// and two numbers more; a_o — the cell's corner and size, and whether it is the real land's (0 if not: else how many times taller it stood at EARTH_WAS); a_h — the cell's four
 // heights; a_n — how thickly grass stands at its four corners; a_k — how long its blades are, how much has run to
 // seed, and (an island's) how much canopy shades it and how far inland of its turf's edge it is.
 // How many blades stand goes by distance (u_lod: see SWARD): a blade whose rank is over the share shown is not
@@ -3109,7 +3141,7 @@ varying vec3 v_c;
   float y = mix(a_h.w - (a_h.w - a_h.z) * (1.0 - tx) - (a_h.w - a_h.y) * (1.0 - tz), a_h.x + (a_h.y - a_h.x) * tx + (a_h.z - a_h.x) * tz, lower);   // on the ground as it is drawn: each cell two flat triangles
   vec3 gn = normalize(mix(vec3(a_h.z - a_h.w, size, a_h.y - a_h.w), vec3(a_h.x - a_h.y, size, a_h.x - a_h.z), lower));   // which way that ground faces, in the map's axes
   vec3 root = vec3(a_o.x + tx * size, y, a_o.y + tz * size), fe, fn, root3 = onGlobe(root, fe, fn), fu = normalize(root3), away = root3 - u_eye;
-  float dist = length(away), thick = mix(mix(a_n.x, a_n.y, tx), mix(a_n.z, a_n.w, tx), tz), real = a_o.w;
+  float dist = length(away), thick = mix(mix(a_n.x, a_n.y, tx), mix(a_n.z, a_n.w, tx), tz), real = step(0.5, a_o.w);
   float fall = ${SWARD.grow.toFixed(5)} * pow(u_lod.x / max(dist, u_lod.x), u_lod.y), share = fall * (1.0 - smoothstep(u_lod.z, u_lod.w, dist));
   float rich = u_meadow.w > 0.0 ? 1.0 - smoothstep(u_meadow.w, u_meadow.w + 1.0, distance(root3, u_meadow.xyz)) : 0.0;
   if (u_pass > 0.5) share *= rich * (1.0 - smoothstep(3.0, 4.5, dist));
@@ -3119,6 +3151,7 @@ varying vec3 v_c;
   if (real > 0.5) {
 ${VTEX ? `    // the real land: its colour as the ground's own shader has it there (COUNTRY_GLSL), the fields' facets read at the blade's root
     float steep = 1.0 - gn.y;
+    K_was = clamp(a_o.w, 1.0, ${Math.max(EARTH_WAS / EARTH_TALL, 1).toFixed(4)});   // (how many times taller this ground stood at EARTH_WAS: see buildChunk)
     alb = countryAt(root, fu, steep, 0.5);
     alb = countryDrawn(alb, steep, 0.5, vec4(0.5, 0.5, 1.0, 0.5), texture2DLod(u_detail, coarse(faceLoc(root)) * 0.03125, 0.0), 1.0, 1.0, 0.02, 0.02, 0.0);
     alb *= 1.0 + 0.30 * lieOf(fu) * mix(0.35, 1.0, ramp(6.0, 30.0, dist));

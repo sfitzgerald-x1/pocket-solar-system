@@ -81,7 +81,7 @@ let gl = null, prog = null, buf = null;
 let glow = null, glowBuf = null;
 let dprog = null, dbuf = null;
 let R = 91.67, T = null, ground = null, sky = null;
-const UP_M = 40 / 6371008.8;                           // (heights, if no ground is given: the land stands forty times taller than life, as /ship.js has it)
+const UP_M = 20 / 6371008.8;                           // (heights, if no ground is given: as many times taller than life as /ship.js has the land)
 const high = (x, y, z) => T.earth.height(x, y, -z);   // metres over the sea at the place under (x, y, z)
 const cover = (x, y, z) => T.earth.cover(x, y, -z);
 
