@@ -282,6 +282,26 @@ const trailHot = new Float32Array(TRAIL_N);        // how hard the boosters were
 const trailFar = new Float32Array(TRAIL_N);        // …and how much of the autopilot's deep-space drive was in it (see /drive.js)
 const trailVel = [new Float32Array(TRAIL_N * 3), new Float32Array(TRAIL_N * 3)];   // and which way the gas there is still going
 const trailBuf = new Float32Array(2 * (TRAIL_N - 1) * 12 * 10);
+// The first stretch of a trail eases from its flame's line into the gas's own. The flame is drawn straight back along
+// the hull; the gas lies where it has gone, which in air is back along the ship's way. With the nose off that way
+// (turned freely in thin air, or by the rudder) a ribbon drawn through the gas alone left the nozzle at an angle to
+// its flame, the two standing as a V. So for a few flame's lengths the ribbon is drawn between the hull's line and
+// the gas: on the hull's line at the nozzle, on the gas where the easing ends, and one smooth bend between.
+const TRAIL_EASE = 3, EASE_N = 10;   // how far the easing runs, in flame's lengths along the gas's path; and how many points draw it
+function trailEase(raw, age, back, reach){   // raw: the gas, the nozzle first; age: how long each point has been out; back: the hull's way back (all as the camera sees them)
+  const s = [0]; let total = 0;
+  for (let i = 1; i < raw.length; i++) { total += Math.hypot(raw[i][0] - raw[i - 1][0], raw[i][1] - raw[i - 1][1], raw[i][2] - raw[i - 1][2]); s.push(total); }
+  const L = Math.min(reach, total), p = [], a = [];
+  if (!(L > 1e-6)) return { p: raw, a: age };
+  for (let k = 0, j = 0; k <= EASE_N; k++) {
+    const d = L * k / EASE_N; while (j < raw.length - 2 && s[j + 1] < d) j++;
+    const t = s[j + 1] > s[j] ? (d - s[j]) / (s[j + 1] - s[j]) : 0, x = d / reach, w = x * x * x * (x * (6 * x - 15) + 10), q = [0, 0, 0];   // (w: none of the gas's place at the nozzle, all of it at the reach, and no corner at either end. By how far along it is of the whole reach, whatever length of the trail is in the picture: a trail that runs back past the camera is cut short there, and the bend must not move as it is)
+    for (let m = 0; m < 3; m++) q[m] = raw[0][m] + back[m] * d * (1 - w) + (raw[j][m] + (raw[j + 1][m] - raw[j][m]) * t - raw[0][m]) * w;
+    p.push(q); a.push(age[j] + (age[j + 1] - age[j]) * t);
+  }
+  for (let i = 1; i < raw.length; i++) if (s[i] > 1.1 * reach) { p.push(raw[i]); a.push(age[i]); }
+  return { p, a };
+}
 let trailT = 0, trailLive = 0;
 
 // ── A small system ───────────────────────────────────────────────────────────
@@ -6451,7 +6471,7 @@ function feetClear(){
 }
 // The ship, its engine light and its trails, in front of the clouds.
 // (the ribbons of the trails, and an explosion's light: built each frame)
-const ribbon = new Float32Array(2 * (TRAIL_N - 1) * 2 * 12 * 10), ribbonGl = gl.createBuffer();
+const ribbon = new Float32Array(2 * (TRAIL_N + EASE_N - 1) * 2 * 12 * 10), ribbonGl = gl.createBuffer();   // (two trails; each at most its easing's points and every point of gas kept; two stretches drawn to each; twelve corners to a stretch)
 gl.bindBuffer(gl.ARRAY_BUFFER, ribbonGl);
 gl.bufferData(gl.ARRAY_BUFFER, ribbon.byteLength, gl.DYNAMIC_DRAW);
 function draw(){
@@ -6503,16 +6523,17 @@ function draw(){
         raw.push(q);
       }
       if (raw.length < 3) continue;
+      const eased = trailEase(raw, raw.map((q, i) => i ? i - 1 + frac : 0), [-ax[2][0], -ax[2][1], -ax[2][2]], Math.max(TRAIL_EASE * 2.3 * SCALE * s.boost * (deepFx ? deepFx.flame : 1), 0.5 * SCALE)), P = eased.p, A = eased.a;   // (see trailEase)
       const c = [], at = [];                             // the ribbon's middle line, two points to each one kept; and how far down the trail each is
-      for (let i = 0; i < raw.length - 1; i++) {
-        const p0 = raw[Math.max(i - 1, 0)], p1 = raw[i], p2 = raw[i + 1], p3 = raw[Math.min(i + 2, raw.length - 1)];
+      for (let i = 0; i < P.length - 1; i++) {
+        const p0 = P[Math.max(i - 1, 0)], p1 = P[i], p2 = P[i + 1], p3 = P[Math.min(i + 2, P.length - 1)];
         for (let k = 0; k < 2; k++) {
           const u = k * 0.5, u2 = u * u, u3 = u2 * u, q = [0, 0, 0];
           for (let j = 0; j < 3; j++) q[j] = 0.5 * (2 * p1[j] + (p2[j] - p0[j]) * u + (2 * p0[j] - 5 * p1[j] + 4 * p2[j] - p3[j]) * u2 + (3 * p1[j] - p0[j] - 3 * p2[j] + p3[j]) * u3);
-          c.push(q); at.push(i === 0 ? u * frac : i - 1 + frac + u);            // (the newest point is at the nozzle; the rest have each been out a step longer)
+          c.push(q); at.push(A[i] + (A[i + 1] - A[i]) * u);                    // (the newest point is at the nozzle; the rest have each been out a step longer)
         }
       }
-      c.push(raw[raw.length - 1]); at.push(raw.length - 2 + frac);
+      c.push(P[P.length - 1]); at.push(A[A.length - 1]);
       const live = c.length, last = Math.max(trailLive - 2 + frac, 1);
       let prev = null;
       for (let i = 0; i < live; i++) {
@@ -6529,7 +6550,7 @@ function draw(){
         alpha.push((0.16 * lerpAt(trailAir, a) + 0.50 * hot + 0.30 * drv) * (1 - Math.min(drv, 1) * (1 - sstep(0.2, 2.2, a))) * Math.pow(Math.max(1 - a / last, 0), 1.2) * sstep(0.25, 0.80 * pos[2], c[i][2]));   // gone before it reaches the camera
         heat.push(hot + drv);                            // (hot is never more than 1: what is over is the drive's)
       }
-      const put = (p, a, h) => { const x = Math.max(h - 1, 0); h = Math.min(h, 1); ribbon.set([p[0], p[1], p[2], 0, 0, 0, 1.0, 0.86 - 0.22 * h + 0.10 * x, 0.72 - 0.38 * h + 0.16 * x, a], n); n += 10; };   // cool vapour; hot exhaust glows orange; the drive's, paler
+      const put = (p, a, h) => { if (n + 10 > ribbon.length) return; const x = Math.max(h - 1, 0); h = Math.min(h, 1); ribbon.set([p[0], p[1], p[2], 0, 0, 0, 1.0, 0.86 - 0.22 * h + 0.10 * x, 0.72 - 0.38 * h + 0.16 * x, a], n); n += 10; };   // cool vapour; hot exhaust glows orange; the drive's, paler
       for (let i = 0; i < live - 1; i++) for (const sg of [-1, 1]) {
         const a0 = [c[i][0] + sg * side[i][0], c[i][1] + sg * side[i][1], c[i][2] + sg * side[i][2]];
         const a1 = [c[i + 1][0] + sg * side[i + 1][0], c[i + 1][1] + sg * side[i + 1][1], c[i + 1][2] + sg * side[i + 1][2]];
