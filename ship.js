@@ -3546,7 +3546,7 @@ const LINKED = /[?&](?:at|eclipse|transit)=/.test(location.search);
 planet.linked = LINKED;                             // (for tests)
 const START = (() => {
   const q = new URLSearchParams(location.search), at = (q.get("start") || "").toLowerCase(), m = /^(-?\d+(?:\.\d+)?),(-?\d+(?:\.\d+)?)$/.exec(at), sun = parseFloat(q.get("sunset")), p = PLACES[at] || (m ? [clamp(+m[1], -72, 72), +m[2]] : PLACES.florida);   // (Florida's Gulf coast: 11 s of Gulf, then Texas near Corpus Christi)
-  return at === "sky" || LINKED ? null : { lat: p[0] * 0.0174532925, lon: p[1] * 0.0174532925, turn: 0.23, sink: 7, stand: 10, sun: isFinite(sun) ? clamp(sun, -6, 30) * 0.0174532925 : null };
+  return at === "sky" || LINKED ? null : { lat: p[0] * 0.0174532925, lon: p[1] * 0.0174532925, turn: 0.23, sink: 7, stand: 9, sun: isFinite(sun) ? clamp(sun, -6, 30) * 0.0174532925 : null };
 })();
 // The untouched ship's route is the START'S OWN LATITUDE, due west (from a start in Florida it passes over
 // the Gulf before it reaches Texas): it keeps the sunset by flying west at just the pace the ground turns east under
@@ -3556,6 +3556,12 @@ const START = (() => {
 // 37 it ran clean out into the day; at 28 it keeps within 2). Begun further from the equator than that, it slants to
 // that latitude and holds it. (The old beginning, ?start=sky, keeps its own: 22 north.)
 const ROUTE_MOST = 28 * 0.0174532925;
+// A take-off the ship makes by itself begins with a lift (see liftFirst): how high over the surface it stood on it
+// rises on its lift engines before its main engines light, and how long it hangs there. (0.6 is three of its wing
+// spans: enough to see the jets under its wingtips burn and the ground fall away, and little enough that the
+// sea's edge, which sinks as the eye rises, brings the setting sun back only to rest on the water while it hangs —
+// higher, the whole disc comes up again and sets a second time.)
+const RISE = 0.6, RISE_BEAT = 0.6;
 const RLAT = START ? clamp(START.lat, -ROUTE_MOST, ROUTE_MOST) : LAT;
 const PACE = EARTH_W * PLANET_R * Math.cos(RLAT);   // how fast the ground goes east there — and so how fast that ship flies west over it
 // Where that ship keeps station: at that latitude, on the evening side, where the sun stands SUNSET high.
@@ -3779,7 +3785,7 @@ function reset(){
   airNow(); s.v = 1.5 * CRUISE;
   camAx = [right, p, fwd];
   camPos = add(add(s.pos, nose, -0.75), p, 0.3); camYaw = null;
-  s.stood = false; s.startT = -1e9;
+  s.stood = false; s.startT = -1e9; s.rising = null;
   if (START && real !== 2) standHere(); else if (typeof meadowAt === "function") meadowAt(null);               // (the page's beginning now: standing on the grass. Over the stand-in islands, where that place is open sea, the old one)
 }
 // The beginning: the Earth turned so that the sun stands as high as START says over that place, on its evening
@@ -3984,6 +3990,28 @@ function setCruise(on, ask){
   return s.cruise;
 }
 function setView(v){ if (v !== cruiseView) { cruiseView = v; camSwing = s.t; try { sessionStorage.setItem("pocket-solar-system-view", v); } catch (e) {} } }
+// A TAKE-OFF THE SHIP MAKES BY ITSELF — where the page begins, put back after a wreck, left alone on the ground or
+// afloat, or asked to cruise from standing — BEGINS WITH A LIFT: it rises level on its lift engines alone (the jets
+// under its wingtips), its main engines dark and its nose where it was, to RISE over the surface it stood on; hangs
+// there RISE_BEAT; and only then goes, by whichever law flies it. (Its main engines used to light as its feet left
+// the ground: a run along the ground, with the jets lit for a second.) Asked each frame by those laws, with the
+// world it is at, its place from that world's middle and how fast it is rising; begin: it is on the surface now.
+// True while it is lifting, and the engines' and the turning commands are then set here. A hand on a flying
+// control ends it at once, as it ends the standing: from that height, with nothing lit, the ship comes down
+// slower than a landing allows.
+function liftFirst(b, d, r, up, vr, begin){
+  if (begin) s.rising = { from: s.t, at: 0, seen: s.t };
+  if (s.rising && s.t - s.rising.seen > 0.25) s.rising = null;   // (left from a take-off a hand took over: not this one)
+  if (!s.rising) return false;
+  const h = r - standR(b, d) - REST, lvl = sub(s.ax[2], up.map(v => v * dot(s.ax[2], up)));
+  s.rising.seen = s.t;
+  if (!s.rising.at && h > RISE - 0.08) s.rising.at = s.t;
+  if ((s.rising.at && s.t - s.rising.at > RISE_BEAT) || s.t - s.rising.from > 9 || len(lvl) < 0.2) { s.rising = null; return false; }   // (up, and hung there; or something has kept it from rising, or stood it on end: on with the flight)
+  steer(norm(lvl), up, 3.0, 0.6);                       // level, whatever slope it stood on
+  want[0] = 0; want[2] = 0; turn[0] = turn[1] = turn[2] = 0;
+  want[1] = clamp((b.mu / (r * r) + 2.2 * (RISE - h) - 1.8 * vr) / LIFT, 0, 1);   // its weight, and what takes it to that height and stills it there
+  return true;
+}
 // Cruise on its engines. Where there is no air (the Moon, the sun), and at the Earth wherever its wings cannot do
 // it — out of the air, high, fast, standing on the ground, or in front of ground too steep to climb on wings — the
 // ship is flown on a wanted velocity: across the ground at the world's cruising speed (slower in front of rising
@@ -3996,6 +4024,7 @@ function cruisePowered(dt){
   const b = sphereOf(s.pos) || planet, d = sub(s.pos, b.pos), r = len(d), up = d.map(v => v / r);
   const base = b === planet ? windAt(s.pos) : b.spin ? add(b.vel, cross(b.spin, d), 1) : b.vel;   // how the ground under it (and at the Earth its air) is moving
   let rel = sub(s.vel, base); const vr = dot(rel, up); let hz = sub(rel, up.map(v => v * vr)); const hs = len(hz);
+  if (b !== sun && liftFirst(b, d, r, up, vr, !!s.on)) return true;   // (asked to cruise from standing or afloat: up first, on the lift engines alone)
   if (MORNING && b === moon && hs > 0.4 && dt > 0) {    // (see MORNING: its way over the ground is turned toward the line of morning, a few degrees a second at the most, and the ship with it)
     const sd = norm(sub(sun.pos, s.pos)), su = dot(up, sd), toSun = norm(sub(sd, up.map(v => v * su))), go = hz.map(v => v / hs);
     let line = cross(up, toSun); if (dot(line, go) < 0) line = line.map(v => -v);
@@ -4301,15 +4330,16 @@ function pilot(dt){
     if (cruisePowered(dt)) return;
   }
   // Put standing on the grass as the page begins (see START), with no hand on it, it stands: still, its engines off,
-  // the sun going down ahead of it. After START.stand seconds it takes off by itself — on its lift engines and its
-  // mains together, as a ship left alone on the ground does — and flies as it always has with no hand on it: to the
-  // sunset's own line, and along it for ever.
+  // the sun going down ahead of it. After START.stand seconds it takes off by itself — lifting first on its lift engines
+  // alone, as every take-off it makes by itself does (liftFirst) — and flies as it always has with no hand on it: to
+  // the sunset's own line, and along it for ever.
   if (s.mode === "auto" && s.stood && s.t - s.startT < START.stand) { want[0] = want[1] = want[2] = 0; turn[0] = turn[1] = turn[2] = 0; return; }
   // Until it is touched it flies itself: on down through the clouds, and then low over the land and the sea along
   // the line between day and night, where it is always sunset — its wings carrying it, its main engines keeping the
   // speed they need, its nose following the lie of the ground ahead.
   const d0 = AW === planet ? s.pos : sub(s.pos, AW.pos), r = len(d0), up = d0.map(v => v / r), vr = dot(AW === planet ? s.vel : sub(s.vel, AW.vel), up), away = s.mode !== "auto";   // (away: left alone, or cruising: not the load flight)
   const ease = s.mode === "cruise" ? sstep(0, 1.2, s.t - s.cruiseT) : away ? s.fell ? 1 : sstep(AWAY, AWAY + 2.5, s.idle) : s.stood ? sstep(START.stand, START.stand + 1.5, s.t - s.startT) : 1;   // (taking over a ship left alone, it comes in gently)
+  if (liftFirst(AW, d0, r, up, vr, !!s.on && (away || s.stood))) return;   // (taking off by itself, from where the page begins or left alone on the surface: up first, on the lift engines alone)
   const ub = into(planet, up), phi = LON0 - Math.atan2(ub[2], ub[0]), tgt = outof(planet, routeAt(phi + 6.7 / PLANET_R, [0, 0, 0])), air = sub(s.vel, windAt(s.pos));
   let fwd = norm(sub(tgt, up.map(v => v * dot(tgt, up)))); const p = [0, 0, 0];
   // Its route is its start's own latitude (see RLAT). Begun standing further from the equator than a route can lie,
