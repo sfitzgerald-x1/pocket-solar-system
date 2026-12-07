@@ -1159,7 +1159,7 @@ const SODS = new Float32Array(16 * 6400);             // where a chunk's cells o
 const SWARD = { full: 0.6, far: 11, fade: 8.6, thin: 0.05, band: 0.25, close: 4, coarse: 5 };
 SWARD.grow = 1 / (1 - SWARD.band); SWARD.power = Math.log(SWARD.grow / SWARD.thin) / Math.log(SWARD.far / SWARD.full);
 const DETAIL = [4.5, 2.2];                               // plants: no detail beyond the first distance; all of it within the second (see leaf, and PLANT_VS)
-const THIN = [5, 14, 0.35];                         // plants: all of them within the first distance, and thinning to the last share of them by the second (see PLANT_VS)
+const BORN = [14, 1.0];                              // plants: ground built in sight further off than the first distance has its plants come in over so many seconds from when it is built (see PLANT_VS); nearer ground has them at once
 const swardShare = d => SWARD.grow * Math.pow(SWARD.full / Math.max(d, SWARD.full), SWARD.power) * (1 - sstep(SWARD.fade, SWARD.far, d));
 const moonIdx = quads(NM);
 // The ground of one chunk of a world's map, n cells a side, from (x0, z0): null if it is all open sea. Each vertex:
@@ -1448,8 +1448,7 @@ function buildChunk(cx, cz, cells, part){
       else { if (pick < 0.40) tree(px, y, pz, 1, -1); else if (pick < 0.62) grow("banana", px, y, pz, 1); else if (pick < 0.80) bush(px, y, pz, pick < 0.7 ? 0 : 4, 9, 1); else grow("fan", px, y, pz, 1); }
     }
   }
-  // …written twice over. First in the order of their shapes, and within a shape of their own numbers: so that all
-  // of one shape are one call to draw, and any leading share of them is the share that is kept far off (c.shapes:
+  // …written twice over. First in the order of their shapes, so that all of one shape are one call to draw (c.shapes:
   // for each shape that grows here, which, where its plants begin, and how many). Then again in the order of
   // their shapes and, within a shape, of the sixty-four blocks of the chunk they stand in (a unit a side): close by,
   // each block's plants are drawn again for as much of their detail as its own distance calls for, and no more
@@ -1458,13 +1457,13 @@ function buildChunk(cx, cz, cells, part){
   if (many) {
     PLANT_ORDER.length = many; for (let i = 0; i < many; i++) PLANT_ORDER[i] = i;
     PLANT_ORDER.sort((i, j) => PLANTS[i * 8] - PLANTS[j * 8]);
-    const shapes = [], own = new Float32Array(many), blocks = [], mid = [0, 0, 0];
+    const shapes = [], blocks = [], mid = [0, 0, 0];
     let n = 0;
     const write = q => { PLANT_BUF[n++] = PLANTS[q + 1]; PLANT_BUF[n++] = PLANTS[q + 2]; PLANT_BUF[n++] = PLANTS[q + 3]; PLANT_BUF[n++] = PLANTS[q + 4]; PLANT_BUF[n++] = PLANTS[q + 5]; PLANT_BUF[n++] = PLANTS[q + 6]; PLANT_BUF[n++] = PLANTS[q + 7]; PLANT_BUF[n++] = PLANTS[q] % 1; };
     for (let i = 0; i < many; i++) {
       const q = PLANT_ORDER[i] * 8, shape = Math.floor(PLANTS[q]);
       if (!shapes.length || shapes[shapes.length - 3] !== shape) shapes.push(shape, i, 0);
-      shapes[shapes.length - 1]++; own[i] = PLANTS[q] - shape; write(q);
+      shapes[shapes.length - 1]++; write(q);
     }
     const blockOf = q => Math.min(7, Math.floor(PLANTS[q + 1] - x0)) + 8 * Math.min(7, Math.floor(PLANTS[q + 3] - z0));
     PLANT_ORDER.sort((i, j) => (Math.floor(PLANTS[i * 8]) - Math.floor(PLANTS[j * 8])) * 64 + blockOf(i * 8) - blockOf(j * 8));
@@ -1477,7 +1476,7 @@ function buildChunk(cx, cz, cells, part){
     for (let g = 0; g < blocks.length; g += 7) { onGlobe(planet, x0 + blocks[g + 1] % 8 + 0.5, blocks[g + 5] / blocks[g + 3], z0 + Math.floor(blocks[g + 1] / 8) + 0.5, mid); blocks[g + 4] = mid[0]; blocks[g + 5] = mid[1]; blocks[g + 6] = mid[2]; }   // (the middle of the block, at its plants' height)
     let vlo = 1e9, vhi = -1e9; for (let i = 0; i < many; i++) { const h = PLANTS[i * 8 + 2]; if (h < vlo) vlo = h; if (h > vhi) vhi = h; }
     c.vegMid = onGlobe(planet, x0 + CH / 2, (vlo + vhi) / 2, z0 + CH / 2, [0, 0, 0]); c.vegRad = Math.hypot(0.71 * CH, (vhi - vlo) / 2) + 1.0;   // (the ball its plants are within: for the frame test)
-    c.vegN = many; c.shapes = shapes; c.own = own; c.blocks = blocks;
+    c.vegN = many; c.shapes = shapes; c.blocks = blocks;
     c.veg = gl.createBuffer(); gl.bindBuffer(gl.ARRAY_BUFFER, c.veg); gl.bufferData(gl.ARRAY_BUFFER, PLANT_BUF.subarray(0, many * 16), gl.STATIC_DRAW);
   }
   // Grass: for each cell of the ground (the ground's own cells, so that every blade stands on the ground as it is
@@ -3056,21 +3055,23 @@ ${BOUNCE ? `  vec3 sh = u_sun - up * dot(up, u_sun);   // (light thrown back int
 // light or dark its leaves are, one thing more (what colour its flowers, or how much snow lies on it), and a
 // number of its own. a_b: how far the wind carries a corner (a tree's sway: the whole plant bends from
 // its foot, more the higher up, and rocks), and how much it flutters besides.
-// Far off there are fewer of them (u_thin: from where, to where, and the share left there): a plant whose own
-// number is over the share kept at its distance is not there, and one that is near that share is small — it
-// sinks into the ground as the ship leaves it and grows out of it as the ship comes, and none appears at once.
+// Every plant of a piece of ground stands, at its full size, from the moment that ground is built — well beyond the
+// horizon of a ship flying low — and none is held back by distance: so a tree is first seen as its top coming over
+// the curve of the world, and is never seen to grow out of the ground as the ship comes. From high up that far
+// ground is in sight as it is built: there its plants come in over a second, face by face, each face whole and in
+// its place from the moment it is there (u_born: see BORN), so that a wood does not appear all at once.
 const PLANT_VS = `attribute vec3 a_p; attribute vec3 a_n; attribute vec3 a_c; attribute vec3 a_b; attribute vec4 a_a; attribute vec4 a_i; attribute vec4 a_j;
-uniform vec3 u_thin;
+uniform float u_born;       // how much of this piece of ground's plants is there yet: all of it, but for the first second after ground far off is built (see BORN)
 uniform vec4 u_form;        // the shape being drawn, at size 1: how far out from its stem it reaches, how high its leaves begin, how high it ends; and 1 if it is a tree that stands leafless where snow lies
 uniform float u_hush;       // how much of the leaves' mottle is hidden: none with the eye at rest, all of it with the eye moving (see FLOW, at the plants' draw)
 uniform vec2 u_near;        // detail: none beyond this distance, and all of it once so much nearer (1 over that)
 varying vec3 v_c; varying vec4 v_t;
 ` + WORLD + HEAD + SHADOWS_VS + `void main(){
   vec3 foot = a_i.xyz, e, n, at = onGlobe(foot, e, n), up = normalize(at);
-  float dist = length(at - u_eye), keep = mix(1.0, u_thin.z, smoothstep(u_thin.x, u_thin.y, dist)), there = clamp((keep - a_j.w) / 0.06, 0.0, 1.0);
-  v_c = vec3(0.0); v_t = vec4(0.0); gl_Position = vec4(0.0, 0.0, 2.0, 1.0);    // (not there: outside the view)
-  if (there <= 0.0) return;
-  float ct = cos(a_j.x), st = sin(a_j.x), size = a_i.w * there * (2.0 - there);
+  float dist = length(at - u_eye);
+  v_c = vec3(0.0); v_t = vec4(0.0); gl_Position = vec4(0.0, 0.0, 2.0, 1.0);    // (a corner that is not there: outside the view)
+  if (u_born < 1.0 && fract(sin(dot(a_n, vec3(12.9898, 78.233, 37.719)) + a_j.w * 91.7) * 43758.5453) > u_born) return;   // (a face has a moment of its own to be there from: the same at its three corners, which have one facing)
+  float ct = cos(a_j.x), st = sin(a_j.x), size = a_i.w;
   // How much of itself it shows (see leaf): its detail grows from where it comes from, rank by rank, as the ship
   // comes near; the plain form that stood for it draws in under it and darkens; its flowers ride out on it.
   float lvl = clamp((u_near.x - dist) * u_near.y, 0.0, 1.0), dim = 1.0;
@@ -5458,10 +5459,10 @@ function drawPlanet(){
   const fw = into(planet, camView[2]), rt = into(planet, camView[0]), tp = into(planet, camView[1]), lensY = 2 * cam.focal * sky.view.visH, lensX = lensY * sky.cv.height / sky.cv.width, tilt = Math.abs(1 - 2 * sky.view.cy), edgeX = Math.hypot(1, lensX), edgeY = Math.hypot(1 + tilt, lensY);
   const inFrameAt = (dx, dy, dz, rad) => { const z = dx * fw[0] + dy * fw[1] + dz * fw[2]; return z > -rad && Math.abs(dx * rt[0] + dy * rt[1] + dz * rt[2]) * lensX <= z + rad * edgeX && Math.abs(dx * tp[0] + dy * tp[1] + dz * tp[2]) * lensY <= z * (1 + tilt) + rad * edgeY; };
   // What grows on them: for each chunk, each shape of the library that grows there, drawn once for all its plants
-  // (all of them near; a leading share of them far off, where the ground is painted with them too: see PLANT_VS).
+  // (all of them, at any distance: see PLANT_VS).
   if (INST && LIB.buf) {
     scene(plantProg, planet); alive(plantProg); faceNow = -1;
-    gl.uniform3f(plantProg.u.thin, THIN[0], THIN[1], THIN[2]); gl.uniform2f(plantProg.u.near, DETAIL[0], 1 / (DETAIL[0] - DETAIL[1]));
+    gl.uniform2f(plantProg.u.near, DETAIL[0], 1 / (DETAIL[0] - DETAIL[1]));
     {                                                // The leaves' mottle and the eye's motion. How much the eye is moving: its speed over the ground, and its turning as that carries a crown three
       // units off across the sight; units a second, taken up within a tenth of a second. With the eye at rest all the mottle is seen; it goes as the eye gathers way (from 0.10, all gone by
       // 0.45: the take-off roll), and once it has gone altogether it does not begin to come back until the eye has been at rest (under 0.10) for a full 1.2 s without a break: so it comes
@@ -5487,15 +5488,15 @@ function drawPlanet(){
     gl.vertexAttribPointer(0, 3, gl.FLOAT, false, 64, 0); gl.vertexAttribPointer(1, 3, gl.FLOAT, false, 64, 12); gl.vertexAttribPointer(2, 3, gl.FLOAT, false, 64, 24);
     gl.vertexAttribPointer(3, 3, gl.FLOAT, false, 64, 36); gl.vertexAttribPointer(4, 4, gl.FLOAT, false, 64, 48);
     for (let a = 5; a < 7; a++) { gl.enableVertexAttribArray(a); INST.vertexAttribDivisorANGLE(a, 1); }
+    for (const p of pieces) { const c = p.near; if (c && c.veg && c.born === undefined) c.born = awayOf(p) > BORN[0] ? s.t : -1e9; }   // (when a piece's plants begin to come in: the first frame they are there to be drawn, in sight or not; never, if the piece is near — see BORN)
     for (const [c, far, p] of seen) {
       if (!c.veg || !inFrameAt(c.vegMid[0] - ce[0], c.vegMid[1] - ce[1], c.vegMid[2] - ce[2], c.vegRad)) continue;   // (a chunk's plants: within its half-width of its middle, and no higher over the sea than the land stands)
-      onFace(plantProg, p);
+      onFace(plantProg, p); gl.uniform1f(plantProg.u.born, Math.min(1, (s.t - c.born) / BORN[1]));
       gl.bindBuffer(gl.ARRAY_BUFFER, c.veg);
-      // Every plant's plain form: each shape's plants at one call, and far off a leading share of them (the share kept at the chunk's nearest corner: further in, no more are).
-      const near = Math.max(0, far - 0.71 * CH), S = c.shapes, kept = 1 + (THIN[2] - 1) * sstep(THIN[0], THIN[1], near);
+      // Every plant's plain form: each shape's plants at one call.
+      const near = Math.max(0, far - 0.71 * CH), S = c.shapes;
       for (let k = 0; k < S.length; k += 3) {
-        let many = S[k + 2];
-        if (kept < 1) { const first = S[k + 1]; let lo = 0; while (lo < many && c.own[first + lo] < kept) lo++; many = lo; }
+        const many = S[k + 2];
         if (!many) continue;
         const at = S[k + 1] * 32;
         gl.vertexAttribPointer(5, 4, gl.FLOAT, false, 32, at); gl.vertexAttribPointer(6, 4, gl.FLOAT, false, 32, at + 16);
