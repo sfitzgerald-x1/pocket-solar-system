@@ -2268,22 +2268,38 @@ vec3 countryDrawn(vec3 alb, float steep, float turf, vec4 f1, vec4 f2, float w1,
 // blades out of them. It declares nothing: whoever uses it declares u_waters, and has realCell (REAL).
 const RIVERS_GLSL = `vec2 onEdge(float p){ p *= 0.0625; return p < 1.0 ? vec2(p, 0.0) : p < 2.0 ? vec2(1.0, p - 1.0) : p < 3.0 ? vec2(3.0 - p, 1.0) : vec2(0.0, 4.0 - p); }
 float toLine(vec2 q, vec2 a, vec2 b){ vec2 ab = b - a, aq = q - a; return length(aq - ab * clamp(dot(aq, ab) / max(dot(ab, ab), 1e-6), 0.0, 1.0)); }
+// A river's course across a cell is a curve, not a line ruled from edge to edge (which gave it a corner at every
+// edge). At each edge it runs the way the river is going there, which the cell's fourth number tells (one of sixteen
+// ways round, for each of its first two crossings: see /earth-life.js, where it is worked out from the cells either
+// side). The two cells that share a crossing are told the same line, so the course runs on smoothly from one into
+// the next; a river the data draws straight stays straight, and one it turns is turned.
+// toCurve: how far q is from the curve from a (leaving along ta) to b (leaving along tb): the nearest place on it is
+// sought from the nearest of five places along it.
+vec2 wayOf(vec2 v){ return v / max(length(v), 1e-4); }
+vec2 way16(float n){ return vec2(cos(n * 0.3926991), sin(n * 0.3926991)); }
+float toCurve(vec2 q, vec2 a, vec2 ta, vec2 b, vec2 tb){
+  vec2 ab = b - a; float l = 0.36 * length(ab) + 0.04, t = 0.1, dn = 9.0;
+  vec2 c1 = a + ta * l, c2 = b + tb * l, A = ab + 3.0 * (c1 - c2), B = 3.0 * (a - 2.0 * c1 + c2), C = 3.0 * (c1 - a);   // (the curve is ((A t + B) t + C) t + a)
+  for (int i = 0; i < 5; i++) { float u = 0.1 + 0.2 * float(i); vec2 p = ((A * u + B) * u + C) * u + a - q; float e = dot(p, p); if (e < dn) { dn = e; t = u; } }
+  for (int i = 0; i < 2; i++) { vec2 p = ((A * t + B) * t + C) * t + a, v = (3.0 * A * t + 2.0 * B) * t + C; t = clamp(t - dot(p - q, v) / max(dot(v, v), 1e-6), 0.0, 1.0); }
+  return length(((A * t + B) * t + C) * t + a - q);
+}
 // How far q (a place in a cell, 0..1 across it) is from the bank of the cell's river, in cells: under 0 in the water. k: what the cell holds.
-float riverOf(vec2 q, vec3 k){
+float riverOf(vec2 q, vec4 k){
   float wide = floor(k.b / 80.0), third = k.b - 80.0 * wide, r;
-  vec2 a = onEdge(k.r - 1.0);
-  if (k.g < 0.5) r = toLine(q, a, vec2(0.5));                                    // it rises or ends here
+  float w2 = floor(k.a / 16.0); vec2 a = onEdge(k.r - 1.0), ta = way16(k.a - 16.0 * w2);
+  if (k.g < 0.5) r = toCurve(q, a, ta, vec2(0.5), vec2(0.0));                                    // it rises or ends here
   else {
-    vec2 b = onEdge(k.g - 1.0);
-    if (third < 0.5) r = toLine(q, a, b);
-    else { vec2 e = onEdge(third - 1.0), m = (a + b + e) / 3.0; r = min(toLine(q, a, m), min(toLine(q, b, m), toLine(q, e, m))); }   // two rivers meet
+    vec2 b = onEdge(k.g - 1.0), tb = way16(w2);
+    if (third < 0.5) r = toCurve(q, a, ta, b, tb);
+    else { vec2 e = onEdge(third - 1.0), m = (a + b + e) / 3.0; r = min(toCurve(q, a, ta, m, vec2(0.0)), min(toCurve(q, b, tb, m, vec2(0.0)), toCurve(q, e, wayOf(m - e), m, vec2(0.0)))); }   // two rivers meet
   }
   return r - (0.060 + 0.035 * wide);
 }
-vec3 cellAt(vec2 c, float f){ return floor(texture2D(u_waters, vec2((f * 385.0 + c.x + 0.5) / 2310.0, (c.y + 0.5) / 385.0)).rgb * 255.0 + 0.5); }
+vec4 cellAt(vec2 c, float f){ return floor(texture2D(u_waters, vec2((f * 385.0 + c.x + 0.5) / 2310.0, (c.y + 0.5) / 385.0)) * 255.0 + 0.5); }
 float riverIn(vec2 g, vec2 c, float f){
   if (min(c.x, c.y) < 0.0 || max(c.x, c.y) > 383.0) return 9.0;
-  vec3 k = cellAt(c, f);
+  vec4 k = cellAt(c, f);
   return k.r < 0.5 ? 9.0 : riverOf(g - c, k);
 }
 // How far a place in the maps is from a river's bank, in cells (9: no river is near). bend: a little by which the
@@ -2293,7 +2309,7 @@ float riverIn(vec2 g, vec2 c, float f){
 float riverAt(vec2 x, vec2 bend, out float lakes){
   vec3 gc = realCell(x);
   vec2 g = gc.xy + bend, c = clamp(floor(g), 0.0, 383.0);
-  vec3 k = cellAt(c, gc.z);
+  vec4 k = cellAt(c, gc.z);
   float r = 9.0;
   lakes = 1.0;
   if (k.r > 0.5) r = riverOf(g - c, k);
@@ -2626,15 +2642,19 @@ ${FINE ? `  { float pr = 0.5 * (a1 - 0.004), wq = u_life * (1.0 - ramp(0.009, 0.
     float tws = TWI * (1.0 - u_out); vec3 swashL = AMBC * 1.2 + SUNC * 0.75 * (1.0 - 0.60 * tws);   // (the sunset's light on it, brought down whole and not cut off white: as on the sea's own foam beyond it)
     col = mix(col, show(vec3(0.915, 0.86, 0.80) * mix(min(swashL, vec3(1.0)), swashL / max(1.0, max(swashL.r, max(swashL.g, swashL.b))), tws)), 0.80 * beach * (1.0 - smoothstep(0.55 * reach, reach, K_run)) * (1.0 - ramp(0.0035, 0.0100, pxw)));   // (fine work: gone from high up, where it would be a white line drawn round the land)
   }
-  float cellw = u_R * 1.5707963 / 384.0, wet = smoothstep(0.45, 0.75, lake);
+  float cellw = u_R * 1.5707963 / 384.0, wet = smoothstep(0.45, 0.75, lake), rvk = 9.0, lakeWet = 0.0;
   if (u_life > 0.5) {
     float px = max(pxw, 1e-4) / cellw, lakes, rv = riverAt(P.xz, 0.14 * (vec2(v2, v1) - 0.5), lakes);   // (bent by the broad noise: by the turf's grain a river's edge was a saw's)
     if (rv < px + 0.045) col = mix(col, col * vec3(0.66, 0.71, 0.58), (1.0 - ramp(px, px + 0.045, rv)) * (1.0 - ramp(0.30, 0.55, steepWas(steep))) * (1.0 - ramp(0.012, 0.045, px)) * (1.0 - snow));   // its bank: the ground darkens toward the water
     if (u_lit > 0.5 && (lakes > 0.5 || px > 0.3)) wet = max(wet, 1.0 - ramp(-px, px, lakeShore(uv) + 0.03 * (v3 - 0.5)));
+    rvk = rv; lakeWet = wet;
+    // (its strand: along the water a strip of sand, or of mud where the country is cool, wider than the bank is dark)
+    if (rv < px + 0.050) col = mix(col, show(mix(vec3(0.27, 0.24, 0.19), vec3(0.50, 0.44, 0.31), K_warm) * (AMBC * 0.9 + SUNC * (0.22 + 0.9 * max(dot(nl, LDIR), 0.0)))), 0.85 * (1.0 - ramp(0.020 + px, 0.050 + px, rv)) * (1.0 - ramp(0.30, 0.55, steepWas(steep))) * (1.0 - ramp(0.012, 0.045, px)) * (1.0 - snow));
     if (rv < px) wet = max(wet, (1.0 - ramp(-px, px, rv)) * (1.0 - ramp(0.30, 0.55, steepWas(steep))) * clamp(0.16 / px, 0.0, 1.0));
   }
   if (wet > 0.0) {
-    vec3 water = show(vec3(0.030, 0.120, 0.200) * (AMBC + 0.45 * SUNC)) * 0.62 + mix(HAZE, ZEN, 0.35) * 0.40;
+    // (a river is shoal at its banks and deeper in mid stream: paler and greener at the edge, dark in the middle. Not a lake, whose shore is not a river's bank.)
+    vec3 water = show(mix(vec3(0.150, 0.230, 0.190), vec3(0.030, 0.120, 0.200), (rvk > 8.0 || lakeWet > 0.25) ? 1.0 : ramp(0.004, 0.040, -rvk)) * (AMBC + 0.45 * SUNC)) * 0.62 + mix(HAZE, ZEN, 0.35) * 0.40;
     vec3 frozen = show(vec3(0.80, 0.87, 0.93) * (AMBC * 0.95 + SUNC * (0.22 + 0.9 * max(dot(upv, LDIR), 0.0))));
     col = mix(col, mix(water, frozen, smoothstep(0.45, 0.80, snow)), wet);
   }

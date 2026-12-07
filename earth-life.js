@@ -23,7 +23,9 @@
 //            river meets the cell's edge, each as 1 + so many sixteenths of a cell round the edge (from 0: along
 //            the bottom, up the right side, back along the top, down the left): red, the first; green, the second
 //            (0: the river rises or ends in the cell); blue, a third where two rivers meet (or 0), plus 80 times
-//            how wide the river is (0, 1, 2). Nothing until it has come, and the lakes with it.
+//            how wide the river is (0, 1, 2). Nothing until it has come, and the lakes with it. To the GPU each
+//            cell goes with a fourth number, worked out here: the way the river is going at each of its first
+//            two crossings, one of sixteen ways round (the first's, plus 16 times the second's): see wayIn.
 //   clouds   (With, under it in the same picture, what the mountains do to the light: see horizons.) Where the cloud deck is, for the shadows it casts: how thick sky.js's clouds are (sky.density) over
 //            each place, in the clouds' own frame — which the wind turns round the planet (sky.wind), the clouds
 //            themselves never changing in it — on a cube: six faces side by side, 193 points to a face's edge, the
@@ -180,12 +182,14 @@ function seaIce(x, y, z, band){
 // the land. cells: the rivers' picture; lk: the lights' (its lowest third, the lakes). A face at a time.
 let rivers = () => {};
 function near(cells, lk, done){
-  const { data, w, h } = cells, M = h, n = M - 1, px = new Uint8Array(w * h * 3), L = lk.data, lo = 2 * M * lk.w * 4;
+  const { data, w, h } = cells, M = h, n = M - 1, px = new Uint8Array(w * h * 4), L = lk.data, lo = 2 * M * lk.w * 4;
   let f = 0;
   const face = () => {
+    const cell = (ci, cj) => { if (ci < 0 || cj < 0 || ci > n - 1 || cj > n - 1) return null; const q = (cj * w + f * M + ci) * 4; return data[q] ? [data[q], data[q + 1], data[q + 2]] : null; };
     for (let j = 0; j < M; j++) for (let i = 0; i < M; i++) {
-      const c = j * w + f * M + i, o = c * 3;
-      px[o] = data[c * 4]; px[o + 1] = data[c * 4 + 1]; px[o + 2] = data[c * 4 + 2];
+      const c = j * w + f * M + i, o = c * 4;
+      px[o] = data[o]; px[o + 1] = data[o + 1]; px[o + 2] = data[o + 2];
+      if (px[o] && i < n && j < n) px[o + 3] = wayIn(cell, i, j, 0) + (px[o + 1] ? 16 * wayIn(cell, i, j, 1) : 0);   // (the ways the river is going at its crossings)
       if (px[o] || i >= n || j >= n) continue;
       let r = 0;
       for (let dj = -1; dj <= 1 && !r; dj++) for (let di = -1; di <= 1; di++) { const a = i + di, b = j + dj; if (a >= 0 && b >= 0 && a < n && b < n && data[(b * w + f * M + a) * 4]) { r = 1; break; } }
@@ -250,14 +254,42 @@ function horizons(T, R, up, done){
 let water = null;
 const onEdge = p => { p *= 0.0625; return p < 1 ? [p, 0] : p < 2 ? [1, p - 1] : p < 3 ? [3 - p, 1] : [0, 4 - p]; };
 const toLine = (qx, qy, a, b) => { const abx = b[0] - a[0], aby = b[1] - a[1], aqx = qx - a[0], aqy = qy - a[1], t = Math.min(1, Math.max(0, (aqx * abx + aqy * aby) / Math.max(abx * abx + aby * aby, 1e-6))); return Math.hypot(aqx - abx * t, aqy - aby * t); };
-function riverOf(qx, qy, kr, kg, kb){
-  const wide = Math.floor(kb / 80), third = kb - 80 * wide, a = onEdge(kr - 1);
+// (the course across a cell is a curve that runs at each edge the way the river is going there: as riverOf and toCurve in the shader)
+// farOf: where, in its cell, the river that crosses at one of a cell's crossings leads (which: 0, 1 for its first two): its other
+// crossing, the cell's middle where it rises or ends, or the meeting where rivers meet. k: what the cell holds.
+const farOf = (k, which) => { const wide = Math.floor(k[2] / 80), third = k[2] - 80 * wide, a = onEdge(k[0] - 1), b = k[1] < 0.5 ? [0.5, 0.5] : onEdge(k[1] - 1); if (third > 0.5) { const c = onEdge(third - 1); return [(a[0] + b[0] + c[0]) / 3, (a[1] + b[1] + c[1]) / 3]; } return which ? a : b; };
+// wayIn: the way a river is going, into the cell (ci, cj), at its crossing `which` (0 or 1): one of sixteen ways round (0: toward
+// +x; 4: toward +y). It is the line from the far end of the river in the cell beyond that edge to this cell's own far end, so that
+// the two cells are told the same line and the course has no corner between them; where the cell beyond holds no river at that
+// crossing, the river's own line across this cell; and where the crossing is the third of a meeting beyond (whose third river
+// runs straight to its meeting), that river's line. cell(i, j): what a cell holds, or null.
+function wayIn(cell, ci, cj, which){
+  const k = cell(ci, cj), p = (which ? k[1] : k[0]) - 1, e = onEdge(p), s = p * 0.0625, n = s < 1 ? [0, 1] : s < 2 ? [-1, 0] : s < 3 ? [0, -1] : [1, 0], own = farOf(k, which);
+  let vx = own[0] - e[0], vy = own[1] - e[1];
+  const k2 = cell(ci - n[0], cj - n[1]);
+  if (k2) {
+    const x = [e[0] + n[0], e[1] + n[1]], t2 = k2[2] - 80 * Math.floor(k2[2] / 80), at = q => (q[0] - x[0]) * (q[0] - x[0]) + (q[1] - x[1]) * (q[1] - x[1]) < 0.001;
+    if (t2 > 0.5 && at(onEdge(t2 - 1))) { const m = farOf(k2, 0); vx = x[0] - m[0]; vy = x[1] - m[1]; }
+    else { const w2 = at(onEdge(k2[0] - 1)) ? 0 : k2[1] > 0.5 && at(onEdge(k2[1] - 1)) ? 1 : -1; if (w2 >= 0) { const f2 = farOf(k2, w2); vx -= f2[0] - x[0]; vy -= f2[1] - x[1]; } }
+  }
+  const flip = vx < 0 || (vx === 0 && vy < 0), q = Math.round(Math.atan2(flip ? -vy : vy, flip ? -vx : vx) / (Math.PI / 8));   // (rounded on one side of the line, so that the two cells get ways exactly opposite)
+  return (q + (flip ? 8 : 0) + 16) % 16;
+}
+const NONE = [0, 0], way16 = n => [Math.cos(n * 0.3926991), Math.sin(n * 0.3926991)];
+const toCurve = (qx, qy, a, ta, b, tb) => { const abx = b[0] - a[0], aby = b[1] - a[1], l = 0.36 * Math.hypot(abx, aby) + 0.04, c1x = a[0] + ta[0] * l, c1y = a[1] + ta[1] * l, c2x = b[0] + tb[0] * l, c2y = b[1] + tb[1] * l;
+  const Ax = abx + 3 * (c1x - c2x), Ay = aby + 3 * (c1y - c2y), Bx = 3 * (a[0] - 2 * c1x + c2x), By = 3 * (a[1] - 2 * c1y + c2y), Cx = 3 * (c1x - a[0]), Cy = 3 * (c1y - a[1]);
+  let t = 0.1, dn = 9;
+  for (let i = 0; i < 5; i++) { const u = 0.1 + 0.2 * i, px = ((Ax * u + Bx) * u + Cx) * u + a[0] - qx, py = ((Ay * u + By) * u + Cy) * u + a[1] - qy, e = px * px + py * py; if (e < dn) { dn = e; t = u; } }
+  for (let i = 0; i < 2; i++) { const px = ((Ax * t + Bx) * t + Cx) * t + a[0] - qx, py = ((Ay * t + By) * t + Cy) * t + a[1] - qy, vx = (3 * Ax * t + 2 * Bx) * t + Cx, vy = (3 * Ay * t + 2 * By) * t + Cy; t = Math.min(1, Math.max(0, t - (px * vx + py * vy) / Math.max(vx * vx + vy * vy, 1e-6))); }
+  return Math.hypot(((Ax * t + Bx) * t + Cx) * t + a[0] - qx, ((Ay * t + By) * t + Cy) * t + a[1] - qy); };
+function riverOf(qx, qy, kr, kg, kb, ci, cj, cell){
+  const wide = Math.floor(kb / 80), third = kb - 80 * wide, a = onEdge(kr - 1), ta = way16(wayIn(cell, ci, cj, 0));
   let r;
-  if (kg < 0.5) r = toLine(qx, qy, a, [0.5, 0.5]);
+  if (kg < 0.5) r = toCurve(qx, qy, a, ta, [0.5, 0.5], NONE);
   else {
-    const b = onEdge(kg - 1);
-    if (third < 0.5) r = toLine(qx, qy, a, b);
-    else { const c = onEdge(third - 1), m = [(a[0] + b[0] + c[0]) / 3, (a[1] + b[1] + c[1]) / 3]; r = Math.min(toLine(qx, qy, a, m), toLine(qx, qy, b, m), toLine(qx, qy, c, m)); }
+    const b = onEdge(kg - 1), tb = way16(wayIn(cell, ci, cj, 1));
+    if (third < 0.5) r = toCurve(qx, qy, a, ta, b, tb);
+    else { const c = onEdge(third - 1), m = [(a[0] + b[0] + c[0]) / 3, (a[1] + b[1] + c[1]) / 3], l = Math.max(Math.hypot(m[0] - c[0], m[1] - c[1]), 1e-4); r = Math.min(toCurve(qx, qy, a, ta, m, NONE), toCurve(qx, qy, b, tb, m, NONE), toCurve(qx, qy, c, [(m[0] - c[0]) / l, (m[1] - c[1]) / l], m, NONE)); }
   }
   return r - (0.060 + 0.035 * wide);
 }
@@ -269,7 +301,8 @@ function river(x, y, z){
   else if (ay >= az) { if (y > 0) { f = 2; u = x / y; v = -z / y; } else { f = 3; u = -x / y; v = -z / y; } }
   else if (z > 0) { f = 4; u = x / z; v = y / z; } else { f = 5; u = x / z; v = -y / z; }
   const s = (Math.atan(u) / (Math.PI / 2) + 0.5) * n, t = (Math.atan(v) / (Math.PI / 2) + 0.5) * n, i = Math.min(s | 0, n - 1), j = Math.min(t | 0, n - 1);
-  const at = (ci, cj) => { if (ci < 0 || cj < 0 || ci > n - 1 || cj > n - 1) return 9; const o = (cj * w + f * (n + 1) + ci) * 4; return data[o] ? riverOf(s - ci, t - cj, data[o], data[o + 1], data[o + 2]) : 9; };
+  const cell = (ci, cj) => { if (ci < 0 || cj < 0 || ci > n - 1 || cj > n - 1) return null; const o = (cj * w + f * (n + 1) + ci) * 4; return data[o] ? [data[o], data[o + 1], data[o + 2]] : null; };
+  const at = (ci, cj) => { const k = cell(ci, cj); return k ? riverOf(s - ci, t - cj, k[0], k[1], k[2], ci, cj, cell) : 9; };
   const qx = s - i, qy = t - j, sx = qx >= 0.5 ? 1 : -1, sy = qy >= 0.5 ? 1 : -1, nx = Math.min(qx, 1 - qx), ny = Math.min(qy, 1 - qy);
   let r = at(i, j);
   if (nx < 0.17) r = Math.min(r, at(i + sx, j));       // the cells beside, where it is near enough to them for their river to reach it
@@ -370,13 +403,13 @@ function make(gl, T, units, sky, opt){
   // the rivers: a picture in colours, a cell of the grid to a pixel, read as it is (never smoothed). Before it goes
   // to the GPU every cell with no river is told what is near it (see near), for which the lakes must have come too.
   if (units[4] !== undefined) {
-    const none = tex(units[4], gl.RGB, 1, 1, new Uint8Array([0, 0, 0]), false), wm = new Image();
+    const none = tex(units[4], gl.RGBA, 1, 1, new Uint8Array([0, 0, 0, 0]), false), wm = new Image();
     let cells = null, sent = false;
     rivers = () => {
       if (sent || !cells || !ice) return;
       sent = true;
       near(cells, ice, px => {
-        gl.deleteTexture(none); tex(units[4], gl.RGB, cells.w, cells.h, px, false);
+        gl.deleteTexture(none); tex(units[4], gl.RGBA, cells.w, cells.h, px, false);
         gl.activeTexture(gl.TEXTURE0 + units[4]); gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST); gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST); gl.activeTexture(gl.TEXTURE0);
       });
     };
