@@ -3416,7 +3416,6 @@ const FAR_DRIVE = 2, FAR_MOST = 120, FAR_HOLD = 520;   // the autopilot's deep-s
 // quarter of a second, so that the push and the lurch that is seen (drive.js) are one event.
 const WARP = (() => { const v = parseFloat(new URLSearchParams(location.search).get("warp")); return isFinite(v) ? clamp(v, 1.5, 6) : 4; })();   // (4: chosen by flying it, about 47 s to Mars; ?warp=N is for tests)
 function warpOut(){ if (s.boom) return planet; const at = sphereOf(s.pos); return at && at.of && !at.mu ? at : null; }   // the world that forbids the drive, or null: only a small moon the ship is beside
-const warpBarred = warpOut;
 const FAR_TURN = 0.2;   // …and its turn guard. On that drive the ship is never asked to close on its world faster than leaves it able to turn onto its way to it: its speed across that way has to be shed before it is there, and the faster it closes the more of it there is (rounding the sun at 60 with its world not far behind it, it came out 16 a second off its way and swept past: at the old 40 it came out 9 off and turned in time). The share of its push counted on for the turning; 0: no guard
 const SLIP = [1.0, 6.0], VANE = 6.0;   // in air it flies as a plane does. Its wings: how fast its going sideways, and its going flat-on, are turned into going forward (per second); its fins: how fast its nose swings to the way it is going
 const TURN = [1.1, 1.1, 2.0];       // how fast it can turn, rad/s: nose up or down, nose left or right, roll
@@ -6570,7 +6569,14 @@ const lampBtn = document.createElement("div");
 lampBtn.setAttribute("role", "button"); lampBtn.style.cssText = viewBtn.style.cssText; lampBtn.style.display = "none";
 lampBtn.addEventListener("pointerdown", e => { e.preventDefault(); e.stopPropagation(); s.lamps = !s.lamps; });
 lampBtn.addEventListener("contextmenu", e => e.preventDefault());
-cruiseBar.append(cruiseWord, cruiseBtn, viewBtn, lampBtn);
+// The warp drive's, where there are keys: always first in this row (so it never moves as the others come and go), saying its key, lit while the hand's drive burns (by
+// touch the drive has its own button over the pad). The drive may be lit anywhere, standing on the ground too, so
+// its control is in sight wherever the ship is, at a world or far from every one.
+const warpChip = document.createElement("div");
+warpChip.setAttribute("role", "button"); warpChip.style.cssText = viewBtn.style.cssText; warpChip.style.display = "none"; warpChip.textContent = "F  WARP"; warpChip.look = "";
+warpChip.addEventListener("pointerdown", e => { e.preventDefault(); e.stopPropagation(); stir(); warpKey(); });
+warpChip.addEventListener("contextmenu", e => e.preventDefault());
+cruiseBar.append(warpChip, cruiseWord, cruiseBtn, viewBtn, lampBtn);
 document.body.appendChild(cruiseBar);
 let cruiseShown = "", quiet = false;
 let touchy = false, hintShown = -1, flown = 0, hintFoot = 0, padLocked = false;
@@ -6578,7 +6584,7 @@ let touchy = false, hintShown = -1, flown = 0, hintFoot = 0, padLocked = false;
 // thumbs at its lower corners: see layout. flat: any touch screen in landscape, a tablet's too (the lock's panel).
 // And the screen's safe area — a notch at a side, the home bar at the foot — is kept out of: its insets are read
 // from a hidden element the page's own env() values pad.
-let wide = false, flat = false, dialBox = null, inL = 0, inR = 0, inB = 0, padR = 12, padB = 14, padUp = 112, ringOn = false;
+let wide = false, flat = false, dialBox = null, inL = 0, inR = 0, inB = 0, padR = 12, padB = 14, padUp = 112, warpH = 36, hintUp = 0, ringOn = false;
 const STICK = (/[?&]stick=(\w+)/.exec(location.search) || [])[1] || "bank";   // (read once at load: bank, the finger's own law under the thumb; keys, the arrow keys under it; 0, no stick: today's law everywhere)
 const insetEl = document.createElement("div"), ringEl = document.createElement("div"), ringDot = document.createElement("i");
 insetEl.style.cssText = "position:fixed;left:0;top:0;width:0;height:0;visibility:hidden;pointer-events:none;padding:0 env(safe-area-inset-right,0px) env(safe-area-inset-bottom,0px) env(safe-area-inset-left,0px)";
@@ -6593,7 +6599,7 @@ function stickRing(){                                // the stick's ring, where 
   const top = barFoot + (titleOn ? 84 : 8);           // (sideways the readout is at the top left, under the site's bar — and under the title while that is there)
   if (wide && dial.topAt !== top) { dial.topAt = top; dial.style.top = top + "px"; }
 }
-let aloft = 0, gravOwed = null, grav0 = planet;
+let gravOwed = null, grav0 = planet;
 // The keys are not listed: each is said, in a line where the hint is, when it is of use — and no longer once it
 // has been used a time or two, or has been up for its share of time. One at a time, the first that applies:
 //   before any control is touched      how to fly at all
@@ -6623,7 +6629,6 @@ function promptNow(){
     if (s.fair < 0.1) return used.up < 2 || stuck ? ["liftonly", touchy ? "NO AIR HERE FOR THE WINGS\nLIFT  RISES OFF THE GROUND" : "NO AIR HERE FOR THE WINGS   \u00b7   R  LIFTS OFF"] : ["", ""];
     return used.up < 2 || (stuck && now - fwdSince > 6000) ? ["lift", touchy ? "LIFT  RISES OFF THE GROUND\nENGINES  TAKES OFF ALONG IT" : "R  LIFT OFF   \u00b7   OR SPACE  TO TAKE OFF ALONG THE GROUND"] : ["", ""];
   }
-  if (!s.warp && used.warp < 1 && (s.keys.fwd || s.lock) && now - fwdSince > 6000 && !s.on && s.fair <= 0.004 && !warpBarred()) return ["warp", touchy ? "WARP  LIGHTS THE WARP DRIVE" : "F  WARP DRIVE"];   // (burning steadily out of the air, where a hand's engines give a quarter of their push: the drive is offered, until it has been lit once)
   if (s.keys.fwd && !s.lock && used.engLock < 1 && now - fwdSince > 5000) return ["englock", touchy ? "TAP ENGINES TWICE TO LOCK THEM ON" : "SHIFT + SPACE  LOCKS THE ENGINES ON"];
   if (flown < 45 && used.steer < 1) return ["steer", touchy ? (wide && STICK !== "0" ? "THE LEFT THUMB STEERS   \u00b7   A FLICK ROLLS" : "HOLD TO STEER   \u00b7   SWIPE TO ROLL") : "ARROWS  BANK AND PITCH   \u00b7   Q E  RUDDER"];
   if (flown < 45 && used.fwd < 1) return ["burn", touchy ? "ENGINES  DRIVES IT" : "SPACE  ENGINES"];
@@ -6639,7 +6644,7 @@ warpEl.style.cssText = "position:fixed;right:12px;bottom:112px;z-index:2;display
 warpEl.addEventListener("pointerdown", e => { e.preventDefault(); stir(); warpKey(); });
 document.body.appendChild(warpEl);
 let warpShown = null;
-function warpButton(){ const on = touchy && !s.boom && s.mode !== "intro" && (s.warp || (s.touched && aloft > 6 && !s.pilot && !warpOut()))   /* (by touch its button comes once the visitor has had the ship off the ground a little, six seconds all told: not beside the first prompt on the grass, and not for one who has touched a control and is standing there) */, look = on ? (s.warp ? "lit" : "may") : ""; if (look !== warpShown) { warpShown = look; dialAt = -1;   /* (the row over it is placed again at once: sideways on a phone the cruise's button stood on the WARP button for a fifth of a second as that came) */ warpEl.style.display = on ? "flex" : "none"; warpEl.style.background = s.warp ? "rgba(255,255,255,.24)" : "rgba(8,12,28,.5)"; } }
+function warpButton(){ const on = touchy   /* (by touch its button is always in its place, from the first frame: standing, flying, at every world and in space. The drive may be lit from the surface, and a control that may be used is one that can be seen. Where the drive is refused — under the autopilot, beside a small moon — a press says why) */, look = on ? (s.warp ? "lit" : "may") : ""; if (look !== warpShown) { warpShown = look; dialAt = -1; warpEl.style.display = on ? "flex" : "none"; warpEl.style.background = s.warp ? "rgba(255,255,255,.24)" : "rgba(8,12,28,.5)"; } if (!touchy) { const lookC = s.warp ? "lit" : "may"; if (lookC !== warpChip.look) { warpChip.look = lookC; cruiseShown = ""; warpChip.style.background = s.warp ? "rgba(255,255,255,.24)" : "rgba(8,12,28,.45)"; } } }
 const titleEl = document.createElement("div");
 titleEl.setAttribute("aria-hidden", "true");
 titleEl.style.cssText = "position:fixed;left:22px;top:96px;z-index:2;opacity:1;transition:opacity 1.6s;" + TEXT;
@@ -6651,7 +6656,7 @@ function layout(ev){
   // lines turning where they must — beside the touch pad, where there is one.)
   // A PHONE HELD SIDEWAYS (wide) is laid out for two thumbs at its lower corners, the ship and the horizon clear
   // between them. Under the right thumb a grid two buttons wide, the foot row ENGINES and BRAKE, over it LIFT and
-  // TARGET, over that LIGHTS and WARP when they are offered, over that the cruise's (each 72 by 46, none in the middle
+  // TARGET, over that LIGHTS (when the lamps are offered: its place is empty otherwise) and WARP (always), over that the cruise's (each 72 by 46, none in the middle
   // third). The left thumb steers (see the sky's pointerdown). The readout is two short lines at the top left under
   // the site's bar, where no thumb covers it; the prompt and the cue are at the foot, between the thumbs; the lock's
   // words and buttons are in one row under the bar (so too on a tablet held sideways), never over the ship.
@@ -6672,7 +6677,7 @@ function layout(ev){
   pad.style.display = touchy ? "grid" : "none";
   pad.style.right = padR + "px"; pad.style.bottom = padB + "px"; pad.style.gridTemplateColumns = wide ? "repeat(2,72px)" : "repeat(2,66px)";
   for (const k in padKeys) { padKeys[k].style.height = wide ? "44px" : tall ? "42px" : "38px"; padKeys[k].style.order = !wide ? "" : k === "up" ? "1" : k === "lock" ? "2" : k === "fwd" ? "3" : "4"; }
-  warpEl.style.right = padR + "px"; warpEl.style.bottom = (wide ? padB + 106 : padUp) + "px"; warpEl.style.width = wide ? "70px" : "139px"; warpEl.style.height = wide ? "44px" : "34px";
+  warpEl.style.right = padR + "px"; warpEl.style.bottom = (wide ? padB + 106 : padUp) + "px"; warpEl.style.width = wide ? "70px" : "139px"; warpEl.style.height = wide ? "44px" : tall ? "42px" : "34px"; warpH = wide ? 46 : tall ? 44 : 36;   // (upright on a phone it is 44 px high, as the pad's buttons are)
   dial.style.left = left + "px"; dial.style.letterSpacing = touchy ? ".06em" : ".12em";
   dial.style.bottom = wide ? "auto" : (18 + lift) + "px"; dial.topAt = -1; if (!wide) dial.style.top = "auto";
   cruiseBar.style.maxWidth = wide ? "151px" : touchy ? "calc(100vw - 176px)" : "calc(100vw - 36px)";   // (by touch the row of buttons over the readout — CRUISE, LEAVE CRUISE, the view, the lights — keeps left of the pad and the WARP button, as the readout does, and turns onto a second row and a third where it must: four of them ran under the WARP button at 375 wide)
@@ -6746,7 +6751,7 @@ function place(mk, b, room){
     if (mk === hail && over) { x = over.x; y = over.y + 18; } else { x = W / 2; y = Math.min(Math.max(y, 0.30 * H), 0.62 * H); }
   }
   mk.m.style.transform = "translate(" + x.toFixed(1) + "px," + y.toFixed(1) + "px)";
-  let top = Math.max(Math.min(r + 6, H - y - (touchy ? room + 170 : mk === mark ? markH + footClear : room)), barFoot + 8 - y);
+  let top = Math.max(Math.min(r + 6, H - y - (touchy ? Math.max(room, mk === mark ? markH : 0) + Math.max(170, padUp + warpH + 8, hintUp + 6) : mk === mark ? markH + footClear : room)), barFoot + 8 - y);
   if (mk === mark && box && station(b) && len(sub(s.pos, b.pos)) < 4) top = barFoot + 8 - y;   // (at its station by a moon no bigger than itself: the brackets stay on the rock, and the words and buttons go up under the site's bar — they lay over the rock and the ship both)
   // …and it keeps clear of the ship, as it does of the readout's rows: a world flown to by the autopilot is
   // straight ahead for the whole trip, and its words and buttons lay across the ship, or just under it. Where they
@@ -6933,35 +6938,36 @@ function readout(){
   // Cruising is for watching: a few seconds after the last key or movement of the pointer, everything on the screen
   // but the word CRUISE and its two buttons fades away; any key, or the pointer moving, brings it back.
   const hush = s.mode === "cruise" && performance.now() - woke > 4500;
-  if (hush !== quiet) { quiet = hush; dial.style.opacity = hush ? "0" : dialOn ? "1" : "0"; pad.style.opacity = hush ? "0.16" : "1"; pad.style.transition = "opacity .8s"; hintShown = -1; }
+  if (hush !== quiet) { quiet = hush; dial.style.opacity = hush ? "0" : dialOn ? "1" : "0"; pad.style.opacity = warpEl.style.opacity = hush ? "0.16" : "1"; pad.style.transition = warpEl.style.transition = "opacity .8s"; hintShown = -1; }
   if (!dialOn && (flown || s.fair < 0.02)) { dialOn = true; if (!quiet) dial.style.opacity = "1"; }
   {
     const can = s.mode !== "intro" && !s.boom && (s.cruise || !!at), view = cruiseView === "side" ? "CHASE VIEW" : "SIDE VIEW";
     const lamps = !s.boom && lampOffer(at);       // (the lamps' button: with the cruise's, or by itself where those are not offered — before the controls are first taken, at night)
-    const key = (!can ? "" : s.cruise ? "on " + view : "off") + (lamps ? (s.lamps ? " lit" : " dark") : "") + (touchy ? "t" : "k");
+    const chip = !touchy && !!warpChip.look, key = (!can ? "" : s.cruise ? "on " + view : "off") + (lamps ? (s.lamps ? " lit" : " dark") : "") + (touchy ? "t" : "k") + (chip ? "w" : "");
     if (key !== cruiseShown) {
-      cruiseShown = key; cruiseBar.style.display = can || lamps ? "flex" : "none";
+      cruiseShown = key; cruiseBar.style.display = can || lamps || chip ? "flex" : "none"; warpChip.style.display = chip ? "block" : "none";
       cruiseWord.textContent = s.cruise ? "CRUISE" : ""; cruiseWord.style.display = can && s.cruise && !wide ? "block" : "none";
       const disp = wide ? "flex" : "block", two = w => wide ? w.replace(" ", "\n") : w;   // (sideways on a phone each is a button of the right thumb's grid, its two words one over the other)
       cruiseBtn.textContent = (touchy ? "" : "C  ") + (s.cruise ? two("LEAVE CRUISE") : "CRUISE"); cruiseBtn.style.display = can ? disp : "none"; viewBtn.textContent = (touchy ? "" : "V  ") + two(view); viewBtn.style.display = can && s.cruise ? disp : "none";
       lampBtn.textContent = (touchy ? "" : "L  ") + (s.lamps ? two("LIGHTS OFF") : "LIGHTS"); lampBtn.style.display = lamps ? disp : "none";
     }
-    if (can || lamps) { const foot = wide ? padB + 106 + (lamps || warpShown ? 53 : 0) : Math.max(Math.round(innerHeight - dial.getBoundingClientRect().top + 8), touchy ? padUp : 0); if (foot !== cruiseBar.foot) { cruiseBar.foot = foot; cruiseBar.style.bottom = foot + "px"; } }
+    if (can || lamps || chip) { const foot = wide ? padB + 106 + (lamps || warpShown ? 53 : 0) : Math.max(Math.round(innerHeight - dial.getBoundingClientRect().top + 8), touchy ? padUp : 0); if (foot !== cruiseBar.foot) { cruiseBar.foot = foot; cruiseBar.style.bottom = foot + "px"; } }
   }
   const barUp = cruiseBar.style.display !== "none" && (touchy || innerWidth < 1180) ? (touchy ? 44 : 30) : 0;   // (where the hint is on the left, it keeps above the cruise button too)
   const crowd = !touchy && innerWidth >= 1180 && !!promptShown && dial.getBoundingClientRect().right > innerWidth - 22 - (hint.offsetWidth || 0) - 28;   // (a wide window, where the prompt stands at the right of the readout's own line: the readout's row has grown long enough to reach it)
   if (wide) { if (hintFoot !== -1) { hintFoot = -1; hint.style.bottom = padB + "px"; } }   // (sideways on a phone: at the foot, between the thumbs)
-  else if (touchy || orbiting || hintFoot || barUp || crowd) { const foot = (touchy ? Math.max(Math.round(innerHeight - dial.getBoundingClientRect().top + 10), padUp) : orbiting || barUp || crowd ? Math.round(innerHeight - dial.getBoundingClientRect().top + 8) : 0) + barUp; if (foot !== hintFoot) { hintFoot = foot; hint.style.bottom = foot ? foot + "px" : innerWidth < 1180 ? "44px" : "18px"; } }   // (the hint keeps above the readout, however many lines that has)
+  else if (touchy || orbiting || hintFoot || barUp || crowd) { const foot = (touchy ? Math.max(Math.round(innerHeight - dial.getBoundingClientRect().top + 10), padUp) + Math.max(barUp, warpH + 8) : (orbiting || barUp || crowd ? Math.round(innerHeight - dial.getBoundingClientRect().top + 8) : 0) + barUp);   /* (by touch the prompt runs the window's width: it keeps above the WARP button, which is always there, as it does above the cruise's row) */ if (foot !== hintFoot) { hintFoot = foot; hint.style.bottom = foot ? foot + "px" : innerWidth < 1180 ? "44px" : "18px"; } }   // (the hint keeps above the readout, however many lines that has)
   padKeys.lock.style.borderColor = s.target ? "rgba(255,255,255,.9)" : "rgba(255,255,255,.34)";
   if (s.lock !== padLocked) { padLocked = s.lock; padKeys.fwd.textContent = s.lock ? "LOCKED" : "ENGINES"; padKeys.fwd.style.borderColor = s.lock ? "rgba(255,190,110,.95)" : "rgba(255,255,255,.34)"; padKeys.fwd.style.color = s.lock ? "rgba(255,205,140,1)" : "rgba(255,255,255,.8)"; }
   // the hint: whatever key is of use now (see promptNow), if any
-  if (s.mode === "manual" || s.mode === "pilot" || s.mode === "cruise") { flown += 0.2; if (!s.on) aloft += 0.2; }   // (aloft: how long the visitor has had it OFF THE GROUND, all told: the phone's WARP button waits for that, not for the first touch — one who touches a control and stands looking at the sunset is not offered the drive)
+  if (s.mode === "manual" || s.mode === "pilot" || s.mode === "cruise") { flown += 0.2; }
   let [id, said] = promptNow();
   if (id && id !== "fly" && id !== "lift") { promptFor[id] = (promptFor[id] || 0) + 0.2; if (promptFor[id] > 24) said = ""; }
   if (quiet) said = "";
   if (said !== promptShown) { promptShown = said; if (said) hint.textContent = !touchy && innerWidth < 760 ? said.replace(/   \u00b7   /g, "\n") : said; }   // (a narrow window: each key on a line of its own)
   const shown = said ? 0.86 : 0;
   if (shown !== hintShown) { hintShown = shown; hint.style.opacity = String(shown); }
+  hintUp = touchy && !wide && shown > 0 ? (parseFloat(hint.style.bottom) || 0) + hint.offsetHeight : 0;   // (by touch, upright: how far up from the foot the prompt reaches while it shows — a world's words and the lock's buttons keep above it, as above the WARP button)
   // the title: there until the controls are taken; and what the page is waiting for, while it waits
   const wait = loading ? "LOADING THE EARTH" : "";
   if (wait !== titleWait) { titleWait = wait; titleEl.lastChild.textContent = wait; }
