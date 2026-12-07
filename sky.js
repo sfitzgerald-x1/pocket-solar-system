@@ -1110,6 +1110,10 @@ function frame(ts){
     if (want === FRAG && awaitsPilot && !prog && ts - began < 2500) { requestAnimationFrame(frame); return; }
     useSky(want);
   }
+  // The sky's own program and its one triangle, whatever was left in use since the last frame. Every draw of the
+  // pilot's inside a frame is followed by this (see mine, below); a program that is made or used between two frames
+  // is not, and without this the settings below would all be refused and the sky drawn with another's program.
+  gl.useProgram(prog); gl.bindBuffer(gl.ARRAY_BUFFER, buf); gl.vertexAttribPointer(aPos, 2, gl.FLOAT, false, 0, 0);
   clock += dt * SKY.spd;
   gl.uniform1f(U.time, clock);
   gl.uniform2f(U.res, cv.width, cv.height);
