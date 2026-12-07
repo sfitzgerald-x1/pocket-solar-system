@@ -207,6 +207,13 @@ both((sd, m) => {
     skin([[0.385, 0.003], [0.425, 0.010], [0.470, 0.011]].map(ring), HULL, { panel: () => 0 });
     face(ring([0.470, 0.011]), GLASS, [x, y, 0.4], GLAZED); });
 }
+{ // a short skid under its nose: standing, it rests on that and on its two wingtip fins (see REST: all three reach 0.215 below its middle). It does not fold
+  part = 12;
+  const tube = r => { skin(r, LIP, PLATES); const mid = centroid([].concat(...r)); face(r[0], LIP, mid); face(r[r.length - 1], LIP, mid); };
+  const sq = (y, z) => [[-0.007, y, z - 0.007], [0.007, y, z - 0.007], [0.007, y, z + 0.007], [-0.007, y, z + 0.007]];
+  tube([sq(-0.040, 0.70), sq(-0.207, 0.73)]);                                                                                             // its leg, raked a little forward
+  tube([box(0.69, -0.018, 0.018, -0.215, -0.206), box(0.78, -0.018, 0.018, -0.215, -0.206), box(0.82, -0.014, 0.014, -0.200, -0.193)]);   // its shoe, turned up at the toe
+}
 // How open to the sky each place on it is: how much the ship's other parts stand over it. The ship is taken for a
 // few plain solids (as its shadow is, in the ground's shader); a place is shut in by how far inside any solid but
 // its own the points up to 0.3 out along its normal are.
@@ -3473,7 +3480,7 @@ const VAC = 0.25, RAM = [8.0, 11.5];
 const breathAt = (air, v) => VAC + (1 - VAC) * sstep(0, 0.2, air) * (1 - sstep(RAM[0], RAM[1], v));
 const LOW = 0.42, LOW_V = 1.26;     // untouched, it flies this high over the ground; and its speed there, a little more than its wings need
 const CRUISE = LOW_V;
-const REST = 0.045;                 // how far above the ground its middle is, standing on it
+const REST = 0.0215;                // how far above the ground its middle is, standing on it: on its wingtip fins and the skid under its nose, the lowest things it has (0.215 under its middle, in the model's measure)
 const ROLL_T = 1.1;                 // seconds a barrel roll takes
 const ROLL_SIDE = 0.85, ROLL_RISE = 0.30;   // how far it carries the ship sideways, and how high the corkscrew swings
 
@@ -5985,6 +5992,18 @@ function drawWorld(front){
   gl.disable(gl.DEPTH_TEST);
 }
 
+// Standing, it rests on its two wingtip fins and the skid under its nose (see REST). The flight knows the ground by
+// one point, under the ship's middle: so a ship that meets the ground leaning (let fall, it noses down some ten
+// degrees) would be drawn with a foot in the ground until it has levelled. It is drawn lifted by however far its
+// lowest foot is under, eased over a few frames: by nothing whenever all three are clear, as they are standing.
+const FEET = [[-0.971, -0.215, -0.50], [0.971, -0.215, -0.50], [0, -0.215, 0.735]];   // the fins' low back corners and the skid's shoe, in the model
+let footLift = 0;
+function feetClear(){
+  const b = s.on || refOf(s.pos), d = sub(s.pos, b.pos); let under = 0;
+  if (!s.boom && b !== sun && b.top !== undefined && len(d) < b.R + b.top + 0.3 && len(d) - standR(b, d) < 0.12) for (const m of FEET) { const p = add(d, toWorld(s.shipAx, m), SCALE); under = Math.max(under, standR(b, p) - len(p)); }
+  footLift += (Math.min(under, 0.03) - footLift) * 0.4; if (footLift < 1e-5) footLift = 0;
+  return [norm(d), footLift];
+}
 // The ship, its engine light and its trails, in front of the clouds.
 // (the ribbons of the trails, and an explosion's light: built each frame)
 const ribbon = new Float32Array(2 * (TRAIL_N - 1) * 2 * 12 * 10), ribbonGl = gl.createBuffer();
@@ -6019,7 +6038,7 @@ function draw(){
   // the ship: its axes and position seen from the camera
   const ax = s.shipAx.map(a => toLocal(camView, a));
   const rot = [ax[0][0], ax[0][1], ax[0][2], ax[1][0], ax[1][1], ax[1][2], ax[2][0], ax[2][1], ax[2][2]];
-  const pos = toLocal(camView, sub(s.pos, camPos));
+  const feet = feetClear(), pos = toLocal(camView, add(sub(s.pos, camPos), feet[0], feet[1]));   // (lifted off any foot that would be under the ground: see feetClear)
   const place = () => { gl.uniformMatrix3fv(P.u.rot, false, rot); gl.uniform3f(P.u.pos, pos[0], pos[1] + s.drop, pos[2]); gl.uniform3f(P.u.scale, SCALE, SCALE, SCALE); };
   if (!s.boom) { place(); bind(meshBuf); gl.drawArrays(gl.TRIANGLES, 0, OPAQUE); }
   if (hot && hot.live) { fxLens(); try { window.heatFx.draw(gl, heatP); } catch (e) { heatOk = false; } gl.useProgram(P.p); }   // what the heat has it shed (it leaves the rest as it found it)
