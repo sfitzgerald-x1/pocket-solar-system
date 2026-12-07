@@ -36,82 +36,211 @@ function outward(pts, mid){
   n = norm(n);
   return dot(n, sub(centroid(pts), mid)) < 0 ? [-n[0], -n[1], -n[2]] : n;
 }
-// Skin a row of rings (each the same number of points) with quads: quad(points, ringIndex, sideIndex, middle).
-function loft(rings, quad){
-  for (let k = 0; k + 1 < rings.length; k++) {
-    const a = rings[k], b = rings[k + 1], mid = centroid(a.concat(b));
-    for (let i = 0; i < a.length; i++) { const j = (i + 1) % a.length; quad([a[i], a[j], b[j], b[i]], k, i, mid); }
-  }
-}
 
 // ── The ship ────────────────────────────────────────────────────────────────
-// Angular and faceted: +z is the nose, +y up, wingtips at x = ±1.
-// Each vertex: position, normal (zero = unlit glow), colour + alpha.
+// +z is the nose, +y up, wingtips at x = ±1. Its lines are angular; its skins are shaded round, and sharp only where
+// the ship itself has an edge.
+// Each vertex: position, normal (zero = unlit glow), colour, and a fourth number: for glow, its alpha; for the lit
+// ship, how it is made and how open to the sky the place is — kind * 2 + open, open from 0 (shut in) to 1 (see
+// SHIP_FS: the sky's light on a place is by how much of the sky it sees).
 const mesh = [];
 const HULL = [0.63, 0.60, 0.56], PLATE = [0.50, 0.48, 0.46], DARK = [0.13, 0.13, 0.15],
-      GLASS = [0.05, 0.07, 0.11], METAL = [0.36, 0.35, 0.36], RUST = [0.58, 0.30, 0.17];
-let seed = 7;
-const wear = () => { seed = (Math.imul(seed, 1103515245) + 12345) & 0x7fffffff; return 0.92 + 0.16 * seed / 0x7fffffff; };   // panel-to-panel variation
-function face(pts, col, mid, normals){
+      GLASS = [0.05, 0.07, 0.11], METAL = [0.36, 0.35, 0.36], RUST = [0.58, 0.30, 0.17], LIP = [0.19, 0.185, 0.19], SOOT = [0.06, 0.06, 0.07];
+const PLAIN = 0, GLAZED = 1, SKIN = 2, WING = 3, POD = 4, BEAD = 5;   // how a face is made: plain; the canopy's glass; the hull's, a wing's and a nacelle's plating (their seams are drawn: SHIP_FS); a lamp
+let seed = 7, part = 0;
+const partOf = [];                                   // which part each vertex is of (for `open`, below: a part does not shut itself in)
+const wear = () => { seed = (Math.imul(seed, 1103515245) + 12345) & 0x7fffffff; return 0.95 + 0.10 * seed / 0x7fffffff; };   // panel-to-panel variation
+const vert = (p, n, c, k, a) => { mesh.push(p[0], p[1], p[2], n[0], n[1], n[2], c[0] * k, c[1] * k, c[2] * k, a); partOf.push(part); };
+// A flat face: a fan. kind and shade as skin's.
+function face(pts, col, mid, kind = PLAIN, shade = 1){
   const n = outward(pts, mid), k = wear();
-  for (let i = 1; i + 1 < pts.length; i++) for (const j of [0, i, i + 1]) {
-    const p = pts[j], m = normals ? normals[j] : n;
-    mesh.push(p[0], p[1], p[2], m[0], m[1], m[2], col[0] * k, col[1] * k, col[2] * k, 1);
+  for (let i = 1; i + 1 < pts.length; i++) for (const j of [0, i, i + 1]) vert(pts[j], n, col, k, kind * 2 + shade);
+}
+// A polygon's normal, as long as twice its area, turned to face away from `mid` (or, inside: toward it).
+function areaNormal(pts, mid, inside){
+  const n = [0, 0, 0];
+  for (let i = 0; i < pts.length; i++) {
+    const a = pts[i], b = pts[(i + 1) % pts.length];
+    n[0] += (a[1] - b[1]) * (a[2] + b[2]); n[1] += (a[2] - b[2]) * (a[0] + b[0]); n[2] += (a[0] - b[0]) * (a[1] + b[1]);
+  }
+  return (dot(n, sub(centroid(pts), mid)) < 0) !== !!inside ? [-n[0], -n[1], -n[2]] : n;
+}
+// Skin a row of rings (each a closed loop of the same number of points) with quads, shaded round: each corner's
+// normal is that of the faces meeting there, but for those across an edge that turns more than o.crease degrees,
+// which stays an edge. col: a colour, or (ring, side) => colour. o.kind: how it is made; o.shade: (ring, side) =>
+// how shut in it is by its own shape (a nozzle's inside); o.panel: (ring, side) => which panel a face is of (each
+// panel has its own slight wear; by default one to a ring); o.inside: its faces look inward (a nozzle's inside);
+// o.mid: a point its faces look away from (by default the middle of each pair of rings).
+function skin(rings, col, o = {}){
+  const R = rings.length, N = rings[0].length, cosC = Math.cos((o.crease === undefined ? 40 : o.crease) * Math.PI / 180), kind = o.kind || PLAIN, tone = {};
+  const fn = [];
+  for (let k = 0; k + 1 < R; k++) {
+    const a = rings[k], b = rings[k + 1], mid = o.mid || centroid(a.concat(b));
+    fn.push(a.map((_, i) => { const j = (i + 1) % N; return areaNormal([a[i], a[j], b[j], b[i]], mid, o.inside); }));
+  }
+  const unit = fn.map(row => row.map(norm));
+  for (let k = 0; k + 1 < R; k++) for (let i = 0; i < N; i++) {
+    const f = fn[k][i], u = unit[k][i], j = (i + 1) % N;
+    if (Math.hypot(f[0], f[1], f[2]) < 1e-10) continue;
+    const corner = (kk, ii) => {
+      const n = [0, 0, 0];
+      for (const k2 of [kk - 1, kk]) if (k2 >= 0 && k2 < R - 1) for (const i2 of [(ii + N - 1) % N, ii]) if (dot(unit[k2][i2], u) >= cosC) for (let q = 0; q < 3; q++) n[q] += fn[k2][i2][q];
+      return norm(n);
+    };
+    const P = [rings[k][i], rings[k][j], rings[k + 1][j], rings[k + 1][i]], Q = [corner(k, i), corner(k, j), corner(k + 1, j), corner(k + 1, i)];
+    const key = o.panel ? o.panel(k, i) : k, w = tone[key] || (tone[key] = wear()), c = typeof col === "function" ? col(k, i) : col, a = kind * 2 + (o.shade ? o.shade(k, i) : 1);
+    for (const q of [0, 1, 2, 0, 2, 3]) vert(P[q], Q[q], c, w, a);
   }
 }
-// A lofted body. col: a colour, or (ringIndex, sideIndex) => colour. smooth: round it (shade by the radial direction).
-function body(rings, col, capBack, capFront, smooth){
-  loft(rings, (pts, k, i, mid) => {
-    let normals = null;
-    if (smooth) { const ca = centroid(rings[k]), cb = centroid(rings[k + 1]); normals = pts.map((p, q) => { const c = q < 2 ? ca : cb; return norm([p[0] - c[0], p[1] - c[1], 0]); }); }
-    face(pts, typeof col === "function" ? col(k, i) : col, mid, normals);
-  });
-  const mid = centroid([].concat(...rings));
-  if (capBack) face(rings[0], capBack, mid);
-  if (capFront) face(rings[rings.length - 1], capFront, mid);
+// A smooth line through points (xs rising): no bump that the points do not have (a monotone cubic).
+function fair(xs, ys){
+  const n = xs.length, d = [], m = [];
+  for (let i = 0; i + 1 < n; i++) d.push((ys[i + 1] - ys[i]) / (xs[i + 1] - xs[i]));
+  for (let i = 0; i < n; i++) m.push(i === 0 ? d[0] : i === n - 1 ? d[n - 2] : d[i - 1] * d[i] <= 0 ? 0 : 2 * d[i - 1] * d[i] / (d[i - 1] + d[i]));
+  return x => {
+    let i = 0; while (i < n - 2 && x > xs[i + 1]) i++;
+    const h = xs[i + 1] - xs[i], t = clamp((x - xs[i]) / h, 0, 1), t2 = t * t, t3 = t2 * t;
+    return (2 * t3 - 3 * t2 + 1) * ys[i] + (t3 - 2 * t2 + t) * h * m[i] + (-2 * t3 + 3 * t2) * ys[i + 1] + (t3 - t2) * h * m[i + 1];
+  };
 }
+const fairs = (rows, cols) => cols.map(c => fair(rows.map(r => r[0]), rows.map(r => r[c])));
 const at = (z, pts, cx = 0, cy = 0) => pts.map(p => [cx + p[0], cy + p[1], z]);
-const oct = (w, y0, y1, c) => [[-w + c, y0], [w - c, y0], [w, y0 + c], [w, y1 - c], [w - c, y1], [-w + c, y1], [-w, y1 - c], [-w, y0 + c]];
-const hex = (w, yb, h) => [[-w, yb], [w, yb], [w * 0.80, yb + h * 0.62], [w * 0.42, yb + h], [-w * 0.42, yb + h], [-w * 0.80, yb + h * 0.62]];
-const round = r => Array.from({ length: 14 }, (_, i) => [r * Math.cos(i / 14 * 6.2832), r * Math.sin(i / 14 * 6.2832)]);
+const round = (r, n = 20) => Array.from({ length: n }, (_, i) => [r * Math.cos(i / n * 6.2832), r * Math.sin(i / n * 6.2832)]);
 const box = (z, x0, x1, y0, y1) => [[x0, y0, z], [x1, y0, z], [x1, y1, z], [x0, y1, z]];
 const mirror = rings => rings.map(r => r.map(p => [-p[0], p[1], p[2]]));
-const pair = (rings, ...rest) => { body(rings, ...rest); body(mirror(rings), ...rest); };
+const both = make => { for (const sd of [1, -1]) make(sd, rings => sd > 0 ? rings : mirror(rings)); };
+const PLATES = { crease: 20, panel: (k, i) => k * 64 + i };   // a body of flat plates: every edge an edge, every plate its own
 
-// fuselage: a chamfered spine tapering to a long nose
-body([at(-0.76, oct(0.080, -0.040, 0.070, 0.028)), at(-0.46, oct(0.132, -0.078, 0.112, 0.044)), at(0.10, oct(0.132, -0.078, 0.106, 0.044)),
-      at(0.56, oct(0.094, -0.058, 0.068, 0.034)), at(0.96, oct(0.044, -0.030, 0.024, 0.016)), at(1.24, oct(0.011, -0.012, 0.000, 0.004))],
-     (k, i) => i === 4 ? PLATE : HULL, DARK, HULL);
-// canopy, low and faceted, with a frame at its base
-body([at(-0.14, hex(0.030, 0.104, 0.010)), at(0.05, hex(0.080, 0.100, 0.092)), at(0.30, hex(0.076, 0.094, 0.086)), at(0.57, hex(0.034, 0.064, 0.018))], GLASS);
-body([at(-0.16, hex(0.092, 0.096, 0.012)), at(0.58, hex(0.046, 0.058, 0.010))], PLATE);
-// engines: round nacelles tucked against the hull, intake forward, nozzle aft
-for (const x of [-0.262, 0.262]) {
-  body([[-0.87, 0.072], [-0.76, 0.088], [-0.58, 0.099], [-0.10, 0.099], [0.20, 0.083], [0.27, 0.062]].map(([z, r]) => at(z, round(r), x, -0.012)),
-       k => k === 0 ? DARK : k === 1 ? METAL : HULL, DARK, DARK, true);
-  body([at(-0.60, round(0.103), x, -0.012), at(-0.555, round(0.103), x, -0.012)], RUST, null, null, true);
-}
-// wings: thin, swept, drooping slightly toward the tips
-const wing = (u, pad = 0) => {                       // the wing's section at span fraction u: [lead-bottom, lead-top, trail-top, trail-bottom]
-  const x = 0.30 + 0.67 * u, y = -0.065 * u, t = 0.024 - 0.017 * u + pad, zl = 0.25 - 0.40 * u + pad, zt = -0.50 + 0.05 * u - pad;
-  return [[x, y - t, zl], [x, y + t, zl], [x, y + t, zt], [x, y - t, zt]];
+// fuselage: a spine with rounded shoulders, tapering to a long nose
+const HULL_AT = [[-0.76, 0.080, -0.040, 0.070, 0.028], [-0.46, 0.132, -0.078, 0.112, 0.044], [0.10, 0.132, -0.078, 0.106, 0.044],
+                 [0.56, 0.094, -0.058, 0.068, 0.034], [0.96, 0.044, -0.030, 0.024, 0.016], [1.24, 0.011, -0.012, 0.000, 0.004]];   // along it: z; half its width; its bottom and top; how far its corners are cut
+const hullAt = fairs(HULL_AT, [1, 2, 3, 4]);       // (between those it tapers in a curve)
+const section = (w, y0, y1, c) => {                   // its section: a box whose corners are rounded (three faces to each) about as far as c cuts them
+  const r = Math.min(1.45 * c, w, (y1 - y0) / 2), pts = [];
+  for (const [sx, sy, a0] of [[1, -1, -1.5708], [1, 1, 0], [-1, 1, 1.5708], [-1, -1, 3.1416]])
+    for (let q = 0; q <= 3; q++) { const a = a0 + q / 3 * 1.5708; pts.push([sx * (w - r) + r * Math.cos(a), (sy < 0 ? y0 + r : y1 - r) + r * Math.sin(a)]); }
+  return pts;
 };
-pair([wing(0), wing(1)], HULL, PLATE, PLATE);
-pair([wing(0.58, 0.003), wing(0.68, 0.003)], RUST);
-pair([box(0.26, 0.11, 0.37, 0.036, 0.058), box(0.82, 0.062, 0.082, 0.020, 0.030)], HULL);              // strakes running forward to the nose
-pair([box(-0.50, 0.958, 0.984, -0.215, 0.085), box(-0.12, 0.958, 0.984, -0.125, 0.020)], PLATE, DARK, PLATE);   // wingtip fins
-pair([[[0.250, 0.080, -0.80], [0.272, 0.080, -0.80], [0.368, 0.335, -0.74], [0.356, 0.335, -0.74]],   // tail fins, canted outward
-      [[0.250, 0.080, -0.36], [0.272, 0.080, -0.36], [0.368, 0.335, -0.60], [0.356, 0.335, -0.60]]], HULL, PLATE, PLATE);
+part = 1;
+{ const rings = [-0.76, -0.66, -0.56, -0.46, -0.27, -0.08, 0.10, 0.26, 0.42, 0.56, 0.70, 0.83, 0.96, 1.06, 1.15, 1.21, 1.24].map(z => at(z, section(...hullAt.map(f => f(z))))), mid = centroid([].concat(...rings));
+  skin(rings, (k, i) => i === 7 ? PLATE : HULL, { crease: 50, kind: SKIN, panel: (k, i) => (k >> 1) * 4 + (i === 7 ? 0 : i >= 1 && i <= 6 ? 1 : i >= 8 && i <= 13 ? 2 : 3) });   // (its top is a darker spine; its plates: two rings long, and the spine, each side and the belly their own)
+  face(rings[0], DARK, mid); face(rings[rings.length - 1], HULL, mid); }
+// canopy: low, a glass dome over a frame at its base
+part = 2;
+{ const CAN = [[-0.14, 0.030, 0.104, 0.010], [0.05, 0.080, 0.100, 0.092], [0.30, 0.076, 0.094, 0.086], [0.57, 0.034, 0.064, 0.018]];   // along it: z; half its width; its foot; its height
+  const hex = (w, yb, h) => [[-w, yb], [w, yb], [w * 0.80, yb + h * 0.62], [w * 0.42, yb + h], [-w * 0.42, yb + h], [-w * 0.80, yb + h * 0.62]];
+  const can = fairs(CAN, [1, 2, 3]);
+  const dome = (w, yb, h) => { const pts = [[-w, yb], [w, yb]]; for (let q = 1; q < 10; q++) { const a = q / 10 * 3.1416, c = Math.cos(a), s = Math.sin(a); pts.push([w * Math.sign(c) * Math.pow(Math.abs(c), 0.80), yb + h * Math.pow(s, 0.72)]); } return pts; };   // (a little squarer than a half ellipse)
+  skin([-0.14, -0.09, -0.03, 0.05, 0.13, 0.21, 0.30, 0.38, 0.46, 0.52, 0.57].map(z => at(z, dome(can[0](z), can[1](z), can[2](z)))), GLASS, { crease: 55, kind: GLAZED, panel: () => 0 });
+  skin([at(-0.16, hex(0.092, 0.096, 0.012)), at(0.58, hex(0.046, 0.058, 0.010))], PLATE, PLATES); }
+// engines: round nacelles tucked against the hull, an intake forward and a nozzle aft, each with a lip and a depth
+part = 3;
+both((sd, m) => {
+  const x = 0.262 * sd, y = -0.012, ring = ([z, r]) => at(z, round(r), x, y), NAC = [[-0.76, 0.088], [-0.58, 0.099], [-0.10, 0.099], [0.20, 0.083], [0.27, 0.062]], rad = fair(NAC.map(v => v[0]), NAC.map(v => v[1]));
+  skin([-0.76, -0.67, -0.58, -0.34, -0.10, 0.00, 0.10, 0.20, 0.24, 0.27].map(z => ring([z, rad(z)])), k => k < 2 ? METAL : HULL, { kind: POD, panel: k => k < 2 ? 0 : k < 4 ? 1 : 2 });
+  skin([[-0.87, 0.072], [-0.76, 0.088]].map(ring), DARK);                                               // the nozzle: its bell,
+  skin([[-0.87, 0.072], [-0.87, 0.066]].map(ring), LIP, { crease: 0, mid: [x, y, 0] });                                //   its lip,
+  skin([[-0.87, 0.066], [-0.80, 0.055], [-0.745, 0.036]].map(ring), k => k ? SOOT : DARK, { inside: true, shade: k => k ? 0.25 : 0.45 });   //   its throat,
+  face(ring([-0.745, 0.036]), SOOT, [x, y, 0], PLAIN, 0.2);                                           //   and the back of it
+  skin([[0.27, 0.062], [0.27, 0.052]].map(ring), PLATE, { crease: 0, mid: [x, y, 0] });                                  // the intake: its lip,
+  skin([[0.27, 0.052], [0.215, 0.045]].map(ring), DARK, { inside: true, shade: () => 0.4 });             //   its duct,
+  face(ring([0.215, 0.045]), SOOT, [x, y, 0], PLAIN, 0.25);
+  skin([[-0.604, 0.0985], [-0.600, 0.103], [-0.555, 0.103], [-0.551, 0.0985]].map(ring), RUST, { panel: () => 0 });   // a band round it
+});
+// wings: thin, swept, drooping slightly toward the tips; a rounded leading edge, a fine trailing one
+part = 4;
+const FOIL = [1, 0.82, 0.60, 0.38, 0.20, 0.08, 0.02, 0.003];   // where along its chord its section has a corner: from the trailing edge forward (and the leading edge itself)
+const foilT = s => (0.2969 * Math.sqrt(s) - 0.1260 * s - 0.3516 * s * s + 0.2843 * s * s * s - 0.1015 * s * s * s * s) / 0.1 * (1 - 0.14 * s) + 0.14 * s;   // how thick it is there, of its thickest (an aerofoil's; its trailing edge a seventh of that)
+const wing = u => {                                  // the wing's section at span fraction u
+  const x = 0.30 + 0.67 * u, y = -0.065 * u, t = 1.08 * (0.024 - 0.017 * u), zl = 0.25 - 0.40 * u, zt = -0.50 + 0.05 * u, pts = [];
+  for (const s of FOIL) pts.push([x, y + t * foilT(s), zl + (zt - zl) * s]);
+  pts.push([x, y, zl]);
+  for (let q = FOIL.length - 1; q >= 0; q--) pts.push([x, y - t * foilT(FOIL[q]), zl + (zt - zl) * FOIL[q]]);
+  return pts;
+};
+both((sd, m) => {
+  const rings = m([0, 0.09, 0.16, 0.27, 0.42, 0.58, 0.68, 0.84, 1].map(wing));
+  skin(rings, k => k === 5 ? RUST : HULL, { crease: 78, kind: WING, panel: (k, i) => (k < 3 ? 0 : k < 5 ? 1 : k) * 2 + (i < 8 ? 0 : 1) });   // (a stripe across it; its plates: three along it, above and below)
+  face(rings[rings.length - 1], PLATE, centroid(rings[0]));
+});
+part = 5;
+both((sd, m) => skin(m([box(0.26, 0.11, 0.37, 0.036, 0.058), box(0.82, 0.062, 0.082, 0.020, 0.030)]), HULL, PLATES));            // strakes running forward to the nose
+part = 6;
+both((sd, m) => { const r = m([box(-0.50, 0.958, 0.984, -0.215, 0.085), box(-0.12, 0.958, 0.984, -0.125, 0.020)]), mid = centroid(r[0].concat(r[1]));   // wingtip fins
+  skin(r, PLATE, PLATES); face(r[0], DARK, mid); face(r[1], PLATE, mid); });
+part = 7;
+both((sd, m) => { const r = m([[[0.250, 0.080, -0.80], [0.272, 0.080, -0.80], [0.368, 0.335, -0.74], [0.356, 0.335, -0.74]],   // tail fins, canted outward
+                               [[0.250, 0.080, -0.36], [0.272, 0.080, -0.36], [0.368, 0.335, -0.60], [0.356, 0.335, -0.60]]]), mid = centroid(r[0].concat(r[1]));
+  skin(r, HULL, PLATES); face(r[0], PLATE, mid); face(r[1], PLATE, mid); });
 // retro boosters: a small pod on each side of the nose, its nozzle facing forward
-for (const x of [-0.118, 0.118]) {
-  body([[0.40, 0.012], [0.47, 0.034], [0.66, 0.036], [0.705, 0.030]].map(([z, r]) => at(z, round(r), x, -0.030)), k => k === 2 ? METAL : HULL, HULL, DARK, true);
-  body([at(0.640, round(0.039), x, -0.030), at(0.668, round(0.039), x, -0.030)], RUST, null, null, true);
-}
+part = 8;
+both((sd, m) => {
+  const x = 0.118 * sd, y = -0.030, ring = ([z, r]) => at(z, round(r, 14), x, y);
+  skin([[0.40, 0.012], [0.47, 0.034], [0.66, 0.036], [0.705, 0.030]].map(ring), k => k === 2 ? METAL : HULL, { panel: () => 0 });
+  face(ring([0.40, 0.012]), HULL, [x, y, 0.5]);
+  skin([[0.705, 0.030], [0.705, 0.025]].map(ring), LIP, { crease: 0, mid: [x, y, 0.5] });
+  skin([[0.705, 0.025], [0.672, 0.016]].map(ring), DARK, { inside: true, shade: () => 0.35 });
+  face(ring([0.672, 0.016]), SOOT, [x, y, 0.5], PLAIN, 0.25);
+  skin([[0.637, 0.0355], [0.640, 0.039], [0.668, 0.039], [0.671, 0.0355]].map(ring), RUST, { panel: () => 0 });
+});
 // lift engines: an upright pod at each wingtip, its nozzle underneath
-const upright = (y, r, cx, cz) => Array.from({ length: 8 }, (_, i) => [cx + r * Math.cos(i / 8 * 6.2832 + 0.3927), y, cz + r * Math.sin(i / 8 * 6.2832 + 0.3927)]);
-for (const x of [-1.0, 1.0]) {
-  body([[-0.165, 0.040], [-0.120, 0.052], [0.030, 0.052], [0.062, 0.030]].map(([y, r]) => upright(y, r, x, -0.30)), k => k === 0 ? METAL : HULL, DARK, PLATE);
-  body([upright(-0.105, 0.056, x, -0.30), upright(-0.080, 0.056, x, -0.30)], RUST);
+part = 9;
+both((sd, m) => {
+  const x = 1.0 * sd, z = -0.30, ring = ([y, r]) => Array.from({ length: 12 }, (_, i) => [x + r * Math.cos(i / 12 * 6.2832 + 0.2618), y, z + r * Math.sin(i / 12 * 6.2832 + 0.2618)]);
+  skin([[-0.165, 0.040], [-0.120, 0.052], [0.030, 0.052], [0.062, 0.030]].map(ring), k => k === 0 ? METAL : HULL, { panel: () => 0 });
+  face(ring([0.062, 0.030]), PLATE, [x, 0, z]);
+  skin([[-0.165, 0.040], [-0.165, 0.034]].map(ring), LIP, { crease: 0, mid: [x, 0, z] });
+  skin([[-0.165, 0.034], [-0.125, 0.024]].map(ring), DARK, { inside: true, shade: () => 0.35 });
+  face(ring([-0.125, 0.024]), SOOT, [x, 0, z], PLAIN, 0.25);
+  skin([[-0.108, 0.0515], [-0.105, 0.056], [-0.080, 0.056], [-0.077, 0.0515]].map(ring), RUST, { panel: () => 0 });
+});
+{ // a web joining each nacelle to the hull: no slot to see through between them
+  part = 10;
+  both((sd, m) => skin(m([box(-0.74, 0.05, 0.19, -0.016, -0.010), box(-0.60, 0.09, 0.19, -0.044, 0.016), box(-0.46, 0.10, 0.19, -0.048, 0.020), box(0.10, 0.10, 0.19, -0.048, 0.020), box(0.20, 0.09, 0.20, -0.040, 0.010), box(0.25, 0.09, 0.21, -0.018, -0.012)]), HULL, { crease: 20, panel: (k, i) => i }));   // (fined away to an edge at each end)
+  // …and a lamp on each wingtip fin, at the back of its top edge, where it is seen from behind: red to port, green to starboard
+  part = 11;
+  both((sd, m) => { const c = [0.971 * sd, 0.088, -0.482], r = 0.012, pts = [[0, r, 0], [r, 0, 0], [0, 0, r], [-r, 0, 0], [0, 0, -r], [0, -r, 0]].map(p => [c[0] + p[0], c[1] + p[1], c[2] + p[2]]);
+    for (const [i, j, k] of [[0, 1, 2], [0, 2, 3], [0, 3, 4], [0, 4, 1], [5, 2, 1], [5, 3, 2], [5, 4, 3], [5, 1, 4]]) for (const q of [i, j, k]) vert(pts[q], norm(sub(pts[q], c)), sd > 0 ? [0.08, 0.66, 0.30] : [0.76, 0.11, 0.08], 1, BEAD * 2 + 1); });
+  // …and on the leading edge of each strake a small housing for a headlamp, its glass dark until the lamp is lit (the lamps' light is drawn over it: see LAMP_AT)
+  part = 5;
+  both((sd, m) => { const x = 0.262 * sd, y = 0.040, ring = ([z, r]) => at(z, round(r, 8), x, y);
+    skin([[0.385, 0.003], [0.425, 0.010], [0.470, 0.011]].map(ring), HULL, { panel: () => 0 });
+    face(ring([0.470, 0.011]), GLASS, [x, y, 0.4], GLAZED); });
+}
+// How open to the sky each place on it is: how much the ship's other parts stand over it. The ship is taken for a
+// few plain solids (as its shadow is, in the ground's shader); a place is shut in by how far inside any solid but
+// its own the points up to 0.3 out along its normal are.
+{ const sd2 = (px, py, hx, hy) => { const dx = Math.abs(px) - hx, dy = Math.abs(py) - hy; return Math.hypot(Math.max(dx, 0), Math.max(dy, 0)) + Math.min(Math.max(dx, dy), 0); };
+  const sd3 = (dx, dy, dz) => Math.hypot(Math.max(dx, 0), Math.max(dy, 0), Math.max(dz, 0)) + Math.min(Math.max(dx, dy, dz), 0);
+  const nac = fair([-0.87, -0.76, -0.58, -0.10, 0.20, 0.27], [0.072, 0.088, 0.099, 0.099, 0.083, 0.062]);
+  const solids = [
+    [1, (x, y, z) => { const zc = clamp(z, -0.76, 1.24), w = hullAt[0](zc), y0 = hullAt[1](zc), y1 = hullAt[2](zc), r = Math.min(hullAt[3](zc), w); return Math.max(sd2(x, y - (y0 + y1) / 2, w - r, (y1 - y0) / 2 - r) - r, Math.abs(z - 0.24) - 1.0); }],
+    [2, (x, y, z) => (Math.hypot(x / 0.080, (y - 0.10) / 0.092, (z - 0.20) / 0.36) - 1) * 0.08],
+    [3, (x, y, z) => Math.max(Math.hypot(x - 0.262, y + 0.012) - nac(clamp(z, -0.87, 0.27)), Math.abs(z + 0.30) - 0.57)],
+    [4, (x, y, z) => { const u = clamp((x - 0.30) / 0.67, 0, 1); return sd3(Math.abs(x - 0.635) - 0.335, Math.abs(y + 0.065 * u) - (0.024 - 0.017 * u), Math.max(z - (0.25 - 0.40 * u), (-0.50 + 0.05 * u) - z) * 0.86); }],
+    [5, (x, y, z) => { const v = clamp((z - 0.26) / 0.56, 0, 1); return sd3(Math.max((0.11 - 0.048 * v) - x, x - (0.37 - 0.288 * v)), Math.abs(y - (0.047 - 0.022 * v)) - (0.011 - 0.006 * v), Math.abs(z - 0.54) - 0.28); }],
+    [6, (x, y, z) => { const v = clamp((z + 0.50) / 0.38, 0, 1); return sd3(Math.abs(x - 0.971) - 0.013, Math.max((-0.215 + 0.09 * v) - y, y - (0.085 - 0.065 * v)), Math.abs(z + 0.31) - 0.19); }],
+    [7, (x, y, z) => { const v = clamp((y - 0.08) / 0.255, 0, 1); return sd3(Math.abs(x - (0.261 + 0.101 * v)) - (0.011 - 0.005 * v), Math.abs(y - 0.2075) - 0.1275, Math.max(z - (-0.36 - 0.24 * v), (-0.80 + 0.06 * v) - z)); }],
+    [8, (x, y, z) => Math.max(Math.hypot(x - 0.118, y + 0.030) - 0.035, Math.abs(z - 0.5525) - 0.1525)],
+    [9, (x, y, z) => Math.max(Math.hypot(x - 1.0, z + 0.30) - 0.052, Math.abs(y + 0.0515) - 0.1135)],
+  ];
+  const memo = new Map();
+  for (let i = 0; i < mesh.length / 10; i++) {
+    const o = i * 10, own = partOf[i], key = own + "," + mesh.slice(o, o + 6).map(v => Math.round(v * 2000)).join(",");
+    let open = memo.get(key);
+    if (open === undefined) {
+      let shut = 0;
+      if (own < 10) for (let q = 1; q <= 5; q++) {
+        const h = 0.06 * q, x = Math.abs(mesh[o] + mesh[o + 3] * h), y = mesh[o + 1] + mesh[o + 4] * h, z = mesh[o + 2] + mesh[o + 5] * h;
+        let d = 9; for (const [id, f] of solids) if (id !== own && !(own === 4 && id === 6) && !(own === 6 && id === 4)) d = Math.min(d, f(x, y, z));
+        shut += Math.max(h - Math.max(d, 0), 0) / h * (q === 1 ? 0.30 : 0.70 / 4) * (1.15 - 0.15 * q);
+      }
+      if (own === 10) shut = 0.45;                     // (the webs: down in the slot between hull and nacelle)
+      memo.set(key, open = 1 - 0.7 * clamp(shut, 0, 1));
+    }
+    const kind = Math.floor(mesh[o + 9] / 2), shade = mesh[o + 9] - 2 * kind;
+    mesh[o + 9] = kind * 2 + clamp(shade * open, 0.02, 1);
+  }
 }
 const OPAQUE = mesh.length / 10;
 
@@ -1591,43 +1720,83 @@ const HEAD = `uniform vec4 u_proj;        // x, y: clip scale; z: clip y offset 
 uniform vec2 u_depth;       // depth = z * x + y
 vec4 project(vec3 p){ return vec4(p.x * u_proj.x, p.y * u_proj.y + p.z * u_proj.z, p.z * u_depth.x + u_depth.y, p.z); }
 `;
+// The ship's light is worked out at each point of the picture, not at each corner of the mesh: a highlight is then
+// as round as the skin it lies on, and moves over it without stepping from face to face.
 const SHIP_VS = `attribute vec3 a_p; attribute vec3 a_n; attribute vec4 a_c;
 uniform mat3 u_rot; uniform vec3 u_pos; uniform vec3 u_scale;
-uniform vec3 u_sun, u_up;   // toward the sun, and world up, in camera space
 uniform vec4 u_fog;         // cloud colour + how deep in cloud the ship is
+varying vec4 v_c, v_fog; varying vec3 v_n, v_e, v_m; varying vec2 v_k;   // colour (and a glow's alpha); the cloud; normal and place from the eye; place on the model; how it is made and how open to the sky
+` + HEAD + `void main(){
+  vec3 p = u_rot * (a_p * u_scale) + u_pos;
+  bool lit = dot(a_n, a_n) > 0.5;
+  float kind = lit ? floor(a_c.a * 0.5) : -1.0;
+  v_k = vec2(kind, lit ? a_c.a - 2.0 * kind : 0.0);
+  v_n = lit ? u_rot * a_n : vec3(0.0, 0.0, 1.0); v_e = p; v_m = a_p; v_fog = u_fog;
+  v_c = vec4(a_c.rgb, lit ? 1.0 : a_c.a * u_proj.w * (1.0 - 0.6 * u_fog.a));
+  gl_Position = project(p);
+}`;
+const SHIP_FS = (gl.getExtension("OES_standard_derivatives") ? `#extension GL_OES_standard_derivatives : enable
+#define SEAMS
+` : ``) + `#ifdef GL_FRAGMENT_PRECISION_HIGH
+precision highp float;
+#else
+precision mediump float;
+#endif
+uniform vec3 u_sun, u_up;   // toward the sun, and world up, in camera space
 uniform vec3 u_sunc, u_ambc;   // the light of the sun and of the sky
 uniform float u_space;      // how far out of the air the ship is: 0 in it, 1 out of it (see shipLight)
 uniform vec2 u_noz;         // the autopilot's deep-space drive (see /drive.js): how hot the nacelles' tails, and the boosters at the nose, have got
 uniform vec4 u_heat; uniform float u_wrap;   // near the sun (see /heat.js): how hot the hull is — a face of normal n is u_heat.w + n . u_heat.xyz hot; and how far round the ship the sun's light reaches
-varying vec4 v_c;
-` + HEAD + `void main(){
-  vec3 p = u_rot * (a_p * u_scale) + u_pos;
-  vec3 col = a_c.rgb; float alpha = a_c.a;
-  if (dot(a_n, a_n) > 0.5) {
-    vec3 n = normalize(u_rot * a_n), toEye = normalize(-p);
-    float up = dot(n, u_up) * 0.5 + 0.5;
-    vec3 stars = vec3(0.090, 0.116, 0.190) * u_space;                         // out of the air, the stars' light: a very low cool fill, so that the side the sun does not reach is a shape and not a hole in the stars; and (below) a thin cool edge where a face is seen all but edge on
-    vec3 light = mix(u_ambc * 1.25 + u_sunc * 0.11, u_ambc * 1.45, up) + stars   // light off the clouds below, the sky above
-               + u_sunc * 0.76 * max(dot(n, u_sun), 0.0);                    // the sun
-    float shine = pow(max(dot(reflect(-u_sun, n), toEye), 0.0), 14.0);
-    float rim = pow(1.0 - max(dot(n, toEye), 0.0), 3.0);
-    col = col * light + u_sunc * 0.60 * (0.45 * shine + 0.10 * rim * (0.4 + 0.6 * up)) + stars * 1.8 * rim * rim * rim;
-    if (u_wrap > 0.0) {                                   // near the sun, and only there:
-      float f = dot(n, u_sun), t = max((u_heat.w + dot(n, u_heat.xyz)) * (0.90 + 0.22 * smoothstep(0.25, 1.1, length(a_p.xz))), 0.0), t2 = t * t;
-      if (f < u_wrap) col += a_c.rgb * u_sunc * 0.76 * ((f + u_wrap) * max(f + u_wrap, 0.0) / (4.0 * u_wrap) - max(f, 0.0));   // it fills the sky below: its light comes round the ship's sides
-      col = col * (1.0 - 0.4 * min(t, 1.0)) + vec3(1.62 * t, 0.80 * t2, 0.52 * t2 * t2 * t) * (0.55 + 0.75 * a_c.g);   // and the hull glows by how hot it is: dull red, red, orange, yellow, white (hottest at its thin ends)
-    }
-    if (u_noz.x + u_noz.y > 0.0) {                        // under the deep-space drive, and for a while after: its engines' own heat, in the metal round them
-      float ax = abs(a_p.x), t = u_noz.x * (1.0 - smoothstep(-0.90, -0.55, a_p.z)) * step(0.15, ax) * step(ax, 0.40) * (1.0 - smoothstep(0.08, 0.13, a_p.y))
-                              + u_noz.y * smoothstep(0.45, 0.70, a_p.z) * step(0.075, ax) * step(ax, 0.17) * step(a_p.y, 0.012), t2 = t * t;
-      col += vec3(1.62 * t, 0.80 * t2, 0.52 * t2 * t2 * t) * (0.55 + 0.75 * a_c.g);
-    }
-    col = mix(col, u_fog.rgb, u_fog.a);
-  } else alpha *= u_proj.w * (1.0 - 0.6 * u_fog.a);
-  v_c = vec4(col, alpha);
-  gl_Position = project(p);
+varying vec4 v_c, v_fog; varying vec3 v_n, v_e, v_m; varying vec2 v_k;
+#ifdef SEAMS
+// A seam between plates, d from here (in the model's measure): how much of this point of the picture it covers. A
+// seam finer than a point of the picture is fainter, not broken: far off it fades and does not glitter.
+float seam(float d){ float f = fwidth(d) + 1e-5, w = 0.0022; return clamp((d + w) / f + 0.5, 0.0, 1.0) - clamp((d - w) / f + 0.5, 0.0, 1.0); }
+#endif
+void main(){
+  if (v_k.x < -0.5) { gl_FragColor = v_c; return; }       // glow: as it is
+  vec3 n = normalize(v_n), toEye = normalize(-v_e), alb = v_c.rgb, col;
+  float open = v_k.y, up = dot(n, u_up) * 0.5 + 0.5, f = dot(n, u_sun), facing = max(dot(n, toEye), 0.0);
+#ifdef SEAMS
+  if (v_k.x > 1.5 && v_k.x < 4.5) {                       // plating: its seams
+    float s = 0.0, z = v_m.z, ax = abs(v_m.x);
+    if (v_k.x < 2.5) s = max(max(seam(z + 0.46), seam(z - 0.10)), max(seam(z - 0.62), seam(z - 0.96)));                       // the hull: round it, at four stations
+    else if (v_k.x > 3.5) s = max(seam(z + 0.34), seam(z - 0.10));                                                             // a nacelle: round it, at two
+    else { float u = (ax - 0.30) / 0.67, zl = 0.25 - 0.40 * u, zt = -0.50 + 0.05 * u, c = (zl - z) / (zl - zt);                // a wing: across it at two places; and its aileron
+      s = max(max(seam(ax - 0.481), seam(ax - 0.863) * step(c, 0.74)), max(seam((c - 0.74) * (zl - zt)) * step(0.42, u) * step(u, 0.93), max(seam(ax - 0.5814), seam(ax - 0.9231)) * step(0.74, c))); }
+    alb *= 1.0 - 0.30 * s;
+  }
+#endif
+  // Out of the air there is still the stars' light: a very low cool fill, so that the side the sun does not reach
+  // is a shape and not a hole in the stars, and a thin cool edge where a skin turns away from the eye. In the air
+  // the sky's own light does that work, and there is none of this.
+  vec3 stars = vec3(0.090, 0.116, 0.190) * u_space;
+  vec3 sky = (mix(u_ambc * 1.25 + u_sunc * 0.11, u_ambc * 1.45, up) + stars) * open;   // light off the clouds below, the sky above: as much of it as the place sees
+  float shine = pow(max(dot(reflect(-u_sun, n), toEye), 0.0), 14.0), rim = pow(1.0 - facing, 3.0);
+  if (v_k.x > 4.5) col = alb * (0.75 + 0.5 * facing);    // a lamp: its own light
+  else if (v_k.x > 0.5 && v_k.x < 1.5) {                  // glass: dark, and the sky in it — more of it the more it is seen aslant — and the sun's glint, kept soft
+    vec3 r = reflect(-toEye, n);
+    vec3 seen = mix(u_ambc * 1.0 + u_sunc * 0.08, u_ambc * 1.9 + u_sunc * 0.04, smoothstep(-0.3, 0.8, dot(r, u_up)));
+    col = alb * (sky + u_sunc * 0.76 * max(f, 0.0)) + seen * (0.06 + 0.55 * rim) * open
+        + u_sunc * (0.28 * pow(max(dot(r, u_sun), 0.0), 36.0) + 0.13 * rim);
+  } else {
+    vec3 light = sky + u_sunc * 0.76 * max(f, 0.0) * (0.60 + 0.40 * open);   // the sun (a little less of it too, down in a corner)
+    col = alb * light + u_sunc * 0.60 * (0.40 * shine * open + 0.13 * rim * (0.4 + 0.6 * up));
+  }
+  if (v_k.x < 4.5) col += stars * 1.8 * rim * rim * rim;   // (the edge: only where a skin is seen all but edge on, so that a flat wing seen aslant is not washed with it)
+  col = min(col, 0.7 + 0.3 * (1.0 - exp(-max(col - 0.7, 0.0) / 0.3)));   // its brightest is eased toward white and does not reach it: a sunlit side keeps its shape
+  if (u_wrap > 0.0) {                                     // near the sun, and only there:
+    float t = max((u_heat.w + dot(n, u_heat.xyz)) * (0.90 + 0.22 * smoothstep(0.25, 1.1, length(v_m.xz))), 0.0), t2 = t * t;
+    if (f < u_wrap) col += v_c.rgb * u_sunc * 0.76 * ((f + u_wrap) * max(f + u_wrap, 0.0) / (4.0 * u_wrap) - max(f, 0.0));   // it fills the sky below: its light comes round the ship's sides
+    col = col * (1.0 - 0.4 * min(t, 1.0)) + vec3(1.62 * t, 0.80 * t2, 0.52 * t2 * t2 * t) * (0.55 + 0.75 * v_c.g);   // and the hull glows by how hot it is: dull red, red, orange, yellow, white (hottest at its thin ends)
+  }
+  if (u_noz.x + u_noz.y > 0.0) {                          // under the deep-space drive, and for a while after: its engines' own heat, in the metal round them — a nacelle's tail (its throat too), and a booster at the nose
+    float ax = abs(v_m.x), t = u_noz.x * (1.0 - smoothstep(-0.90, -0.55, v_m.z)) * (1.0 - smoothstep(0.100, 0.112, length(vec2(ax - 0.262, v_m.y + 0.012))))
+                             + u_noz.y * smoothstep(0.45, 0.70, v_m.z) * (1.0 - smoothstep(0.040, 0.052, length(vec2(ax - 0.118, v_m.y + 0.030)))), t2 = t * t;
+    col += vec3(1.62 * t, 0.80 * t2, 0.52 * t2 * t2 * t) * (0.55 + 0.75 * v_c.g);
+  }
+  gl_FragColor = vec4(mix(col, v_fog.rgb, v_fog.a), 1.0);
 }`;
-const SHIP_FS = `precision mediump float; varying vec4 v_c; void main(){ gl_FragColor = v_c; }`;
 // What every program of the world shares: the camera, the globe the maps are wrapped on, the light, the wind, the haze.
 const LAMP = `// The ship's lamps (L): two, side by side, lit as one here (from the chase camera their two pools cannot be told
 // apart). Their light at a place P whose ground faces n: a beam that runs forward from the lamps along the way they
