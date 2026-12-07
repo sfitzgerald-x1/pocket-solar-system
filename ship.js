@@ -6650,6 +6650,18 @@ titleEl.setAttribute("aria-hidden", "true");
 titleEl.style.cssText = "position:fixed;left:22px;top:96px;z-index:2;opacity:1;transition:opacity 1.6s;" + TEXT;
 titleEl.innerHTML = '<div style="font-size:13px;letter-spacing:.3em;color:rgba(255,255,255,.92)">POCKET SOLAR SYSTEM</div><div style="font-size:9px;letter-spacing:.24em;color:rgba(255,255,255,.6)">INSPIRED BY OUTER WILDS</div><div style="font-size:9px;letter-spacing:.24em;color:rgba(255,255,255,.6);margin-top:9px"></div>';
 document.body.appendChild(titleEl);
+// A LINE OF THE PAGE'S. The page that holds the game may hand it one short line to show (sky.pilot.note, a string;
+// nothing, or an empty one, shows nothing). The game does not know what it says: it only lays it out, in the
+// readout's type at its quietest, where nothing of its own stands — at the top left under the page's bar, as the
+// title's last line while the title is there and alone in that place after; on a phone held sideways under the
+// readout's rows. It is never in a caution's or a prompt's row and moves nothing: for as long as the lock's
+// words, a pointed-out world's or the cue need that place it is not shown; it fades with the rest while the ship
+// cruises untouched.
+const noteEl = document.createElement("div");
+noteEl.setAttribute("aria-hidden", "true");
+noteEl.style.cssText = "position:fixed;left:22px;top:140px;z-index:2;display:none;opacity:0;transition:opacity .8s,top .8s;" + TEXT + ";font-size:9px;letter-spacing:.2em;text-transform:uppercase;color:rgba(255,255,255,.5)";
+document.body.appendChild(noteEl);
+let noteSaid = "", noteAt = -1, noteOn = false;
 let titleOn = true, titleWait = "";
 function layout(ev){
   // (Whatever the window's width, with a touch screen or without: the readout and the prompt keep inside it, their
@@ -6974,6 +6986,18 @@ function readout(){
   const tOn = !s.touched && !debugEl;
   if (tOn !== titleOn) { titleOn = tOn; titleEl.style.opacity = tOn ? "1" : "0"; }
   if (titleOn && titleEl.top !== barFoot) { titleEl.top = barFoot; titleEl.style.top = (barFoot + 18) + "px"; titleEl.style.left = (touchy ? Math.max(14, inL) : 22) + "px"; }
+  // the page's line, if it has handed one over (see noteEl)
+  { const say = debugEl || typeof sky.pilot.note !== "string" ? "" : sky.pilot.note.replace(/\s+/g, " ").trim().slice(0, 48);
+    if (say !== noteSaid) { noteSaid = say; noteEl.textContent = say; noteEl.style.display = say ? "block" : "none"; noteAt = -1; }
+    if (say) {
+      const at = Math.round(titleOn ? titleEl.getBoundingClientRect().bottom + 3 : wide && dialOn ? dial.getBoundingClientRect().bottom + 8 : barFoot + 18), left = touchy ? Math.max(14, inL) : 22;
+      if (at !== noteAt) { noteAt = at; noteEl.style.top = at + "px"; noteEl.style.left = left + "px"; }
+      const w = noteEl.offsetWidth || 220, h = noteEl.offsetHeight || 14;   // (where it will stand, whether or not it has finished moving there)
+      const hits = e => { if (!e || !e.textContent) return false; const q = e.getBoundingClientRect(); return q.width > 0 && q.left < left + w + 10 && q.right > left - 10 && q.top < at + h + 6 && q.bottom > at - 6; };
+      const on = !quiet && !(mark.on && hits(mark.note)) && !(hail.on && hits(hail.note)) && !(s.t < cueUntil && hits(cue));
+      if (on !== noteOn) { noteOn = on; noteEl.style.opacity = on ? "1" : "0"; }
+    } else noteOn = false;
+  }
 }
 // For tests: put the ship somewhere, moving some way, nose some way (or along its motion). The place is in the
 // system's axes, as it is now; in the planet's air the motion given is through the air, which turns with the planet.
