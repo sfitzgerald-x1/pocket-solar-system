@@ -2401,8 +2401,11 @@ vec3 seaShade(vec3 P, vec2 x, vec3 rel, float off){
   // (toward the poles the sea is cold: darker, greyer, and without the pale shoals of a warm one)
   float cold = smoothstep(0.62, 0.86, abs(up.y));
   through *= 1.0 - 0.75 * cold * smoothstep(0.3, 1.2, off);
+  // (at a red sunset the water does not sort the light by colour as it does at noon: there is little green or blue in that
+  // light to let through, and the shoals lit by it are dusky, not green)
+  through = mix(through, vec3(dot(through, vec3(0.3333))), 0.6 * tw);
   vec3 body = bed * (lit + SUNC * 0.5 * (1.0 - 0.80 * tw) * fine * net * net * smoothstep(0.02, 0.30, off)) * through
-            + mix(vec3(0.012, 0.30, 0.52), vec3(0.020, 0.17, 0.33), cold) * mix(vec3(1.0), vec3(0.50, 0.66, 0.80), abyss) * (SUNC * 0.30 * (1.0 - 0.80 * tw) + skyl * 0.9) * (1.0 - through);
+            + mix(mix(vec3(0.012, 0.30, 0.52), vec3(0.020, 0.17, 0.33), cold), vec3(0.17, 0.17, 0.21), 0.6 * tw) * mix(vec3(1.0), vec3(0.50, 0.66, 0.80), abyss) * (SUNC * 0.30 * (1.0 - 0.80 * tw) + skyl * 0.9) * (1.0 - through);
   float mirror = 0.06 + 0.94 * pow(1.0 - max(dot(-V, n), 0.0), 4.0);
   vec3 seen = skyMirror(reflect(V, n), up, P, smoothstep(8.0, 60.0, dist));
   seen /= max(1.0, max(seen.r, max(seen.g, seen.b)));          // (brighter than the screen can show: brought down whole, so that the sun's glitter keeps the sun's colour and is not a slab of white)
@@ -2589,7 +2592,8 @@ ${FINE ? `  { float pr = 0.5 * (a1 - 0.004), wq = u_life * (1.0 - ramp(0.009, 0.
   // line of foam beyond it, hides the straight line where the ground's facets meet the water.
   if (beach > 0.0 && K_run < 0.012) {
     float reach = 0.0040 + 0.0026 * sin(u_time * 0.8 + 7.0 * v2 + 5.0 * v3) + 0.0030 * (v3 - 0.5);
-    col = mix(col, show(vec3(0.915, 0.86, 0.80) * min(AMBC * 1.2 + SUNC * 0.75, vec3(1.0))), 0.80 * beach * (1.0 - smoothstep(0.55 * reach, reach, K_run)) * (1.0 - ramp(0.0035, 0.0100, pxw)));   // (fine work: gone from high up, where it would be a white line drawn round the land)
+    float tws = TWI * (1.0 - u_out); vec3 swashL = AMBC * 1.2 + SUNC * 0.75 * (1.0 - 0.60 * tws);   // (the sunset's light on it, brought down whole and not cut off white: as on the sea's own foam beyond it)
+    col = mix(col, show(vec3(0.915, 0.86, 0.80) * mix(min(swashL, vec3(1.0)), swashL / max(1.0, max(swashL.r, max(swashL.g, swashL.b))), tws)), 0.80 * beach * (1.0 - smoothstep(0.55 * reach, reach, K_run)) * (1.0 - ramp(0.0035, 0.0100, pxw)));   // (fine work: gone from high up, where it would be a white line drawn round the land)
   }
   float cellw = u_R * 1.5707963 / 384.0, wet = smoothstep(0.45, 0.75, lake);
   if (u_life > 0.5) {
