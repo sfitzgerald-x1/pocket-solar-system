@@ -6750,7 +6750,22 @@ const warpChip = document.createElement("div");
 warpChip.setAttribute("role", "button"); warpChip.style.cssText = viewBtn.style.cssText; warpChip.style.display = "none"; warpChip.textContent = "F  WARP"; warpChip.look = "";
 warpChip.addEventListener("pointerdown", e => { e.preventDefault(); e.stopPropagation(); stir(); warpKey(); });
 warpChip.addEventListener("contextmenu", e => e.preventDefault());
-cruiseBar.append(warpChip, cruiseWord, cruiseBtn, viewBtn, lampBtn);
+// The main engines' chip, first in that row with keys: the space bar is the engines, and nothing else on the screen
+// said so once the first prompt had gone. It is always there at a desk (standing, flying, in space, at every
+// world), in one place, so nothing beside it shifts; it is lit while the engines' key is down or the engines are
+// locked on; and it may be held with the mouse, which burns them as the key does. Until the engines' key has been
+// pressed once in a visit its brightness breathes slowly (nothing moves, and not for a visitor who has asked for
+// less motion: for them it is simply a little brighter).
+const engChip = document.createElement("div");
+engChip.setAttribute("role", "button"); engChip.style.cssText = viewBtn.style.cssText; engChip.style.display = "none"; engChip.textContent = "SPACE  ENGINES"; engChip.look = "";
+let engTried = false;
+engChip.addEventListener("pointerdown", e => {
+  e.preventDefault(); e.stopPropagation(); try { engChip.setPointerCapture(e.pointerId); } catch (_) {}
+  s.keys.fwd = true; stir(); note("fwd"); s.touched = true; s.pilot = null; s.held = false; if (s.cruise) setCruise(false);
+});
+for (const ev of ["pointerup", "pointercancel", "lostpointercapture"]) engChip.addEventListener(ev, () => { s.keys.fwd = false; });
+engChip.addEventListener("contextmenu", e => e.preventDefault());
+cruiseBar.append(engChip, warpChip, cruiseWord, cruiseBtn, viewBtn, lampBtn);
 document.body.appendChild(cruiseBar);
 let cruiseShown = "", quiet = false;
 let touchy = false, hintShown = -1, flown = 0, hintFoot = 0, padLocked = false;
@@ -6805,7 +6820,7 @@ function promptNow(){
   }
   if (s.keys.fwd && !s.lock && used.engLock < 1 && now - fwdSince > 5000) return ["englock", touchy ? "TAP ENGINES TWICE TO LOCK THEM ON" : "SHIFT + SPACE  LOCKS THE ENGINES ON"];
   if (flown < 45 && used.steer < 1) return ["steer", touchy ? (wide && STICK !== "0" ? "THE LEFT THUMB STEERS   \u00b7   A FLICK ROLLS" : "HOLD TO STEER   \u00b7   SWIPE TO ROLL") : "ARROWS  BANK AND PITCH   \u00b7   Q E  RUDDER"];
-  if (flown < 45 && used.fwd < 1) return ["burn", touchy ? "ENGINES  DRIVES IT" : "SPACE  ENGINES"];
+  if (touchy && flown < 45 && used.fwd < 1) return ["burn", "ENGINES  DRIVES IT"];   // (with keys the engines' chip says it)
   if (!touchy && holdSince >= 0 && s.t - holdSince > 12 && used.pitch < 2) return ["height", "UP / DOWN ARROWS  SET THE HEIGHT IT HOLDS"];
   if (spaceSince >= 0 && s.t - spaceSince > 8 && !s.target && !hailing && used.lock < 1) return ["lockon", touchy ? "TARGET  LOCKS ON TO A WORLD" : "T  LOCKS ON TO A WORLD"];
   return ["", ""];
@@ -7129,15 +7144,18 @@ function readout(){
   {
     const can = s.mode !== "intro" && !s.boom && (s.cruise || !!at), view = cruiseView === "side" ? "CHASE VIEW" : "SIDE VIEW";
     const lamps = !s.boom && lampOffer(at);       // (the lamps' button: with the cruise's, or by itself where those are not offered — before the controls are first taken, at night)
-    const chip = !touchy && !!warpChip.look, key = (!can ? "" : s.cruise ? "on " + view : "off") + (lamps ? (s.lamps ? " lit" : " dark") : "") + (touchy ? "t" : "k") + (chip ? "w" : "");
+    if (s.keys.fwd) engTried = true;
+    const chip = !touchy && !!warpChip.look, eng = touchy ? "" : s.keys.fwd || s.lock ? "lit" : engTried ? "may" : "new", key = (!can ? "" : s.cruise ? "on " + view : "off") + (lamps ? (s.lamps ? " lit" : " dark") : "") + (touchy ? "t" : "k") + (chip ? "w" : "") + eng;
+    if (eng === "new" && !LESS_MOTION) engChip.style.background = "rgba(255,255,255," + (0.05 + 0.17 * (0.5 - 0.5 * Math.cos(performance.now() / 573))).toFixed(3) + ")";   // (a breath every 3.6 s)
     if (key !== cruiseShown) {
-      cruiseShown = key; cruiseBar.style.display = can || lamps || chip ? "flex" : "none"; warpChip.style.display = chip ? "block" : "none";
+      cruiseShown = key; cruiseBar.style.display = can || lamps || chip || eng ? "flex" : "none"; warpChip.style.display = chip ? "block" : "none";
+      engChip.style.display = eng ? "block" : "none"; engChip.style.background = eng === "lit" ? "rgba(255,255,255,.24)" : eng === "new" ? "rgba(255,255,255,.14)" : "rgba(8,12,28,.45)"; engChip.style.borderColor = eng === "new" ? "rgba(255,255,255,.75)" : "rgba(255,255,255,.4)";
       cruiseWord.textContent = s.cruise ? "CRUISE" : ""; cruiseWord.style.display = can && s.cruise && !wide ? "block" : "none";
       const disp = wide ? "flex" : "block", two = w => wide ? w.replace(" ", "\n") : w;   // (sideways on a phone each is a button of the right thumb's grid, its two words one over the other)
       cruiseBtn.textContent = (touchy ? "" : "C  ") + (s.cruise ? two("LEAVE CRUISE") : "CRUISE"); cruiseBtn.style.display = can ? disp : "none"; viewBtn.textContent = (touchy ? "" : "V  ") + two(view); viewBtn.style.display = can && s.cruise ? disp : "none";
       lampBtn.textContent = (touchy ? "" : "L  ") + (s.lamps ? two("LIGHTS OFF") : "LIGHTS"); lampBtn.style.display = lamps ? disp : "none";
     }
-    if (can || lamps || chip) { const foot = wide ? padB + 106 + (lamps || warpShown ? 53 : 0) : Math.max(Math.round(innerHeight - dial.getBoundingClientRect().top + 8), touchy ? padUp : 0); if (foot !== cruiseBar.foot) { cruiseBar.foot = foot; cruiseBar.style.bottom = foot + "px"; } }
+    if (can || lamps || chip || eng) { const foot = wide ? padB + 106 + (lamps || warpShown ? 53 : 0) : Math.max(Math.round(innerHeight - dial.getBoundingClientRect().top + 8), touchy ? padUp : 0); if (foot !== cruiseBar.foot) { cruiseBar.foot = foot; cruiseBar.style.bottom = foot + "px"; } }
   }
   const barUp = cruiseBar.style.display !== "none" && (touchy || innerWidth < 1180) ? (touchy ? 44 : 30) : 0;   // (where the hint is on the left, it keeps above the cruise button too)
   const crowd = !touchy && innerWidth >= 1180 && !!promptShown && dial.getBoundingClientRect().right > innerWidth - 22 - (hint.offsetWidth || 0) - 28;   // (a wide window, where the prompt stands at the right of the readout's own line: the readout's row has grown long enough to reach it)
