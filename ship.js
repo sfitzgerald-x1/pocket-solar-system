@@ -796,7 +796,7 @@ function land(x, z){
 // What it is: 0 nothing in particular; 5 a face of a closed lump of leaf (its far side is not drawn); 3 a petal (white: it takes its plant's colour of flower; it rides out from
 // where it comes from as the crown's detail grows under it); 4 needles, which snow can lie on.
 const mixc = (a, b, t) => [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t, a[2] + (b[2] - a[2]) * t];
-const VEG = { a: new Float32Array(16 * 3 * 1600), n: 0, kind: 0, rank: 0, from: null };     // where a model is written as it is made (from: where the three corners of the next triangles come from; null: from where they are)
+const VEG = { a: new Float32Array(16 * 3 * 1600), x: new Float32Array(9 * 3 * 1600), n: 0, kind: 0, rank: 0, from: null, n0: null, c0: null, e0: null, thin: false };     // where a model is written as it is made (from: where the three corners of the next triangles come from; null: from where they are)
 function leaf(out, a, b, c, col, bend, flut){           // one flat triangle; flut: flutter at each corner
   if (out.n + 48 > out.a.length) return;
   const ux = b[0] - a[0], uy = b[1] - a[1], uz = b[2] - a[2], vx = c[0] - a[0], vy = c[1] - a[1], vz = c[2] - a[2];
@@ -804,7 +804,8 @@ function leaf(out, a, b, c, col, bend, flut){           // one flat triangle; fl
   const l = Math.hypot(nx, ny, nz) || 1, o = out.a; nx /= l; ny /= l; nz /= l;
   let n = out.n;
   for (let i = 0; i < 3; i++) {
-    const p = i === 0 ? a : i === 1 ? b : c, f = out.from ? out.from[i] : p;
+    const p = i === 0 ? a : i === 1 ? b : c, f = out.from ? out.from[i] : p, w = out.n0 ? out.n0[i] : [nx, ny, nz], k = out.c0 ? out.c0[i] : col, e = out.e0 ? out.e0[i] : [0, 0, flut[i]], m = n / 16 * 9;
+    out.x[m] = w[0]; out.x[m + 1] = w[1]; out.x[m + 2] = w[2]; out.x[m + 3] = k[0]; out.x[m + 4] = k[1]; out.x[m + 5] = k[2]; out.x[m + 6] = e[0]; out.x[m + 7] = e[1]; out.x[m + 8] = e[2];   // (…and, beside it, what it has where it comes from — its facing, its colour, its flutter — its own unless told: see MORPH)
     o[n++] = p[0]; o[n++] = p[1]; o[n++] = p[2]; o[n++] = nx; o[n++] = ny; o[n++] = nz; o[n++] = col[0]; o[n++] = col[1]; o[n++] = col[2];
     o[n++] = bend[i]; o[n++] = flut[i]; o[n++] = out.rank; o[n++] = f[0]; o[n++] = f[1]; o[n++] = f[2]; o[n++] = out.kind;
   }
@@ -846,21 +847,21 @@ function coconut(out, x, y, z, rnd, toSea, tall){
   const n = 10 + Math.floor(rnd() * 4), bend = [sway, sway, sway], S = 7;
   for (let i = 0; i < n; i++) {
     const az = (i + rnd() * 0.7) / n * 6.2832, up = 0.05 + 1.0 * rnd(), L = 0.15 + 0.07 * rnd(), cx = Math.cos(az), cz = Math.sin(az), out1 = 0.55 + 0.45 * Math.cos(up);
-    const tone = 0.25 + 0.6 * rnd(), rib = [];
+    const tone = 0.25 + 0.6 * rnd(), rib = [], last = [null, null];   // (last: the leaflet before, on each side: its corners, colour and facing)
     for (let k = 0; k <= S; k++) { const s = k / S; rib.push([top[0] + cx * L * s * out1, top[1] + L * (Math.sin(up) * s - 0.62 * s * s), top[2] + cz * L * s * out1]); }
     for (let k = 0; k < S; k++) for (const side of [-1, 1]) {
       const s = (k + 0.5) / S, w = 0.046 * Math.sin(Math.PI * (0.10 + 0.84 * s)) * (0.85 + 0.3 * rnd()), m = [(rib[k][0] + rib[k + 1][0]) / 2, (rib[k][1] + rib[k + 1][1]) / 2, (rib[k][2] + rib[k + 1][2]) / 2];
       const tip = [m[0] - cz * side * w + cx * 0.016, m[1] - 0.012 - 0.030 * s - 0.35 * w, m[2] + cx * side * w + cz * 0.016];
-      if (k % 2) { out.rank = NEARER; out.from = [m, m, m]; }     // (every other leaflet is detail: from far off a frond is half of them, and the rest grow out of its rib)
-      leaf(out, rib[k], rib[k + 1], tip, mixc(PALM.dark, PALM.light, clamp(tone + 0.25 * (rnd() - 0.5) + 0.2 * s - (side < 0 ? 0.08 : 0), 0, 1)), bend, [0.25 * s, 0.3 * s, 0.5 + 0.5 * s], foot);
-      out.rank = 0; out.from = null;
+      const col = mixc(PALM.dark, PALM.light, clamp(tone + 0.25 * (rnd() - 0.5) + 0.2 * s - (side < 0 ? 0.08 : 0), 0, 1)), was = last[side < 0 ? 0 : 1];
+      if (k % 2) { out.rank = MORPH; out.from = was[0]; out.n0 = [was[1], was[1], was[1]]; out.c0 = [was[2], was[2], was[2]]; out.e0 = was[3].map(f => [0, 0, f]); }     // (every other leaflet is detail: from far off a frond is half of them; each of the rest is first drawn as the leaflet before it — in its place, its colour, its facing — and swings from it into its own)
+      leaf(out, rib[k], rib[k + 1], tip, col, bend, [0.25 * s, 0.3 * s, 0.5 + 0.5 * s], foot);
+      last[side < 0 ? 0 : 1] = [[rib[k], rib[k + 1], tip], norm(cross(sub(rib[k + 1], rib[k]), sub(tip, rib[k]))), col, [0.25 * s, 0.3 * s, 0.5 + 0.5 * s]];
+      out.rank = 0; out.from = out.n0 = out.c0 = out.e0 = null;
     }
   }
-  out.rank = NEARER;
-  for (let k = 0, m = 2 + Math.floor(rnd() * 3); k < m; k++) {     // its nuts: each a small dark lump of eight faces, hung close under the fronds
+  for (let k = 0, m = 2 + Math.floor(rnd() * 3); k < m; k++) {     // its nuts: each a small dark lump of eight faces, hung close under the fronds (there from any distance)
     const t = rnd() * 6.2832, q = 0.011, c = [top[0] + 0.014 * Math.cos(t), top[1] - 0.012 - 0.006 * rnd(), top[2] + 0.014 * Math.sin(t)], col = [0.10 + 0.05 * rnd(), 0.085, 0.03];
     const P = [[c[0] + q, c[1], c[2]], [c[0], c[1], c[2] + q], [c[0] - q, c[1], c[2]], [c[0], c[1], c[2] - q]], U = [c[0], c[1] + q, c[2]], D = [c[0], c[1] - 1.2 * q, c[2]];
-    out.from = [c, c, c];
     for (let j = 0; j < 4; j++) { leaf(out, P[j], U, P[(j + 1) % 4], col, bend, STILL, foot); leaf(out, P[(j + 1) % 4], D, P[j], [col[0] * 0.7, col[1] * 0.7, col[2] * 0.7], bend, STILL, foot); }
   }
   out.rank = 0; out.from = null;
@@ -918,9 +919,54 @@ function limb(out, a, b, r0, r1, col, sides, segs, bow, sway0, sway1){
     const q = (p, r, an) => [p[0] + r * (u[0] * Math.cos(an) + v[0] * Math.sin(an)), p[1] + r * (u[1] * Math.cos(an) + v[1] * Math.sin(an)), p[2] + r * (u[2] * Math.cos(an) + v[2] * Math.sin(an))];
     for (let i = 0; i < sides; i++) {
       const a0 = 0.7 + i * 6.2832 / sides, a1 = a0 + 6.2832 / sides, A = q(p0, ra, a0), B = q(p0, ra, a1), C = q(p1, rb, a1), D = q(p1, rb, a0), t = (i % 2 ? 0.80 : 1) * (0.9 + 0.04 * ((k * 7 + i * 3) % 5)), c2 = [col[0] * t, col[1] * t, col[2] * t];
-      leaf(out, A, B, C, c2, [s0, s0, s1], STILL); leaf(out, A, C, D, c2, [s0, s1, s1], STILL);
+      if (out.thin) out.from = [p0, p0, p1];
+      leaf(out, A, B, C, c2, [s0, s0, s1], STILL);
+      if (out.thin) out.from = [p0, p1, p1];
+      leaf(out, A, C, D, c2, [s0, s1, s1], STILL);
     }
   }
+  if (out.thin) out.from = null;                       // (out.thin: it comes from its own middle line — a limb that is in its place from the first, and as thick as nothing there)
+}
+// DETAIL THAT IS A MORPH OF THE PLAIN FORM (the ranks GONE and MORPH: see PLANT_VS). Nothing of a plant is seen to
+// arrive. Its detail is first drawn lying in the plain form's own surface — each corner at a place on that surface,
+// with the colour and the facing the plain form has there — so that in that first frame it cannot be told from the
+// plain form; and from there each corner goes to its own place, colour and facing as the ship comes.
+const GONE = -2, MORPH = 1.5;
+// Where a ray from o toward d strikes a plain form — a list of its triangles, each [a, b, c, its normal, its colour,
+// and after those, where the caller has them: two heights for its snow, a mark, its flutter] — at its outer side (the last place it strikes): [the place, the triangle]. If it strikes nothing: the middle
+// of the triangle that lies nearest that way.
+function strike(tris, o, d){
+  const dl = Math.hypot(d[0], d[1], d[2]) || 1, D = [d[0] / dl, d[1] / dl, d[2] / dl]; let best = 0, hit = null, near = tris[0], most = -2;
+  for (const T of tris) {
+    const e1 = sub(T[1], T[0]), e2 = sub(T[2], T[0]), q = cross(D, e2), det = dot(e1, q), mid = [(T[0][0] + T[1][0] + T[2][0]) / 3 - o[0], (T[0][1] + T[1][1] + T[2][1]) / 3 - o[1], (T[0][2] + T[1][2] + T[2][2]) / 3 - o[2]];
+    const c = dot(mid, D) / (Math.hypot(mid[0], mid[1], mid[2]) || 1); if (c > most) { most = c; near = T; }
+    if (Math.abs(det) < 1e-14) continue;
+    const tv = sub(o, T[0]), u = dot(tv, q) / det; if (u < -1e-5 || u > 1 + 1e-5) continue;
+    const r = cross(tv, e1), v = dot(D, r) / det; if (v < -1e-5 || u + v > 1 + 1e-5) continue;
+    const t = dot(e2, r) / det; if (t > best) { best = t; hit = T; }
+  }
+  return hit ? [[o[0] + D[0] * best, o[1] + D[1] * best, o[2] + D[2] * best], hit] : [[(near[0][0] + near[1][0] + near[2][0]) / 3, (near[0][1] + near[1][1] + near[2][1]) / 3, (near[0][2] + near[1][2] + near[2][2]) / 3], near];
+}
+// The next triangle comes from a plain form: each corner from where the ray given for it (from o toward d) strikes
+// the form, set k of the way out from o (a hair over 1: lying on the form; under 1: inside it, unseen).
+function fromPlain(out, tris, rays){
+  const F = [], N = [], C = [], E = [];
+  for (const [o, d, k] of rays) { const h = strike(tris, o, d); F.push([o[0] + (h[0][0] - o[0]) * k, o[1] + (h[0][1] - o[1]) * k, o[2] + (h[0][2] - o[2]) * k]); N.push(h[1][3]); C.push(h[1][4]); E.push([h[1][5] || 0, h[1][6] || 0, h[1][8] === undefined ? 0.5 : h[1][8]]); }
+  out.from = F; out.n0 = N; out.c0 = C; out.e0 = E;
+}
+// The next triangle (its corners P) comes from ONE face of a plain form: the face that a ray from o through the
+// triangle's middle strikes. Each corner comes from where its own ray from o meets that face's plane, held inside
+// the face, a hair proud of it: so the triangle lies in that face, all of it, and has that face's colour and facing.
+function fromFace(out, tris, o, P){
+  const mid = [(P[0][0] + P[1][0] + P[2][0]) / 3, (P[0][1] + P[1][1] + P[2][1]) / 3, (P[0][2] + P[1][2] + P[2][2]) / 3], T = strike(tris, o, sub(mid, o))[1];
+  const A = T[0], e1 = sub(T[1], A), e2 = sub(T[2], A), n = T[3], reach = dot(sub(A, o), n), side = reach > 0 ? 1 : -1, d11 = dot(e1, e1), d12 = dot(e1, e2), d22 = dot(e2, e2), den = d11 * d22 - d12 * d12 || 1e-12, F = [];
+  for (const q of P) {
+    const d = sub(q, o), dn = dot(d, n), t = Math.abs(dn) > 1e-9 ? reach / dn : -1, h = t > 0 ? [o[0] + d[0] * t, o[1] + d[1] * t, o[2] + d[2] * t] : [A[0] + (e1[0] + e2[0]) / 3, A[1] + (e1[1] + e2[1]) / 3, A[2] + (e1[2] + e2[2]) / 3];
+    const r = sub(h, A), b1 = dot(r, e1), b2 = dot(r, e2); let v = (d22 * b1 - d12 * b2) / den, w = (d11 * b2 - d12 * b1) / den, u = 1 - v - w;
+    u = Math.max(u, 0.04); v = Math.max(v, 0.04); w = Math.max(w, 0.04); const sum = u + v + w; v /= sum; w /= sum;
+    F.push([A[0] + e1[0] * v + e2[0] * w + n[0] * side * 0.0006, A[1] + e1[1] * v + e2[1] * w + n[1] * side * 0.0006, A[2] + e1[2] * v + e2[2] * w + n[2] * side * 0.0006]);
+  }
+  out.from = F; out.n0 = [n, n, n]; out.c0 = [T[4], T[4], T[4]]; const e = [T[5] || 0, T[6] || 0, T[8] === undefined ? 0.5 : T[8]]; out.e0 = [e, e, e];
 }
 // A ball of twenty flat faces, and the same with each face cut in four: what a mass of leaf is shaped from.
 const BALLS = [];
@@ -937,34 +983,78 @@ function balls(){
 // A mass of leaf round c, r wide each way: a lumpy ball of flat faces (how fine: 0, ten faces; 1, twenty; 2, eighty),
 // each its own green — lighter where it faces up and out of the crown (heart: the crown's middle), dark underneath.
 // Its corners come from part of the way in toward c (inside the plain form it grows out of, or draws in toward).
-function mass(out, c, r, heart, pal, rnd, fine, bend, tone0, sag, inward){
+// (o.keep: a list its faces are added to — [a, b, c, normal, colour, 0, 0, o.tag, its flutter] — for detail to come from. o.plain, o.eye:
+// it comes from that plain form instead, each face lying in one face of it, as seen from the point o.eye inside it; then
+// o.leaves of leaves, each o.long, stand out of it, and each of those comes from the middle of the face under it.)
+function mass(out, c, r, heart, pal, rnd, fine, bend, tone0, sag, inward, o){
   const M = balls()[fine], turn = rnd() * 6.28, ct = Math.cos(turn), st = Math.sin(turn), flut = [0.5, 0.5, 0.5], b3 = [bend, bend, bend];
   const pts = M.v.map(p => { const x = p[0] * ct - p[2] * st, z = p[0] * st + p[2] * ct, k = 0.80 + 0.40 * rnd(), low = p[1] < 0 ? 1 + sag * p[1] : 1; return [c[0] + r[0] * x * k, c[1] + r[1] * p[1] * k * low, c[2] + r[2] * z * k]; });
   const from = pts.map(q => [c[0] + (q[0] - c[0]) * inward, c[1] + (q[1] - c[1]) * inward, c[2] + (q[2] - c[2]) * inward]);
-  const was = out.kind; out.kind = 5;                   // (a closed lump: see PLANT_VS)
+  const was = out.kind, faces = []; out.kind = 5;       // (a closed lump: see PLANT_VS)
   for (const [i, j, k] of M.f) {
     const a = pts[i], b = pts[j], d = pts[k], n = norm(cross(sub(b, a), sub(d, a))), o = norm([(a[0] + b[0] + d[0]) / 3 - heart[0], (a[1] + b[1] + d[1]) / 3 - heart[1], (a[2] + b[2] + d[2]) / 3 - heart[2]]);
     const t = clamp(tone0 + 0.22 * n[1] + 0.16 * dot(n, o) + 0.20 * (rnd() - 0.5), 0, 1), col = n[1] < -0.45 ? [pal.dark[0] * 0.6, pal.dark[1] * 0.6, pal.dark[2] * 0.6] : mixc(pal.dark, pal.light, t);
-    out.from = [from[i], from[j], from[k]]; leaf(out, a, b, d, col, b3, flut);
+    if (o && o.plain) fromFace(out, o.plain, o.eye, [a, b, d]); else out.from = [from[i], from[j], from[k]];
+    leaf(out, a, b, d, col, b3, flut);
+    if (o && o.keep) o.keep.push([a, b, d, n, col, 0, 0, o.tag || 0, 0.5]);
+    if (o && o.leaves && n[1] > -0.25) faces.push([a, b, d, n, out.from, out.n0, out.c0, out.e0]);
   }
-  out.from = null; out.kind = was;
+  out.kind = 0;
+  for (let e = 0; o && e < (o.leaves || 0) && faces.length; e++) {
+    const [P, Q, R, m, f, n0, c0, e0] = faces[Math.floor(rnd() * faces.length)], bc = [(P[0] + Q[0] + R[0]) / 3, (P[1] + Q[1] + R[1]) / 3, (P[2] + Q[2] + R[2]) / 3], fc = [(f[0][0] + f[1][0] + f[2][0]) / 3, (f[0][1] + f[1][1] + f[2][1]) / 3, (f[0][2] + f[1][2] + f[2][2]) / 3];
+    const t = norm(sub(Q, P)), L = o.long * (0.7 + 0.6 * rnd()), w = 0.55 * L, lean = 0.9 * (rnd() - 0.5), tip = [bc[0] + (m[0] + t[0] * lean) * L, bc[1] + (m[1] + t[1] * lean + 0.10) * L, bc[2] + (m[2] + t[2] * lean) * L];
+    out.from = f.map(q => [fc[0] + (q[0] - fc[0]) * 0.5 + n0[0][0] * 0.0003, fc[1] + (q[1] - fc[1]) * 0.5 + n0[0][1] * 0.0003, fc[2] + (q[2] - fc[2]) * 0.5 + n0[0][2] * 0.0003]); out.n0 = n0; out.c0 = c0; out.e0 = e0;
+    leaf(out, [bc[0] - t[0] * w, bc[1] - t[1] * w, bc[2] - t[2] * w], [bc[0] + t[0] * w, bc[1] + t[1] * w, bc[2] + t[2] * w], tip, mixc(pal.dark, pal.light, clamp(tone0 + 0.25 + 0.3 * rnd() + 0.2 * m[1], 0, 1)), b3, [0.6, 0.6, 1]);
+  }
+  out.from = out.n0 = out.c0 = out.e0 = null; out.kind = was;
   return pts;
 }
-// Leaves standing out of a mass of leaf, a few to each: what breaks its outline. They grow out of its surface, nearest of all.
-function sprigs(out, c, r, pal, rnd, many, size, bend, tone0){
-  out.rank = NEAREST;
-  for (let k = 0; k < many; k++) {
-    const az = rnd() * 6.2832, el = -0.35 + 1.75 * rnd(), ce = Math.cos(el), d = [ce * Math.cos(az), Math.sin(el), ce * Math.sin(az)], t = norm(cross(d, [0.3, 1, 0.2])), L = size * (0.7 + 0.6 * rnd()), w = 0.55 * L, lean = 0.9 * (rnd() - 0.5);
-    const b0 = [c[0] + r[0] * d[0] * 0.93, c[1] + r[1] * d[1] * 0.93, c[2] + r[2] * d[2] * 0.93], tip = [b0[0] + (d[0] + t[0] * lean) * L, b0[1] + (d[1] + t[1] * lean + 0.10) * L, b0[2] + (d[2] + t[2] * lean) * L];
-    out.from = [b0, b0, b0];
-    leaf(out, [b0[0] - t[0] * w, b0[1] - t[1] * w, b0[2] - t[2] * w], [b0[0] + t[0] * w, b0[1] + t[1] * w, b0[2] + t[2] * w], tip, mixc(pal.dark, pal.light, clamp(tone0 + 0.25 + 0.3 * rnd() + 0.2 * d[1], 0, 1)), [bend, bend, bend], [0.6, 0.6, 1]);
+// A mass of leaf made twice over, as ONE thing seen from two distances. From far off it is a plain lump of twenty faces
+// (GONE: it is not drawn once its detail is). Its detail is that same lump with every face cut in four (MORPH): each
+// corner comes from the lump's own surface — a corner of the lump from that corner, a new one from the middle of the
+// edge it divides — and each small face from its parent's colour and its parent's facing. So where the detail is first
+// drawn it IS the lump, corner for corner and tone for tone, and nothing is seen to arrive; from there it wrinkles
+// into its eighty faces as the ship comes. The lump stands a hair proud of the corners it shares with the detail, and
+// the new corners rise as those settle: the outline neither swells nor shrinks on the whole.
+// The leaves that stand out of the mass (leaves of them, each so long) are there from the first as well: each lies
+// flat on a face of the lump, with that face's colour and facing, and lifts to stand as the face under it finds its place.
+function massMorph(out, c, r, heart, pal, rnd, bend, tone0, sag, leaves, long){
+  const B = balls(), M1 = B[1], M2 = B[2], turn = rnd() * 6.28, ct = Math.cos(turn), st = Math.sin(turn), flut = [0.5, 0.5, 0.5], b3 = [bend, bend, bend];
+  const at = (q, k) => { const x = q[0] * ct - q[2] * st, z = q[0] * st + q[2] * ct, low = q[1] < 0 ? 1 + sag * q[1] : 1; return [c[0] + r[0] * x * k, c[1] + r[1] * q[1] * k * low, c[2] + r[2] * z * k]; };
+  const of = [], k = M2.v.map((q, i) => i < 12 ? 0.80 + 0.40 * rnd() : 0), mean = (A, Bq, D) => [(A[0] + Bq[0] + D[0]) / 3, (A[1] + Bq[1] + D[1]) / 3, (A[2] + Bq[2] + D[2]) / 3];
+  M1.f.forEach(([a, b, d], F) => { const f0 = M2.f[4 * F], f1 = M2.f[4 * F + 1]; of[f0[1]] = [a, b]; of[f0[2]] = [d, a]; of[f1[1]] = [b, d]; });   // (which two corners of the lump each new corner lies between)
+  for (let i = 12; i < M2.v.length; i++) k[i] = 0.5 * (k[of[i][0]] + k[of[i][1]]) * (0.84 + 0.36 * rnd());
+  const lump = M1.v.map((q, i) => at(q, k[i] * 1.025)), pts = M2.v.map((q, i) => at(q, k[i]));
+  const from = pts.map((q, i) => i < 12 ? lump[i] : [0, 1, 2].map(j => 0.5 * (lump[of[i][0]][j] + lump[of[i][1]][j])));
+  const tint = (n, mid, jit) => { const o = norm(sub(mid, heart)); return n[1] < -0.45 ? [pal.dark[0] * 0.6, pal.dark[1] * 0.6, pal.dark[2] * 0.6] : mixc(pal.dark, pal.light, clamp(tone0 + 0.22 * n[1] + 0.16 * dot(n, o) + jit, 0, 1)); };
+  const was = out.kind, rank = out.rank, kids = []; out.kind = 5;   // (closed lumps: see PLANT_VS)
+  M1.f.forEach(([a, b, d], F) => {
+    const A = lump[a], Bq = lump[b], D = lump[d], n = norm(cross(sub(Bq, A), sub(D, A))), mid = mean(A, Bq, D), col = tint(n, mid, 0.20 * (rnd() - 0.5));
+    out.rank = GONE; out.from = out.n0 = out.c0 = out.e0 = null; leaf(out, A, Bq, D, col, b3, flut);
+    out.rank = MORPH; out.n0 = [n, n, n]; out.c0 = [col, col, col];
+    for (let q = 0; q < 4; q++) {
+      const [i, j, l] = M2.f[4 * F + q], P = pts[i], Q = pts[j], R = pts[l], m = norm(cross(sub(Q, P), sub(R, P)));
+      out.from = [from[i], from[j], from[l]]; leaf(out, P, Q, R, tint(m, mean(P, Q, R), 0.20 * (rnd() - 0.5)), b3, flut);
+      if (m[1] > -0.25) kids.push([P, Q, R, m, from[i], from[j], from[l], n, col, mid]);
+    }
+  });
+  out.kind = 0;
+  for (let e = 0; e < (leaves || 0) && kids.length; e++) {
+    const [P, Q, R, m, fP, fQ, fR, n, col, mid] = kids[Math.floor(rnd() * kids.length)], bc = mean(P, Q, R), fc = mean(fP, fQ, fR), t = norm(sub(Q, P)), L = long * (0.7 + 0.6 * rnd()), w = 0.55 * L, lean = 0.9 * (rnd() - 0.5);
+    const tip = [bc[0] + (m[0] + t[0] * lean) * L, bc[1] + (m[1] + t[1] * lean + 0.10) * L, bc[2] + (m[2] + t[2] * lean) * L];
+    const tf = norm(sub(fQ, fP)), to = sub(mid, fc), far = Math.hypot(to[0], to[1], to[2]), uf = far > 1e-5 ? [to[0] / far, to[1] / far, to[2] / far] : cross(n, tf), Lf = Math.min(L, far > 1e-5 ? 0.9 * far : 0.3 * L), wf = Math.min(w, 0.6 * Lf), up = 0.0008;
+    out.from = [[fc[0] - tf[0] * wf + n[0] * up, fc[1] - tf[1] * wf + n[1] * up, fc[2] - tf[2] * wf + n[2] * up], [fc[0] + tf[0] * wf + n[0] * up, fc[1] + tf[1] * wf + n[1] * up, fc[2] + tf[2] * wf + n[2] * up], [fc[0] + uf[0] * Lf + n[0] * up, fc[1] + uf[1] * Lf + n[1] * up, fc[2] + uf[2] * Lf + n[2] * up]];
+    out.n0 = [n, n, n]; out.c0 = [col, col, col]; out.e0 = [[0, 0, 0.5], [0, 0, 0.5], [0, 0, 0.5]];
+    leaf(out, [bc[0] - t[0] * w, bc[1] - t[1] * w, bc[2] - t[2] * w], [bc[0] + t[0] * w, bc[1] + t[1] * w, bc[2] + t[2] * w], tip, mixc(pal.dark, pal.light, clamp(tone0 + 0.25 + 0.3 * rnd() + 0.2 * m[1], 0, 1)), b3, [0.6, 0.6, 1]);
   }
-  out.rank = 0; out.from = null;
+  out.from = out.n0 = out.c0 = out.e0 = null; out.kind = was; out.rank = rank;
+  return pts;
 }
 // A broad-crowned tree — the rain tree of the tropics (wide), the oak of the temperate woods (round, forking low):
 // a trunk that flares at the foot and forks into limbs, each carrying a mass of leaf, the whole crown about half as
-// deep as it is wide. From far off: the trunk, and each mass a plain lump. Nearer: the limbs, and the masses in all
-// their faces, the lumps drawn in to be the shade among them. Nearest: leaves standing out all over it.
+// deep as it is wide. From far off: the trunk, and each mass a plain lump. Nearer: the limbs, and each lump wrinkled
+// into a mass of eighty faces with leaves standing out all over it — a morph of the lump, with no moment at which
+// anything arrives (see massMorph).
 // petal: in flower (a plumeria, white, or an ohia, red): clusters lying on the crown.
 function broad(out, rnd, pal, wide, low, petal){
   const H = (0.11 + 0.07 * rnd()) * (low ? 0.75 : 1), R = (0.11 + 0.06 * rnd()) * wide, sway = 0.05 * (H + R), fork = [0.02 * (rnd() - 0.5), H, 0.02 * (rnd() - 0.5)], knee = [fork[0] * 0.3, H * 0.25, fork[2] * 0.3];
@@ -977,13 +1067,10 @@ function broad(out, rnd, pal, wide, low, petal){
     const r = R * (top ? 0.60 : 0.44 + 0.16 * rnd()), ry = r * (0.78 + 0.2 * rnd()) / Math.pow(wide, 0.3);
     lobes.push({ c: [fork[0] + off * Math.cos(a), H + up, fork[2] + off * Math.sin(a)], r: [r, ry, r], tone: tone + (top ? 0.10 : 0) + 0.12 * (rnd() - 0.5), off });
   }
-  for (const L of lobes) { out.rank = -0.22; mass(out, L.c, [L.r[0] * 0.94, L.r[1] * 0.94, L.r[2] * 0.94], heart, pal, rnd, 1, sway, L.tone, 0.35, 0); }
-  out.rank = NEARER;
-  for (const L of lobes) {
-    if (L.off) { out.from = [fork, fork, fork]; limb(out, fork, [L.c[0], L.c[1] - 0.25 * L.r[1], L.c[2]], 0.0065, 0.003, pal.bark, 3, 2, [0, -0.12 * L.off, 0], 0.25 * sway, 0.7 * sway); out.from = null; }
-    mass(out, L.c, L.r, heart, pal, rnd, 2, sway, L.tone, 0.35, 0.5);
+  for (const L of lobes) {                             // (each mass with its limb: the limb in its place from the first and as thick as nothing there; the mass a lump that wrinkles, its leaves lying on it — see massMorph)
+    if (L.off) { out.rank = MORPH; out.thin = true; limb(out, fork, [L.c[0], L.c[1] - 0.25 * L.r[1], L.c[2]], 0.0065, 0.003, pal.bark, 3, 2, [0, -0.12 * L.off, 0], 0.25 * sway, 0.7 * sway); out.thin = false; out.rank = 0; }
+    massMorph(out, L.c, L.r, heart, pal, rnd, sway, L.tone, 0.35, 16, 0.017);
   }
-  for (const L of lobes) sprigs(out, L.c, L.r, pal, rnd, 16, 0.017, sway, L.tone);
   if (petal) {                                         // in flower: small clusters lying on the crown, at any distance (part of the plain form: the detail grows under them)
     out.kind = 3; out.rank = 0; out.from = null;
     for (const L of lobes) for (let k = 0; k < 4; k++) {
@@ -1000,35 +1087,46 @@ function broad(out, rnd, pal, wide, low, petal){
 }
 // A conifer — a spruce (dark, full), or a larch (lighter, slighter, with gaps): from far off a short trunk under
 // three cones of needles; nearer, tier on tier of boughs round a leader, each bough a drooping wedge, the tiers
-// turned against one another and shorter as they climb, the cones drawn in to be the dark of its middle.
+// turned against one another and shorter as they climb, the cones drawn in to be the dark of its middle. The boughs
+// are a morph of the cones: there is no moment at which a bough arrives.
 function conifer(out, rnd, pal, slim, gaps){
   const H = 0.26 + 0.16 * rnd(), R = H * (0.26 + 0.08 * rnd()) * slim, sway = 0.05 * H, tiers = 6 + Math.floor(rnd() * 2), tone = 0.2 + 0.4 * rnd(), turn0 = rnd() * 6.28;
   limb(out, [0, -0.01, 0], [0, 0.24 * H, 0], 0.010, 0.008, pal.bark, 3, 1, STILL, 0, 0.05 * sway);
-  out.kind = 4; out.rank = -0.5;
+  out.kind = 4; out.rank = -0.5; const cones = [];
+  const FOOT = [0.01, 0.30, 0.58];                      // (how high each cone's foot is, of the tree's height: the outline of the three is the outline of the tiers of boughs they turn into)
   for (let t = 0; t < 3; t++) {                         // the cones
-    const f0 = 0.14 + 0.25 * t, f1 = Math.min(1, f0 + 0.50), r = R * (1 - 0.27 * t), y0 = H * f0, b0 = sway * f0 * f0, b1 = sway * f1 * f1, tip = [0, H * f1, 0];
+    const f0 = FOOT[t], f1 = f0 + 0.50, r = R * (1 - f0 / 1.06) * (1 + 0.07 * t), y0 = H * f0, b0 = sway * f0 * f0, b1 = sway * f1 * f1, tip = [0, H * f1, 0];
     for (let i = 0; i < 5; i++) {
       const a0 = turn0 + (i + 0.5 * t) / 5 * 6.2832, a1 = a0 + 6.2832 / 5, A = [r * Math.cos(a0), y0, r * Math.sin(a0)], B = [r * Math.cos(a1), y0, r * Math.sin(a1)];
       out.from = [[0, y0, 0], tip, [0, y0, 0]];
-      leaf(out, A, tip, B, mixc(pal.dark, pal.light, clamp(tone + 0.30 * (rnd() - 0.5) + 0.10 * t, 0, 1)), [b0, b1, b0], [0.12, 0.30, 0.12]);
+      const col = mixc(pal.dark, pal.light, clamp(tone + 0.30 * (rnd() - 0.5) + 0.10 * t, 0, 1)); leaf(out, A, tip, B, col, [b0, b1, b0], [0.12, 0.30, 0.12]);
+      cones.push([A, tip, B, norm(cross(sub(tip, A), sub(B, A))), col, y0, tip[1], t, 0.18]);
     }
   }
-  out.rank = NEARER;
-  limb(out, [0, 0.24 * H, 0], [0, 0.95 * H, 0], 0.008, 0.002, pal.bark, 3, 2, STILL, 0.05 * sway, 0.9 * sway);
+  // The boughs are a morph of the cones (see MORPH). Each bough is first drawn lying flat in one face of the cone its
+  // tier stands in — within the part of that cone that shows — with that face's colour, facing and snow; and lifts
+  // from it into its place, as the cone draws in behind it.
+  out.rank = MORPH; out.from = null; out.kind = 0; out.thin = true;
+  limb(out, [0, 0.24 * H, 0], [0, 0.95 * H, 0], 0.008, 0.002, pal.bark, 3, 2, STILL, 0.05 * sway, 0.9 * sway); out.thin = false; out.kind = 4;
+  const band = [[FOOT[0] * H + 0.002, FOOT[1] * H - 0.002], [FOOT[1] * H + 0.002, FOOT[2] * H - 0.002], [FOOT[2] * H + 0.002, (FOOT[2] + 0.5) * H - 0.008]];
   for (let t = 0; t < tiers; t++) {                     // the boughs
     const f = t / (tiers - 1), y = H * (0.16 + 0.70 * f), r = R * 1.12 * (1 - 0.80 * f) * (0.85 + 0.3 * rnd()), n = t > tiers - 3 ? 5 : 7, turn = rnd() * 6.28, drop = r * (0.55 - 0.25 * f), rise = H * 0.13 * (1 + 0.6 * f), b = sway * Math.pow(0.16 + 0.7 * f, 2), b3 = [b, b, b];
     for (let i = 0; i < n; i++) {
       if (rnd() < gaps) continue;
       const a = turn + (i + 0.3 * (rnd() - 0.5)) / n * 6.2832, w = 3.6 / n, k = 0.8 + 0.4 * rnd(), top = [0, y + rise, 0], under = [0, y - 0.2 * drop, 0];
       const tip = [r * k * Math.cos(a), y - drop * k, r * k * Math.sin(a)], l = [0.52 * r * Math.cos(a - w), y - 0.30 * drop, 0.52 * r * Math.sin(a - w)], rr = [0.52 * r * Math.cos(a + w), y - 0.30 * drop, 0.52 * r * Math.sin(a + w)];
-      const ax = q => [0, q[1], 0], c1 = mixc(pal.dark, pal.light, clamp(tone + 0.25 * f + 0.25 * (rnd() - 0.5), 0, 1)), c2 = mixc(pal.dark, pal.light, clamp(tone + 0.25 * f + 0.25 * (rnd() - 0.5) - 0.12, 0, 1)), sh = [pal.dark[0] * 0.55, pal.dark[1] * 0.55, pal.dark[2] * 0.55];
-      out.from = [top, ax(tip), ax(l)]; leaf(out, top, tip, l, c1, b3, [0.1, 0.5, 0.3]);
-      out.from = [top, ax(rr), ax(tip)]; leaf(out, top, rr, tip, c2, b3, [0.1, 0.3, 0.5]);
-      out.from = [under, ax(l), ax(tip)]; leaf(out, under, l, tip, sh, b3, [0.1, 0.3, 0.5]);
-      out.from = [under, ax(tip), ax(rr)]; leaf(out, under, tip, rr, sh, b3, [0.1, 0.5, 0.3]);
+      const c1 = mixc(pal.dark, pal.light, clamp(tone + 0.25 * f + 0.25 * (rnd() - 0.5), 0, 1)), c2 = mixc(pal.dark, pal.light, clamp(tone + 0.25 * f + 0.25 * (rnd() - 0.5) - 0.12, 0, 1)), sh = [pal.dark[0] * 0.55, pal.dark[1] * 0.55, pal.dark[2] * 0.55];
+      const cone = y < FOOT[1] * H ? 0 : y < FOOT[2] * H ? 1 : 2, face = strike(cones.filter(T => T[7] === cone), [0, 0.5 * (band[cone][0] + band[cone][1]), 0], [Math.cos(a), 0, Math.sin(a)])[1], mine = [face], a0 = Math.atan2(face[0][2], face[0][0]);
+      const within = ang => { let d = (ang - a0) % 6.2832; if (d < -1.2) d += 6.2832; return a0 + clamp(d, 0.04, 1.2166); };   // (…held within the one face of the cone that the bough stands before: so that it lies IN that face, all of it, and takes that face's colour, facing and snow)
+      const lie = (q, ang, k) => { const an = within(ang); return [[0, clamp(q[1], band[cone][0], band[cone][1]), 0], [Math.cos(an), 0, Math.sin(an)], k]; };   // (a corner's place on the cone: straight out from the leader at its own height, held within the part of the cone that shows)
+      const Rt = lie(top, a, 1.006), Ri = lie(tip, a, 1.006), Rl = lie(l, a - w, 1.006), Rr = lie(rr, a + w, 1.006), Ru = lie(under, a, 0.90);
+      fromPlain(out, mine, [Rt, Ri, Rl]); leaf(out, top, tip, l, c1, b3, [0.1, 0.5, 0.3]);
+      fromPlain(out, mine, [Rt, Rr, Ri]); leaf(out, top, rr, tip, c2, b3, [0.1, 0.3, 0.5]);
+      fromPlain(out, mine, [Ru, Rl, Ri]); leaf(out, under, l, tip, sh, b3, [0.1, 0.3, 0.5]);
+      fromPlain(out, mine, [Ru, Ri, Rr]); leaf(out, under, tip, rr, sh, b3, [0.1, 0.5, 0.3]);
     }
   }
-  out.kind = 0; out.rank = 0; out.from = null;
+  out.kind = 0; out.rank = 0; out.from = out.n0 = out.c0 = out.e0 = null;
 }
 // A birch: a thin white trunk marked with black, and a light, airy crown of small masses of leaf hung up its top half
 // (from far off, two lumps: one over the other).
@@ -1041,16 +1139,18 @@ function birch(out, rnd){
     lobes.push({ c: [lean[0] * f + off * Math.cos(a), H * f, lean[2] * f + off * Math.sin(a)], r: [r, r * 0.85, r], f, tone: tone + 0.15 * (rnd() - 0.5) });
   }
   out.rank = -0.3;                                      // (the plain form: its crown two lumps, one over the other)
-  mass(out, [lean[0] * 0.6, H * 0.58, lean[2] * 0.6], [H * 0.20, H * 0.22, H * 0.20], heart, BIRCH, rnd, 1, sway * 0.34, tone, 0.6, 0);
-  mass(out, [lean[0] * 0.88, H * 0.88, lean[2] * 0.88], [H * 0.12, H * 0.17, H * 0.12], heart, BIRCH, rnd, 1, sway * 0.77, tone + 0.06, 0.6, 0);
-  out.rank = NEARER;
-  for (let k = 0; k < 3; k++) { const y = H * (0.12 + 0.2 * k + 0.1 * rnd()), a = rnd() * 6.28, r = 0.0078, m = [r * Math.cos(a + 0.8) * 1.05, y + 0.006, r * Math.sin(a + 0.8) * 1.05]; out.from = [m, m, m]; leaf(out, [r * Math.cos(a), y, r * Math.sin(a)], [r * Math.cos(a + 1.6), y + 0.004, r * Math.sin(a + 1.6)], [m[0], y + 0.012, m[2]], [0.03, 0.03, 0.03], STILL, STILL); }
+  const plain = [], low = [lean[0] * 0.6, H * 0.58, lean[2] * 0.6], high = [lean[0] * 0.88, H * 0.88, lean[2] * 0.88];
+  mass(out, low, [H * 0.20, H * 0.22, H * 0.20], heart, BIRCH, rnd, 1, sway * 0.34, tone, 0.6, 0, { keep: plain, tag: 0 });
+  mass(out, high, [H * 0.12, H * 0.17, H * 0.12], heart, BIRCH, rnd, 1, sway * 0.77, tone + 0.06, 0.6, 0, { keep: plain, tag: 1 });
+  out.rank = 0;                                         // (the marks on its bark: there from any distance)
+  for (let k = 0; k < 3; k++) { const y = H * (0.12 + 0.2 * k + 0.1 * rnd()), a = rnd() * 6.28, r = 0.0078, m = [r * Math.cos(a + 0.8) * 1.05, y + 0.006, r * Math.sin(a + 0.8) * 1.05]; leaf(out, [r * Math.cos(a), y, r * Math.sin(a)], [r * Math.cos(a + 1.6), y + 0.004, r * Math.sin(a + 1.6)], [m[0], y + 0.012, m[2]], [0.03, 0.03, 0.03], STILL, STILL); }
+  out.rank = MORPH;                                     // (its small masses are a morph of the two lumps: each face of each begins lying in a face of the lump nearer it, with its leaves — see MORPH)
   for (const L of lobes) {
-    const at = [lean[0] * L.f, H * L.f * 0.9, lean[2] * L.f];
-    out.from = [at, at, at]; limb(out, at, L.c, 0.0022, 0.0012, [BIRCH.bark[0] * 0.5, BIRCH.bark[1] * 0.5, BIRCH.bark[2] * 0.5], 3, 1, STILL, sway * L.f * L.f, sway * L.f * L.f); out.from = null;
-    mass(out, L.c, L.r, heart, BIRCH, rnd, 1, sway * L.f * L.f, L.tone, 0.6, 0.5);
+    const at = [lean[0] * L.f, H * L.f * 0.9, lean[2] * L.f], which = L.f < 0.76 ? 0 : 1;
+    out.thin = true; limb(out, at, L.c, 0.0022, 0.0012, [BIRCH.bark[0] * 0.5, BIRCH.bark[1] * 0.5, BIRCH.bark[2] * 0.5], 3, 1, STILL, sway * L.f * L.f, sway * L.f * L.f); out.thin = false;
+    mass(out, L.c, L.r, heart, BIRCH, rnd, 1, sway * L.f * L.f, L.tone, 0.6, 0.5, { plain: plain.filter(T => T[7] === which), eye: which ? high : low, leaves: 8, long: 0.013 });
   }
-  for (const L of lobes) sprigs(out, L.c, L.r, BIRCH, rnd, 8, 0.013, sway * L.f * L.f, L.tone);
+  out.rank = 0;
 }
 // An acacia, as stands on a savanna: a trunk that forks low into spreading limbs, each holding up a thin flat pad
 // of leaf, the pads level with one another. From far off: a leaning trunk under one wide flat crown.
@@ -1058,18 +1158,20 @@ function acacia(out, rnd){
   const H = 0.15 + 0.07 * rnd(), R = 0.13 + 0.07 * rnd(), sway = 0.04 * H, a0 = rnd() * 6.28, k0 = 0.25 * H * rnd(), lean = [k0 * Math.cos(a0), 0, k0 * Math.sin(a0)];
   const fork = [lean[0] * 0.4, H * 0.45, lean[2] * 0.4], crown = [lean[0], H, lean[2]], tone = 0.30 + 0.3 * rnd(), turn = rnd() * 6.28;
   limb(out, [0, -0.01, 0], fork, 0.013, 0.009, THORN.bark, 4, 1, STILL, 0, 0.1 * sway);
-  out.rank = -1;                                        // (the plain form: a stem on up to one flat crown, which goes as the pads come)
-  out.from = [fork, fork, fork]; limb(out, fork, [crown[0], H - 0.01, crown[2]], 0.008, 0.005, THORN.bark, 3, 1, STILL, 0.1 * sway, sway);
+  limb(out, fork, [crown[0], H - 0.01, crown[2]], 0.008, 0.005, THORN.bark, 3, 1, STILL, 0.1 * sway, sway);   // (a stem on up into the crown)
+  out.rank = -1; const plain = [];                      // (the plain form: one flat crown, which draws in as the pads lift from it)
   const rim = [0, 1, 2, 3, 4, 5].map(i => { const t = turn + (i + 0.4 * (rnd() - 0.5)) / 6 * 6.2832, q = R * (0.8 + 0.4 * rnd()); return [crown[0] + q * Math.cos(t), H + 0.012 * (rnd() - 0.5), crown[2] + q * Math.sin(t)]; });
   const cap = [crown[0], H + 0.20 * R, crown[2]], under = [crown[0], H - 0.08 * R, crown[2]], shade = [THORN.dark[0] * 0.5, THORN.dark[1] * 0.5, THORN.dark[2] * 0.5], b3 = [sway, sway, sway];
   out.from = [crown, crown, crown];
-  for (let i = 0; i < 6; i++) { const j = (i + 1) % 6; leaf(out, rim[i], cap, rim[j], mixc(THORN.dark, THORN.light, clamp(tone + 0.4 * (rnd() - 0.5), 0, 1)), b3, [0.4, 0.2, 0.4]); leaf(out, rim[j], under, rim[i], shade, b3, [0.4, 0.2, 0.4]); }
-  out.rank = NEARER;
+  for (let i = 0; i < 6; i++) { const j = (i + 1) % 6, col = mixc(THORN.dark, THORN.light, clamp(tone + 0.4 * (rnd() - 0.5), 0, 1)); leaf(out, rim[i], cap, rim[j], col, b3, [0.4, 0.2, 0.4]); leaf(out, rim[j], under, rim[i], shade, b3, [0.4, 0.2, 0.4]);
+    plain.push([rim[i], cap, rim[j], norm(cross(sub(cap, rim[i]), sub(rim[j], rim[i]))), col, 0, 0, 0, 0.33], [rim[j], under, rim[i], norm(cross(sub(under, rim[j]), sub(rim[i], rim[j]))), shade, 0, 0, 0, 0.33]); }
+  out.rank = MORPH; out.from = null;                    // (the pads are a morph of the flat crown: each face of each begins lying in a face of it — see MORPH)
+  const within = [crown[0], H + 0.04 * R, crown[2]];
   const n = 4 + Math.floor(rnd() * 3), heart = [lean[0], H * 0.9, lean[2]];
   for (let l = 0; l < n; l++) {
     const a = l / n * 6.2832 + rnd() * 0.7, off = l === 0 ? 0.15 * R : R * (0.55 + 0.25 * rnd()), c = [lean[0] + off * Math.cos(a), H * (0.97 + 0.10 * rnd()) + (l === 0 ? 0.03 : 0), lean[2] + off * Math.sin(a)], r = R * (0.42 + 0.18 * rnd());
-    out.from = [fork, fork, fork]; limb(out, fork, [c[0], c[1] - 0.018, c[2]], 0.006, 0.0025, THORN.bark, 3, 3, [0, 0.05 * off, 0], 0.1 * sway, sway); out.from = null;
-    mass(out, c, [r, r * 0.20, r], heart, THORN, rnd, 1, sway, tone + 0.15 * (rnd() - 0.5), 0.8, 0.1);
+    out.thin = true; limb(out, fork, [c[0], c[1] - 0.018, c[2]], 0.006, 0.0025, THORN.bark, 3, 3, [0, 0.05 * off, 0], 0.1 * sway, sway); out.thin = false;
+    mass(out, c, [r, r * 0.20, r], heart, THORN, rnd, 1, sway, tone + 0.15 * (rnd() - 0.5), 0.8, 0.1, { plain, eye: within });
   }
   out.rank = 0; out.from = null;
 }
@@ -1098,25 +1200,27 @@ const MAKERS = {
   spruce: [4, (o, r) => conifer(o, r, SPRUCE, 1, 0), 0.84], larch: [3, (o, r) => conifer(o, r, LARCH, 0.9, 0.25), 0.84], birch: [3, (o, r) => birch(o, r), 0.78, true], thorn: [4, (o, r) => acacia(o, r), 0.90],
   rock0: [3, (o, r) => boulder(o, 0, 0, 0, r, 1, STONE[0])], rock1: [3, (o, r) => boulder(o, 0, 0, 0, r, 1, STONE[1])],
 };
-const LIB = { buf: null, at: 0, room: 3 * 18000, models: [], forms: [], kinds: {} };   // (models: where each shape's corners are in the buffer, and how many of them are there from any distance, from nearer, and in all; room: corners it can hold)
-const LIB_SORT = new Float32Array(VEG.a.length);
+const LIB = { buf: null, buf2: null, at: 0, room: 3 * 18000, models: [], forms: [], morph: [], kinds: {} };   // (models: where each shape's corners are in the buffer, and how many of them are there from any distance, from nearer, and in all; room: corners it can hold)
+const LIB_SORT = new Float32Array(VEG.a.length), LIB_SORT2 = new Float32Array(VEG.x.length);   // (LIB_SORT2, LIB.buf2: beside each corner, what it has where it comes from; LIB.morph: whether a shape's detail is a morph of its plain form)
 const FLOW = { e: null, ax: null, c: 0, env: new Float32Array(16), b: 0, hush: 0, gone: false, cut: false, t: 0 };   // the eye's own motion over the Earth, for the leaves' mottle (see PLANT_VS): where it was and how it looked a frame ago; how much it is moving (c) and the most it has moved in each tenth of a second lately (env, b); how much of the mottle is hidden (hush); whether it has gone altogether and waits for stillness (gone)
 function libShape(name, v){                           // which model is shape v of a kind: made now, if this is the first of it to be planted
   const K = LIB.kinds[name] || (LIB.kinds[name] = []);
   if (K[v] !== undefined) return K[v];
-  if (!LIB.buf) { LIB.buf = gl.createBuffer(); gl.bindBuffer(gl.ARRAY_BUFFER, LIB.buf); gl.bufferData(gl.ARRAY_BUFFER, LIB.room * 64, gl.STATIC_DRAW); }
+  if (!LIB.buf) { LIB.buf = gl.createBuffer(); gl.bindBuffer(gl.ARRAY_BUFFER, LIB.buf); gl.bufferData(gl.ARRAY_BUFFER, LIB.room * 64, gl.STATIC_DRAW); LIB.buf2 = gl.createBuffer(); gl.bindBuffer(gl.ARRAY_BUFFER, LIB.buf2); gl.bufferData(gl.ARRAY_BUFFER, LIB.room * 36, gl.STATIC_DRAW); }
   let s = 0x2f6b1 + v * 7919; for (let i = 0; i < name.length; i++) s = (Math.imul(s, 31) + name.charCodeAt(i)) | 0;
   const rnd = () => { s = (Math.imul(s ^ (s >>> 15), 2246822519) + 0x9e3779b9) | 0; return ((s ^ (s >>> 13)) >>> 0) / 4294967296; };
-  VEG.n = 0; VEG.kind = 0; VEG.rank = 0; VEG.from = null; MAKERS[name][1](VEG, rnd);
+  VEG.n = 0; VEG.kind = 0; VEG.rank = 0; VEG.from = VEG.n0 = VEG.c0 = VEG.e0 = null; VEG.thin = false; MAKERS[name][1](VEG, rnd);
   const big = MAKERS[name][2] || 1;                    // (a kind's own scale: the new trees are made a little large, and brought to the height today's stand)
-  if (big !== 1) for (let t = 0; t < VEG.n; t += 16) { VEG.a[t] *= big; VEG.a[t + 1] *= big; VEG.a[t + 2] *= big; VEG.a[t + 9] *= big; VEG.a[t + 12] *= big; VEG.a[t + 13] *= big; VEG.a[t + 14] *= big; }
+  if (big !== 1) for (let t = 0; t < VEG.n; t += 16) { VEG.x[t / 16 * 9 + 6] *= big; VEG.x[t / 16 * 9 + 7] *= big; VEG.a[t] *= big; VEG.a[t + 1] *= big; VEG.a[t + 2] *= big; VEG.a[t + 9] *= big; VEG.a[t + 12] *= big; VEG.a[t + 13] *= big; VEG.a[t + 14] *= big; }
   // (its triangles put in the order of their ranks: what is there from any distance, then the nearer detail, then the nearest)
   const all = Math.min(VEG.n / 16, LIB.room - LIB.at), at = [0, 0, 0];
   for (let pass = 0, n = 0; pass < 3; pass++) {
-    for (let t = 0; t < all * 16; t += 48) { const rank = VEG.a[t + 11]; if ((rank <= 0 ? 0 : rank <= NEARER ? 1 : 2) === pass) { LIB_SORT.set(VEG.a.subarray(t, t + 48), n); n += 48; } }
+    for (let t = 0; t < all * 16; t += 48) { const rank = VEG.a[t + 11]; if ((rank <= 0 ? 0 : rank <= NEARER || rank === MORPH ? 1 : 2) === pass) { LIB_SORT.set(VEG.a.subarray(t, t + 48), n); LIB_SORT2.set(VEG.x.subarray(t / 16 * 9, t / 16 * 9 + 27), n / 16 * 9); n += 48; } }
     at[pass] = n / 16;
   }
   gl.bindBuffer(gl.ARRAY_BUFFER, LIB.buf); gl.bufferSubData(gl.ARRAY_BUFFER, LIB.at * 64, LIB_SORT.subarray(0, all * 16));
+  gl.bindBuffer(gl.ARRAY_BUFFER, LIB.buf2); gl.bufferSubData(gl.ARRAY_BUFFER, LIB.at * 36, LIB_SORT2.subarray(0, all * 9));
+  { let m = false; for (let t = 11; t < all * 16; t += 16) if (VEG.a[t] > 1.25) { m = true; break; } LIB.morph.push(m); }
   LIB.models.push(LIB.at, at[0], at[1], at[2]); LIB.at += all;
   { let reach = 0, bot = 1e9, top = 0;                 // (its form, for the camera's sake: see PLANT_VS)
     for (let t = 0; t < all * 16; t += 16) { reach = Math.max(reach, Math.hypot(VEG.a[t], VEG.a[t + 2])); top = Math.max(top, VEG.a[t + 1]); if (VEG.a[t + 10] > 0.001) bot = Math.min(bot, VEG.a[t + 1]); }
@@ -3060,7 +3164,7 @@ ${BOUNCE ? `  vec3 sh = u_sun - up * dot(up, u_sun);   // (light thrown back int
 // the curve of the world, and is never seen to grow out of the ground as the ship comes. From high up that far
 // ground is in sight as it is built: there its plants come in over a second, face by face, each face whole and in
 // its place from the moment it is there (u_born: see BORN), so that a wood does not appear all at once.
-const PLANT_VS = `attribute vec3 a_p; attribute vec3 a_n; attribute vec3 a_c; attribute vec3 a_b; attribute vec4 a_a; attribute vec4 a_i; attribute vec4 a_j;
+const PLANT_VS = `attribute vec3 a_p; attribute vec3 a_n; attribute vec3 a_c; attribute vec3 a_b; attribute vec4 a_a; attribute vec4 a_i; attribute vec4 a_j; attribute vec3 a_n0; attribute vec3 a_c0; attribute vec3 a_e;
 uniform float u_born;       // how much of this piece of ground's plants is there yet: all of it, but for the first second after ground far off is built (see BORN)
 uniform vec4 u_form;        // the shape being drawn, at size 1: how far out from its stem it reaches, how high its leaves begin, how high it ends; and 1 if it is a tree that stands leafless where snow lies
 uniform float u_hush;       // how much of the leaves' mottle is hidden: none with the eye at rest, all of it with the eye moving (see FLOW, at the plants' draw)
@@ -3075,8 +3179,14 @@ varying vec3 v_c; varying vec4 v_t;
   // How much of itself it shows (see leaf): its detail grows from where it comes from, rank by rank, as the ship
   // comes near; the plain form that stood for it draws in under it and darkens; its flowers ride out on it.
   float lvl = clamp((u_near.x - dist) * u_near.y, 0.0, 1.0), dim = 1.0;
-  vec3 Q = a_p;
+  vec3 Q = a_p, nn = a_n, cc = a_c; float was = 0.0;  // (was: how much a corner of a morph still has of where it comes from)
   if (a_a.w > 2.5 && a_a.w < 3.5) Q = mix(a_a.xyz, a_p, smoothstep(0.2, 0.4, lvl));
+  else if (a_b.z > 1.25) {                             // detail that is a morph of the plain form (see MORPH): there from the band's far edge, where it is the plain form itself — place, facing and colour — and its own by most of the way in
+    if (lvl <= 0.0) return;
+    float gr = clamp(lvl * 1.25, 0.0, 1.0); gr = gr * gr * (3.0 - 2.0 * gr); was = 1.0 - gr;
+    Q = mix(a_a.xyz, a_p, gr); nn = normalize(mix(a_n0, a_n, gr)); cc = mix(a_c0, a_c, gr);
+  }
+  else if (a_b.z < -1.5) { if (lvl > 0.0) return; }    // …and a plain form that its detail replaces corner for corner: not drawn where the detail is
   else if (a_b.z > 0.0) { float gr = clamp((lvl - a_b.z) * 5.0 + 1.0, 0.0, 1.0); if (gr <= 0.0) return; Q = mix(a_a.xyz, a_p, gr * gr * (3.0 - 2.0 * gr)); }
   else if (a_b.z < 0.0) { float in_ = smoothstep(0.25, 0.55, lvl); Q = mix(a_p, a_a.xyz, -a_b.z * in_); dim = 1.0 - 0.45 * in_; if (a_a.w > 4.5) Q = mix(Q, a_a.xyz, smoothstep(0.45, 0.62, lvl)); }   // (…and a lump that stood for a mass of leaf goes to nothing inside it, once the mass is full grown)
   // The camera is never inside a plant, and none hides the ship where it stands. A plant the eye comes into is made
@@ -3095,12 +3205,12 @@ varying vec3 v_c; varying vec4 v_t;
     float over = smoothstep(u_form.z * a_i.w + 0.04, u_form.z * a_i.w + 0.20, eh), among = smoothstep(u_form.y * a_i.w - 0.10, u_form.y * a_i.w - 0.02, in_) * (1.0 - over);
     Q *= min(mix(1.0, clamp((d - 0.04) / reach, 0.0, 1.0), among), max(smoothstep(0.03, 0.12, d), over));
   }
-  vec3 L = Q * size, N = vec3(a_n.x * ct - a_n.z * st, a_n.y, a_n.x * st + a_n.z * ct);
+  vec3 L = Q * size, N = vec3(nn.x * ct - nn.z * st, nn.y, nn.x * st + nn.z * ct);
   // A mass of leaf is a closed lump: the side of it turned away from the eye is never seen, and is not drawn. Judged from
   // the plant's middle, with room to spare, so that every corner of a face is judged alike; not when the eye is close in among its masses.
   if (a_a.w > 4.5 && dist > 1.2 * a_i.w + 0.3 && dot(e * N.x + up * N.y + n * N.z, normalize(at + up * (0.25 * a_i.w) - u_eye)) > 0.30) return;
   vec3 P = foot + vec3(L.x * ct - L.z * st, L.y, L.x * st + L.z * ct), P0 = P;   // the corner's place in the map
-  float bend = a_b.x * size, flut = a_b.y;
+  float bend = a_b.x * size, flut = mix(a_b.y, a_e.z, was);   // (a corner of a morph: as much of a leaf as the plain form is where it comes from, then as it is itself)
   float g = gust(foot.xz), rock = sin(u_time * 1.3 + foot.x * 3.1 + foot.z * 1.7);
   P.xz += WIND * (bend * (0.30 + 0.70 * g) * (0.86 + 0.14 * rock));
   P.xz += WIND * (flut * 0.010 * sin(u_time * 3.1 + P0.x * 40.0 + P0.z * 33.0) * (0.4 + 0.6 * g));
@@ -3117,21 +3227,29 @@ varying vec3 v_c; varying vec4 v_t;
   AMBC += lamp(W, e * N.x + up * N.y + n * N.z);     // (the ship's lamps)
   float facing = dot(e * N.x + up * N.y + n * N.z, LDIR);
   float winter = u_form.w * smoothstep(0.25, 0.60, a_j.z) * step(0.05, flut);   // a leaf of a tree that stands leafless where snow lies, and how much lies there
-  if (winter > 0.0 && a_a.w > 4.5 && fract(sin(dot(a_n, vec3(39.346, 11.135, 83.155)) + a_j.w * 91.0) * 24634.6345) < 0.38 * winter) return;   // (…and its crown airy: about three faces in eight of its masses are not there)
+  if (winter > 0.0 && a_a.w > 4.5 && fract(sin(dot(a_n0, vec3(39.346, 11.135, 83.155)) + a_j.w * 91.0) * 24634.6345) < 0.38 * winter) return;   // (…and its crown airy: about three faces in eight of its masses are not there)
   float through = pow(max(dot(view, LDIR), 0.0), 3.0) * flut * (1.0 - winter);  // leaves glow with the sun behind them
   vec3 light = AMBC * (0.70 + 0.30 * N.y) + SUNC * (0.18 + 0.50 * abs(facing) + 0.35 * max(facing, 0.0) + 0.9 * through);
-  vec3 col = a_c * dim;
-  if (a_a.w > 3.5 && a_a.w < 4.5) col = mix(col, vec3(0.80, 0.84, 0.90), 0.8 * step(fract(sin(dot(a_n, vec3(12.9898, 78.233, 37.719)) + a_j.w * 37.0) * 43758.5453), a_j.z * (0.25 + 0.95 * max(a_n.y, 0.0)) * mix(0.40, 1.0, smoothstep(0.15, 0.85, a_p.y / max(u_form.z, 0.01)))));   // snow lying on its needles: on this face or that, more of them the more lies, the upward ones first; thick at its top, thinning down it
+  vec3 col = cc * dim;
+  if (a_a.w > 3.5 && a_a.w < 4.5) {   // snow lying on its needles: on this face or that, more of them the more lies, the upward ones first; thick at its top, thinning down it
+    float top = max(u_form.z, 0.01), lies = step(fract(sin(dot(a_n, vec3(12.9898, 78.233, 37.719)) + a_j.w * 37.0) * 43758.5453), a_j.z * (0.25 + 0.95 * max(a_n.y, 0.0)) * mix(0.40, 1.0, smoothstep(0.15, 0.85, a_p.y / top)));
+    if (was > 0.0) {                                                           // (a corner of a morph: as the snow lies on the plain form where it comes from — on that face, by the heights of its foot and its top (a_e), as far between them as the corner lies)
+      float h = fract(sin(dot(a_n0, vec3(12.9898, 78.233, 37.719)) + a_j.w * 37.0) * 43758.5453), k0 = a_j.z * (0.25 + 0.95 * max(a_n0.y, 0.0));
+      float lo = step(h, k0 * mix(0.40, 1.0, smoothstep(0.15, 0.85, a_e.x / top))), hi = step(h, k0 * mix(0.40, 1.0, smoothstep(0.15, 0.85, a_e.y / top)));
+      lies = mix(lies, mix(lo, hi, clamp((a_a.y - a_e.x) / max(a_e.y - a_e.x, 1e-4), 0.0, 1.0)), was);
+    }
+    col = mix(col, vec3(0.80, 0.84, 0.90), 0.8 * lies);
+  }
   else if (a_a.w > 2.5 && a_a.w < 3.5) col *= a_j.z < 0.5 ? vec3(0.86, 0.04, 0.05) : a_j.z < 1.5 ? vec3(0.90, 0.26, 0.34) : a_j.z < 2.5 ? vec3(0.74, 0.035, 0.40) : a_j.z < 3.5 ? vec3(0.92, 0.36, 0.06) : vec3(0.90, 0.88, 0.80);   // its flowers: hibiscus red and pink; bougainvillea magenta and orange; plumeria white
   else if (flut > 0.05) {
     col *= 0.86 + 0.28 * a_j.y;                                                 // its leaves, lighter or darker than its neighbours'
     if (winter > 0.0) {                                                         // on snow: no leaves, its crown the pale haze of its frosted twigs, with snow lying on them as on the conifers' needles
       col = mix(col, vec3(0.185, 0.160, 0.160) * (0.80 + 0.40 * a_j.y) * dim, winter);
-      col = mix(col, vec3(0.80, 0.84, 0.90), 0.8 * winter * step(fract(sin(dot(a_n, vec3(12.9898, 78.233, 37.719)) + a_j.w * 37.0) * 43758.5453), 0.15 + 0.80 * max(a_n.y, 0.0)));
+      col = mix(col, vec3(0.80, 0.84, 0.90), 0.8 * winter * step(fract(sin(dot(a_n0, vec3(12.9898, 78.233, 37.719)) + a_j.w * 37.0) * 43758.5453), 0.15 + 0.80 * max(nn.y, 0.0)));
     }
   }
   v_c = haze(show(col * light), W, rel);
-  { vec3 M = Q * a_i.w + vec3(7.0, 3.0, 5.0) * fract(foot.x * 3.7 + foot.z * 2.3), an = abs(a_n);   // (where on the plant, for its leaves' mottle: no two plants' alike; seen along the axis the face most faces, so that no face has it edge on and in stripes)
+  { vec3 M = Q * a_i.w + vec3(7.0, 3.0, 5.0) * fract(foot.x * 3.7 + foot.z * 2.3), an = abs(nn);   // (where on the plant, for its leaves' mottle: no two plants' alike; seen along the axis the face most faces, so that no face has it edge on and in stripes)
     // …and how much of the mottle is seen: all of it with the eye at rest, none with the eye moving (a crown passing at cruise goes further in a frame than a fleck is wide: every pixel
     // of it would be another fleck each frame). One number for every leaf in the picture, so that it comes and goes as one, never crown by crown.
     v_t = vec4(an.y >= an.x && an.y >= an.z ? M.xz : an.x >= an.z ? M.zy : M.xy, u_hush, flut); }
@@ -3404,7 +3522,7 @@ const shipProg = program(SHIP_VS, SHIP_FS, ["a_p", "a_n", "a_c"]);
 const seaProg = program(SEA_VS, SEA_FS, ["a_p"]);
 const landProg = program(LAND_VS, LAND_FS, ["a_p", "a_n", "a_d", "a_k"]);
 let moonProg = program(MOON_VS, MOON_FS, ["a_p", "a_n", "a_d", "a_k"]);   // (let: the real Moon's close-up program, with its craters, takes its place when the Moon comes near — see tendMoon)
-const plantProg = program(PLANT_VS, PLANT_FS, ["a_p", "a_n", "a_c", "a_b", "a_a", "a_i", "a_j"]);
+const plantProg = program(PLANT_VS, PLANT_FS, ["a_p", "a_n", "a_c", "a_b", "a_a", "a_i", "a_j", "a_n0", "a_c0", "a_e"]);
 const grassProg = program(GRASS_VS, FLAT_FS, ["a_b", "a_c", "a_o", "a_h", "a_n", "a_k"]);
 let beamProg = null;                                 // (the lamps' beams in the air: made when they are first wanted)
 const beamBuf = gl.createBuffer();
@@ -5487,6 +5605,8 @@ function drawPlanet(){
     for (let a = 1; a < 5; a++) gl.enableVertexAttribArray(a);
     gl.vertexAttribPointer(0, 3, gl.FLOAT, false, 64, 0); gl.vertexAttribPointer(1, 3, gl.FLOAT, false, 64, 12); gl.vertexAttribPointer(2, 3, gl.FLOAT, false, 64, 24);
     gl.vertexAttribPointer(3, 3, gl.FLOAT, false, 64, 36); gl.vertexAttribPointer(4, 4, gl.FLOAT, false, 64, 48);
+    gl.bindBuffer(gl.ARRAY_BUFFER, LIB.buf2); for (let a = 7; a < 10; a++) gl.enableVertexAttribArray(a);
+    gl.vertexAttribPointer(7, 3, gl.FLOAT, false, 36, 0); gl.vertexAttribPointer(8, 3, gl.FLOAT, false, 36, 12); gl.vertexAttribPointer(9, 3, gl.FLOAT, false, 36, 24);
     for (let a = 5; a < 7; a++) { gl.enableVertexAttribArray(a); INST.vertexAttribDivisorANGLE(a, 1); }
     for (const p of pieces) { const c = p.near; if (c && c.veg && c.born === undefined) c.born = awayOf(p) > BORN[0] ? s.t : -1e9; }   // (when a piece's plants begin to come in: the first frame they are there to be drawn, in sight or not; never, if the piece is near — see BORN)
     for (const [c, far, p] of seen) {
@@ -5510,7 +5630,7 @@ function drawPlanet(){
       for (let k = 0; k < B.length; ) {
         const shape = B[k], first = B[k + 2]; let many = 0, upto = 0;
         for (; k < B.length && B[k] === shape; k += 7) {
-          const dx = B[k + 4] - ce[0], dy = B[k + 5] - ce[1], dz = B[k + 6] - ce[2], lvl = (DETAIL[0] - Math.max(0, Math.hypot(dx, dy, dz) - 0.9)) / (DETAIL[0] - DETAIL[1]), u = lvl <= NEARER - 0.2 || !inFrameAt(dx, dy, dz, 1.4) ? 0 : lvl <= NEAREST - 0.2 ? 2 : 3;
+          const dx = B[k + 4] - ce[0], dy = B[k + 5] - ce[1], dz = B[k + 6] - ce[2], lvl = (DETAIL[0] - Math.max(0, Math.hypot(dx, dy, dz) - 0.9)) / (DETAIL[0] - DETAIL[1]), u = lvl <= (LIB.morph[shape] ? 0 : NEARER - 0.2) || !inFrameAt(dx, dy, dz, 1.4) ? 0 : lvl <= NEAREST - 0.2 ? 2 : 3;   // (a shape whose detail is a morph has it from the band's far edge)
           if (many && u !== upto) break;
           upto = u; many += B[k + 3];
         }
@@ -5522,7 +5642,7 @@ function drawPlanet(){
       }
     }
     for (let a = 5; a < 7; a++) INST.vertexAttribDivisorANGLE(a, 0);
-    gl.disableVertexAttribArray(6);
+    for (let a = 6; a < 10; a++) gl.disableVertexAttribArray(a);
   }
   // and the grass, where it is near enough to be seen as blades: block by block of each chunk, as much of the sod as the block's distance calls for
   if (INST) {
