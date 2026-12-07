@@ -3846,7 +3846,8 @@ const s = {
 };
 const cam = { m: new Float32Array(9), pos: [0, 0, 0], alt: 0, focal: 1.0, local: new Float32Array(9), localB: new Float32Array(9), posB: [0, 0, 0], moon: [0, 1e4, 0, 0], sun: 0.092, sunFx: 0, starFx: 0, behind: false };
 let camAx = [[1, 0, 0], [0, 1, 0], [0, 0, 1]], camPos = [0, PLANET_R + 5, 0], dist = 0.75, camYaw = null;   // camYaw: how far round the ship the camera stands (null: wherever it wants to, at once)
-let camSide = 0;                                    // (for tests: stand the camera further round the ship)
+let camSide = 0, camTilt = 0, camFar = 1;           // (for tests, and for filming the game: stand the camera further round the ship, tip its boom up over the ship, draw it back — see sky.pilot.look. Nothing in the page asks for any of it)
+let camHeld = null;                                 // (the same: the camera left standing where it is, on the world it is by, turning to keep the ship in view — see sky.pilot.hold)
 let camView = camAx;                               // the axes it looks along: right, up, forward
 const trailAir = new Float32Array(TRAIL_N);         // how much air each point of the trails was laid in
 const camW = new Float32Array(9);                   // the camera's axes in the planet's, for the world's shaders
@@ -4952,11 +4953,12 @@ function step(dt){
     moonYaw += (want - moonYaw) * Math.min(1, dt * 0.9); if (Math.abs(moonYaw) < 1e-4 && !want) moonYaw = 0; }
   camYaw += (yawWant - camYaw) * Math.min(1, camYaw === null ? 1 : dt * (s.t - camSwing < 2.2 ? 3.2 : 0.5));   // (sent round to another view, or back from one: briskly, about a second)
   const round = up.map(v => v * (camYaw + camSide)), vu = spin(cu, round), vf = moonYaw ? spin(spin(cf, round), vu.map(v => v * moonYaw)) : spin(cf, round), vr = cross(vu, vf);   // (round the ship: about straight up, so the horizon stays level)
-  const boomF = vf, lookF = spin(vf, vr.map(v => v * LOOK_DOWN)), lookU = cross(lookF, vr);
+  const tip = camTilt ? vr.map(v => v * camTilt) : null, vfT = tip ? spin(vf, tip) : vf, vuT = tip ? spin(vu, tip) : vu;   // (its boom tipped about its own right, the view with it: the ship keeps its place in the picture. Not tipped, these are vf and vu themselves)
+  const boomF = vfT, lookF = spin(vfT, vr.map(v => v * LOOK_DOWN)), lookU = cross(lookF, vr);
   // From the side (cruising): a little nearer, and the ship a little ahead of the middle of the picture.
   sideOn += ((s.mode === "cruise" && cruiseView === "side" ? 1 : 0) - sideOn) * Math.min(1, dt * 2.5);
   const slim = clamp((0.9 - W / H) / 0.45, 0, 1), near = 0.22 - 0.5 * slim;   // (on a tall narrow screen: further off, so that the whole ship is in it)
-  camPos = [0, 1, 2].map(i => s.pos[i] - s.lag[i] - dist * (1 - near * sideOn) * boomF[i] + CAM_UP * (1 - 0.35 * sideOn) * vu[i] - 0.03 * (1 - slim) * dist * sideOn * vr[i]);
+  camPos = [0, 1, 2].map(i => s.pos[i] - s.lag[i] - dist * camFar * (1 - near * sideOn) * boomF[i] + CAM_UP * (1 - 0.35 * sideOn) * vuT[i] - 0.03 * (1 - slim) * dist * sideOn * vr[i]);
   if (deepFx && deepFx.lurch) camPos = sub(camPos, window.driveFx.lag(A[2], vf, dist, up, len(sub(s.pos, at.pos)) - at.R));   // (the deep-space drive lights: the ship leaps away along its nose and the camera is left behind, for a moment: see /drive.js. It is before the lines that keep the camera out of the ground)
   // Standing off to one side, ground may rise between the camera and the ship: the camera is lifted until it sees over it.
   let lift = 0;
@@ -4970,7 +4972,15 @@ function step(dt){
     const d = sub(camPos, b.pos), r = len(d);
     if (r < b.R + b.top + 0.3) { const gr = Math.max(groundR(b, d), standR(b, d)) + 0.06; if (r < gr) camPos = add(b.pos, d, gr / r); }   // (over the ground as it is drawn, too)
   }
-  const view = [vr, lookU, lookF];
+  let view = [vr, lookU, lookF];
+  if (camHeld) {                                      // (left standing: where it was put down, carried round with its world; it looks at the ship, its head up)
+    const at = outof(camHeld.b, camHeld.at);
+    camPos = add(camHeld.b.pos, at, 1);
+    const f = norm(sub(s.pos, camPos)), r = cross(norm(at), f);   // (its head up: the camera's own vertical, on the world it stands on)
+    if (len(r) > 0.05 || !camHeld.right) camHeld.right = len(r) > 1e-6 ? norm(r) : vr;   // (the ship straight over it, or under it: the way it was last turned is kept)
+    const u = norm(cross(f, camHeld.right));
+    view = [cross(u, f), u, f];
+  }
   cam.focal = lensSet(W, H);                            // the engines, and sheer speed, widen the view (and the deep-space drive: wider as it lights, and a little wider while it burns); out of the air it is narrower
   // the local frame at the camera — east, up, north — in which the sky is drawn
   const cl = len(camPos), lu = camPos.map(v => v / cl), le = norm(cross(Math.abs(lu[1]) < 0.99 ? [0, 1, 0] : [1, 0, 0], lu)), ln = cross(lu, le), L = [le, lu, ln];
@@ -7361,7 +7371,7 @@ requestAnimationFrame(() => requestAnimationFrame(() => {
 }));
 sky.sea = SEA; sky.radius = PLANET_R;
 // (the last few are for tests: the worlds, the ground under a place, and putting the ship somewhere)
-sky.pilot = { step, draw, drawWorld, behind, meadow: (r, q) => meadowAt(r === null ? null : q || into(planet, s.pos), r), awayFor: sec => { owed += sec; }, pageSeen, comeBack, loading: () => loading, loadedAt: () => loadedAt, used, cruise: (on, ask) => setCruise(on, ask), view: v => { if (v) setView(v); return cruiseView; }, moonAir: (a, w) => { MOON_AIR = a; MOON_WARM = w; }, moonCraters: on => { if (moonClose) moonProg = on ? moonClose : moonPlain; return !!moonClose; }, landShadows: on => { landShadows = on ? 1 : 0; return landShadows; }, moonNow: () => { tendMoon(0, true); return !!moon.fx; }, fine: () => ({ R: fineR.slice(), drawn: fineSeen.map(a => a.length), built: fineTiles.map(m => m.size), ms: fineMs }), sky: { pole: POLE, ecliptic: ECLIPTIC, moonNorth: MOON_N, starP, auroraP, seen: () => [cam.starFx, starP.show, auroraSeen, cam.behind] }, state: s, planet, moon, sun, groundR, gravity, reset, put, lock, engage, standoff, worldAt, onScreen, pieces, moonLand, marks: { mark, hail, chips, dial, cue, way, back }, asked: () => [want.slice(), turn.slice()], CRASH, AWAY, limits: { land: CRASH.land, sea: CRASH.sea, wing: WING_V }, sunTo: d => { const l = Math.hypot(d[0], d[1], d[2]); for (let i = 0; i < 3; i++) { SUN_DIR[i] = d[i] / l; sun.pos[i] = SUN_DIR[i] * sun.far; SUN_G[i] = sun.pos[i] * sun.mu / (sun.far * sun.far * sun.far); } }, ready: () => real, toGlobe: (x, z, out) => onGlobe(planet, x, SEA, z, out || [0, 0, 0]), features: { craters, rilles, rockIn }, sphereOf, REST, reach: { moon: MOON_REACH, moonHold: MOON_HOLD, planetHold: PLANET_HOLD, sunHold: SUN_HOLD }, into, outof, hailed: () => hailing, look: a => { camSide = a; }, bank: () => bankNow(), route: { at: (phi, out) => { const q = outof(planet, routeAt(phi, out)); out[0] = q[0]; out[1] = q[1]; out[2] = q[2]; return out; }, sun: SUN_DIR, get ring(){ return [outof(planet, routeAt(0, [0, 0, 0])), outof(planet, routeAt(1.5707963, [0, 0, 0]))].map(v => norm(sub(v, POLE.map(x => x * dot(v, POLE))))); }, station: STATION, pole: POLE, lat: LAT, day: DAY, pace: PACE }, toEarth: v => into(planet, v), fromEarth: v => outof(planet, v), windAt, cam: () => ({ pos: camPos, view: camView, near: nearPlane, far: farPlane }) };
+sky.pilot = { step, draw, drawWorld, behind, meadow: (r, q) => meadowAt(r === null ? null : q || into(planet, s.pos), r), awayFor: sec => { owed += sec; }, pageSeen, comeBack, loading: () => loading, loadedAt: () => loadedAt, used, cruise: (on, ask) => setCruise(on, ask), view: v => { if (v) setView(v); return cruiseView; }, moonAir: (a, w) => { MOON_AIR = a; MOON_WARM = w; }, moonCraters: on => { if (moonClose) moonProg = on ? moonClose : moonPlain; return !!moonClose; }, landShadows: on => { landShadows = on ? 1 : 0; return landShadows; }, moonNow: () => { tendMoon(0, true); return !!moon.fx; }, fine: () => ({ R: fineR.slice(), drawn: fineSeen.map(a => a.length), built: fineTiles.map(m => m.size), ms: fineMs }), sky: { pole: POLE, ecliptic: ECLIPTIC, moonNorth: MOON_N, starP, auroraP, seen: () => [cam.starFx, starP.show, auroraSeen, cam.behind] }, state: s, planet, moon, sun, groundR, gravity, reset, put, lock, engage, standoff, worldAt, onScreen, pieces, moonLand, marks: { mark, hail, chips, dial, cue, way, back }, asked: () => [want.slice(), turn.slice()], CRASH, AWAY, limits: { land: CRASH.land, sea: CRASH.sea, wing: WING_V }, sunTo: d => { const l = Math.hypot(d[0], d[1], d[2]); for (let i = 0; i < 3; i++) { SUN_DIR[i] = d[i] / l; sun.pos[i] = SUN_DIR[i] * sun.far; SUN_G[i] = sun.pos[i] * sun.mu / (sun.far * sun.far * sun.far); } }, ready: () => real, toGlobe: (x, z, out) => onGlobe(planet, x, SEA, z, out || [0, 0, 0]), features: { craters, rilles, rockIn }, sphereOf, REST, reach: { moon: MOON_REACH, moonHold: MOON_HOLD, planetHold: PLANET_HOLD, sunHold: SUN_HOLD }, into, outof, hailed: () => hailing, look: (a, tilt, far) => { camSide = a || 0; camTilt = tilt || 0; camFar = far || 1; }, hold: on => { const b = refOf(camPos); camHeld = on ? { b, at: into(b, sub(camPos, b.pos)) } : null; return !!camHeld; }, bank: () => bankNow(), route: { at: (phi, out) => { const q = outof(planet, routeAt(phi, out)); out[0] = q[0]; out[1] = q[1]; out[2] = q[2]; return out; }, sun: SUN_DIR, get ring(){ return [outof(planet, routeAt(0, [0, 0, 0])), outof(planet, routeAt(1.5707963, [0, 0, 0]))].map(v => norm(sub(v, POLE.map(x => x * dot(v, POLE))))); }, station: STATION, pole: POLE, lat: LAT, day: DAY, pace: PACE }, toEarth: v => into(planet, v), fromEarth: v => outof(planet, v), windAt, cam: () => ({ pos: camPos, view: camView, near: nearPlane, far: farPlane }) };
 // With ?at=moon in the page's address the ship begins in a low orbit round the Moon, 1.2 over its datum, from pole
 // to pole along the line of early morning (or late evening, whichever the Earth's side has): over ground on which
 // the sun stands twelve degrees up at the most, so every rim and stone throws a shadow. (Half of each round, some
