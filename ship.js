@@ -3614,11 +3614,17 @@ const LAT = 22 * 0.0174532925, LON0 = 113 * 0.0174532925;   // the load flight's
 // Where the page begins, and begins again after a wreck: the ship STANDING on grass by the sea, its engines off, the
 // sun low ahead of it and a little to the left. (It takes off from a scenic grassy patch
 // instead of dropping into the atmosphere, from a spot that takes it very quickly over the sea; and it
-// opens in the last light: the sun sinks to the horizon over the first 7 seconds, dusk by 12, stars by
-// 20.) One record: the place (a west-facing shore, grass down to it, open ocean beyond: the bluffs of Marin, north
+// opens in the last light: a blue afternoon in its first frames, the sun low over the sea as the ship goes and
+// half in it soon after, dusk and stars after that. The ship lifts off 2 seconds after the page begins and,
+// hanging on its lift engines, which need no speed to carry it, glides slowly out over the water while the sun
+// goes on down; 3 seconds later it lights its main engines. It waits so because, once it flies west at the
+// sunset's pace, the sun all but stops sinking, and it cannot fly much slower than that, for its wings. The sun
+// begins 4 seconds from the sea's edge: later, and the page would open red; sooner, and the ship would fly out
+// under a sun still well up.) One record: the place (a west-facing shore, grass down to it, open ocean beyond: the bluffs of Marin, north
 // of San Francisco); how far north of west its nose points (so that the sun, which sets due west, stands left of
 // the ship and not behind it); how many seconds the sun takes to reach the level from where it stands as the page
-// opens; and how long the ship stands before, with no hand on it, it takes off by itself. In the page's address
+// opens; how long the ship stands before, with no hand on it, it takes off by itself; when, from the page's
+// beginning, its main engines light; and how far it leans forward as it glides until then. In the page's address
 // ?start=sky is the old beginning (the dive at the cloud tops over the south coast of China), ?start=LAT,LON tries
 // another place (for looking; nothing in the page offers it), and ?sunset=DEGREES sets the sun's height as it begins.
 const PLACES = { florida: [27.80, -82.58] };       // the place: Florida's Gulf coast (chosen of two dozen shores tried: the ship passes over the Gulf before it reaches Texas)
@@ -3630,7 +3636,7 @@ const LINKED = /[?&](?:at|eclipse|transit)=/.test(location.search);
 planet.linked = LINKED;                             // (for tests)
 const START = (() => {
   const q = new URLSearchParams(location.search), at = (q.get("start") || "").toLowerCase(), m = /^(-?\d+(?:\.\d+)?),(-?\d+(?:\.\d+)?)$/.exec(at), sun = parseFloat(q.get("sunset")), p = PLACES[at] || (m ? [clamp(+m[1], -72, 72), +m[2]] : PLACES.florida);   // (Florida's Gulf coast: 11 s of Gulf, then Texas near Corpus Christi)
-  return at === "sky" || LINKED ? null : { lat: p[0] * 0.0174532925, lon: p[1] * 0.0174532925, turn: 0.23, sink: 7, stand: 9, sun: isFinite(sun) ? clamp(sun, -6, 30) * 0.0174532925 : null };
+  return at === "sky" || LINKED ? null : { lat: p[0] * 0.0174532925, lon: p[1] * 0.0174532925, turn: 0.23, sink: 4, stand: 2, go: 5, glide: 5 * 0.0174532925, sun: isFinite(sun) ? clamp(sun, -6, 30) * 0.0174532925 : null };
 })();
 // The untouched ship's route is the START'S OWN LATITUDE, due west (from a start in Florida it passes over
 // the Gulf before it reaches Texas): it keeps the sunset by flying west at just the pace the ground turns east under
@@ -4083,16 +4089,18 @@ function setView(v){ if (v !== cruiseView) { cruiseView = v; camSwing = s.t; try
 // world it is at, its place from that world's middle and how fast it is rising; begin: it is on the surface now.
 // True while it is lifting, and the engines' and the turning commands are then set here. A hand on a flying
 // control ends it at once, as it ends the standing: from that height, with nothing lit, the ship comes down
-// slower than a landing allows.
-function liftFirst(b, d, r, up, vr, begin){
+// slower than a landing allows. until, glide: the take-off at the page's beginning hangs until that moment of the
+// game's clock, leaning that far forward, so that its lift engines carry it slowly out (see START).
+function liftFirst(b, d, r, up, vr, begin, until, glide){
   if (begin) s.rising = { from: s.t, at: 0, seen: s.t };
   if (s.rising && s.t - s.rising.seen > 0.25) s.rising = null;   // (left from a take-off a hand took over: not this one)
   if (!s.rising) return false;
   const h = r - standR(b, d) - REST, lvl = sub(s.ax[2], up.map(v => v * dot(s.ax[2], up)));
   s.rising.seen = s.t;
   if (!s.rising.at && h > RISE - 0.08) s.rising.at = s.t;
-  if ((s.rising.at && s.t - s.rising.at > RISE_BEAT) || s.t - s.rising.from > 9 || len(lvl) < 0.2) { s.rising = null; return false; }   // (up, and hung there; or something has kept it from rising, or stood it on end: on with the flight)
-  steer(norm(lvl), up, 3.0, 0.6);                       // level, whatever slope it stood on
+  if ((s.rising.at && s.t - s.rising.at > RISE_BEAT && !(s.t < until)) || s.t - s.rising.from > 9 || len(lvl) < 0.2) { s.rising = null; return false; }   // (up, and hung there; or something has kept it from rising, or stood it on end: on with the flight)
+  const fore = norm(lvl), lean = s.rising.at && s.t < until ? glide || 0 : 0;
+  steer(lean ? norm(add(fore.map(v => v * Math.cos(lean)), up, -Math.sin(lean))) : fore, up, 3.0, 0.6);   // level, whatever slope it stood on (or, hanging until a given moment, leaning a little forward)
   want[0] = 0; want[2] = 0; turn[0] = turn[1] = turn[2] = 0;
   want[1] = clamp((b.mu / (r * r) + 2.2 * (RISE - h) - 1.8 * vr) / LIFT, 0, 1);   // its weight, and what takes it to that height and stills it there
   return true;
@@ -4424,7 +4432,7 @@ function pilot(dt){
   // speed they need, its nose following the lie of the ground ahead.
   const d0 = AW === planet ? s.pos : sub(s.pos, AW.pos), r = len(d0), up = d0.map(v => v / r), vr = dot(AW === planet ? s.vel : sub(s.vel, AW.vel), up), away = s.mode !== "auto";   // (away: left alone, or cruising: not the load flight)
   const ease = s.mode === "cruise" ? sstep(0, 1.2, s.t - s.cruiseT) : away ? s.fell ? 1 : sstep(AWAY, AWAY + 2.5, s.idle) : s.stood ? sstep(START.stand, START.stand + 1.5, s.t - s.startT) : 1;   // (taking over a ship left alone, it comes in gently)
-  if (liftFirst(AW, d0, r, up, vr, !!s.on && (away || s.stood))) return;   // (taking off by itself, from where the page begins or left alone on the surface: up first, on the lift engines alone)
+  if (liftFirst(AW, d0, r, up, vr, !!s.on && (away || s.stood), !away && s.stood && START ? s.startT + START.go : 0, START ? START.glide : 0)) return;   // (taking off by itself, from where the page begins or left alone on the surface: up first, on the lift engines alone)
   const ub = into(planet, up), phi = LON0 - Math.atan2(ub[2], ub[0]), tgt = outof(planet, routeAt(phi + 6.7 / PLANET_R, [0, 0, 0])), air = sub(s.vel, windAt(s.pos));
   let fwd = norm(sub(tgt, up.map(v => v * dot(tgt, up)))); const p = [0, 0, 0];
   // Its route is its start's own latitude (see RLAT). Begun standing further from the equator than a route can lie,
