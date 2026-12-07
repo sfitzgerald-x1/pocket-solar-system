@@ -2643,11 +2643,11 @@ ${FINE ? `  { float pr = 0.5 * (a1 - 0.004), wq = u_life * (1.0 - ramp(0.009, 0.
     float tws = TWI * (1.0 - u_out); vec3 swashL = AMBC * 1.2 + SUNC * 0.75 * (1.0 - 0.60 * tws);   // (the sunset's light on it, brought down whole and not cut off white: as on the sea's own foam beyond it)
     col = mix(col, show(vec3(0.915, 0.86, 0.80) * mix(min(swashL, vec3(1.0)), swashL / max(1.0, max(swashL.r, max(swashL.g, swashL.b))), tws)), 0.80 * beach * (1.0 - smoothstep(0.55 * reach, reach, K_run)) * (1.0 - ramp(0.0035, 0.0100, pxw)));   // (fine work: gone from high up, where it would be a white line drawn round the land)
   }
-  float cellw = u_R * 1.5707963 / 384.0, wet = smoothstep(0.45, 0.75, lake), rvk = 9.0, lakeWet = 0.0;
+  float cellw = u_R * 1.5707963 / 384.0, wet = smoothstep(0.45, 0.75, lake), rvk = 9.0, lakeWet = 0.0, deepL = ramp(0.60, 0.95, lake);   // (deepL: how far out from its shore a lake's water is, 0 to 1)
   if (u_life > 0.5) {
     float px = max(pxw, 1e-4) / cellw, lakes, rv = riverAt(P.xz, 0.14 * (vec2(v2, v1) - 0.5), lakes);   // (bent by the broad noise: by the turf's grain a river's edge was a saw's)
     if (rv < px + 0.045) col = mix(col, col * vec3(0.66, 0.71, 0.58), (1.0 - ramp(px, px + 0.045, rv)) * (1.0 - ramp(0.30, 0.55, steepWas(steep))) * (1.0 - ramp(0.012, 0.045, px)) * (1.0 - snow));   // its bank: the ground darkens toward the water
-    if (u_lit > 0.5 && (lakes > 0.5 || px > 0.3)) wet = max(wet, 1.0 - ramp(-px, px, lakeShore(uv) + 0.03 * (v3 - 0.5)));
+    if (u_lit > 0.5 && (lakes > 0.5 || px > 0.3)) { float ls = lakeShore(uv) + 0.03 * (v3 - 0.5); wet = max(wet, 1.0 - ramp(-px, px, ls)); deepL = max(deepL, ramp(0.0, 0.22, -ls)); }
     rvk = rv; lakeWet = wet;
     // (its strand: along the water a strip of sand, or of mud where the country is cool, wider than the bank is dark)
     if (rv < px + 0.050) col = mix(col, show(mix(vec3(0.27, 0.24, 0.19), vec3(0.50, 0.44, 0.31), K_warm) * (AMBC * 0.9 + SUNC * (0.22 + 0.9 * max(dot(nl, LDIR), 0.0)))), 0.85 * (1.0 - ramp(0.020 + px, 0.050 + px, rv)) * (1.0 - ramp(0.30, 0.55, steepWas(steep))) * (1.0 - ramp(0.012, 0.045, px)) * (1.0 - snow));
@@ -2655,7 +2655,10 @@ ${FINE ? `  { float pr = 0.5 * (a1 - 0.004), wq = u_life * (1.0 - ramp(0.009, 0.
   }
   if (wet > 0.0) {
     // (a river is shoal at its banks and deeper in mid stream: paler and greener at the edge, dark in the middle. Not a lake, whose shore is not a river's bank.)
-    vec3 water = show(mix(vec3(0.150, 0.230, 0.190), vec3(0.030, 0.120, 0.200), (rvk > 8.0 || lakeWet > 0.25) ? 1.0 : ramp(0.004, 0.040, -rvk)) * (AMBC + 0.45 * SUNC)) * 0.62 + mix(HAZE, ZEN, 0.35) * 0.40;
+    // (A lake is a clearer blue than a river's mid stream, a little paler along its shore — not the sea's turquoise —
+    // and at sunset, seen from inside the air, it gives back more of the sky near the horizon, as the sea beside it does.)
+    bool lk = rvk > 8.0 || lakeWet > 0.25; float twL = TWI * (1.0 - u_out), more = twL;
+    vec3 water = show(mix(vec3(0.150, 0.230, 0.190), lk ? mix(vec3(0.055, 0.250, 0.290), vec3(0.030, 0.150, 0.245), deepL) : vec3(0.030, 0.120, 0.200), lk ? 1.0 : ramp(0.004, 0.040, -rvk)) * (AMBC + 0.45 * SUNC)) * (0.62 - 0.14 * more) + mix(HAZE, ZEN, 0.35 - 0.20 * more) * (0.40 + 0.14 * more);
     vec3 frozen = show(vec3(0.80, 0.87, 0.93) * (AMBC * 0.95 + SUNC * (0.22 + 0.9 * max(dot(upv, LDIR), 0.0))));
     col = mix(col, mix(water, frozen, smoothstep(0.45, 0.80, snow)), wet);
   }
