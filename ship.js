@@ -5875,7 +5875,11 @@ function drawMoon(){
 }
 // The sun, out of the planet's air, is drawn by /sun.js (window.sunFx) where the page has it: its body, its corona
 // and what it throws off, and its glare. In the air the sky draws the sun itself, and between the two they cross-fade
-// (cam.sunFx: how much of it is sun.js's; see step). It goes in first, with depth, so the worlds hide it and are hidden by it.
+// (cam.sunFx: how much of it is sun.js's; see step). It is drawn in two parts. Its body goes in first, with depth, so
+// the worlds hide it and are hidden by it. Its light — the corona, the arches and flares, and the glare — goes in
+// after the planets that stand beyond the sun (drawSunLight) and before everything nearer: so a planet seen past the
+// sun's edge has the sun's light over it and is lost in it there, as it would be to the eye, and is not laid on top
+// of the light; and every world nearer than the sun is drawn over that light, as it always was.
 let sunOk = null;
 const sunP = { proj: [0, 0, 0], depth: [0, 0], cam: camW, center: [0, 0, 0], radius: sun.R, time: 0, size: [0, 0], fade: 0, visible: 1 };
 const sunReady = () => sunOk === true;                // (the file comes a moment after the page: until it has, the sky's own sun)
@@ -5903,8 +5907,16 @@ function drawSun(){
     if (b.airAt && wl < b.R + 40) seen *= b.airAt(sub(camPos, b.pos)).sun;   // (from within its air: what of the sun comes through)
   }
   sunP.visible = seen;
+  sunP.part = 1;                                     // (its body alone: its light waits for the planets beyond it)
   try { window.sunFx.draw(gl, sunP); } catch (e) { sunOk = false; }
   gl.enable(gl.DEPTH_TEST); gl.depthMask(true); gl.disable(gl.BLEND); gl.activeTexture(gl.TEXTURE0);   // (as the worlds expect it, whatever was done)
+  for (let a = 1; a < 5; a++) gl.disableVertexAttribArray(a);
+}
+// …and its light, as drawSun left it set up for this frame.
+function drawSunLight(){
+  sunP.part = 2;
+  try { window.sunFx.draw(gl, sunP); } catch (e) { sunOk = false; }
+  gl.enable(gl.DEPTH_TEST); gl.depthMask(true); gl.disable(gl.BLEND); gl.activeTexture(gl.TEXTURE0);
   for (let a = 1; a < 5; a++) gl.disableVertexAttribArray(a);
 }
 // The Earth seen from inside its own shadow — from the Moon in an eclipse, most of all — has the sun behind it, and
@@ -6079,10 +6091,26 @@ function shadeOf(b){
   shadeTold.red = 0.04 + 0.96 * sstep(-0.15, 0.02, eclipseAt.deep);
   return shadeTold;
 }
-function drawPlanets(front){
+// Which planets go in under the sun's light (see drawSun): those farther from the camera than the sun is. One that
+// is also nearer than the Earth or the Moon and stands across it in the view is left to its usual turn, after them:
+// it writes no depth, so drawn before them it would be painted over by a world that is behind it.
+function underSun(){
+  const far = len(sub(sun.pos, camPos));
+  for (const b of PLANETS) {
+    const v = sub(b.pos, camPos), d = len(v);
+    b.under = d > far;
+    if (b.under) for (const w of [planet, moon]) {
+      const u = sub(w.pos, camPos), l = len(u);
+      if (d < l && Math.acos(clamp(dot(v, u) / (d * l), -1, 1)) < Math.asin(Math.min(1, 1.3 * w.R / l)) + Math.asin(Math.min(1, 1.5 * b.R / d))) b.under = false;
+    }
+  }
+}
+// The planets: (under) those the sun's light is to lie over, or else those of this turn of the worlds (front: nearer
+// than the Earth's middle is, or not) that have not been drawn already.
+function drawPlanets(front, under){
   if (planetsOk !== true) return;
   const rc = len(camPos), list = planetP.list; list.length = 0;
-  for (const b of PLANETS) if ((len(sub(b.pos, camPos)) < rc) === !!front) list.push(b);
+  for (const b of PLANETS) if (under ? b.under : !b.under && (len(sub(b.pos, camPos)) < rc) === !!front) list.push(b);
   if (!list.length) return;
   planetP.grounded = null;                             // (one with air whose ground has been drawn: its sky is still to draw, round that ground — Venus)
   for (let i = list.length - 1; i >= 0; i--) if (list[i].pieces && planetGround(list[i])) { if (list[i].hid) planetP.grounded = list[i]; else list.splice(i, 1); }   // (one whose real ground is built round the camera is drawn as ground, not as a ball)
@@ -6102,7 +6130,8 @@ function drawWorld(front){
   gl.enable(gl.DEPTH_TEST); gl.depthMask(true);
   if (!front) {
     gl.clear(gl.DEPTH_BUFFER_BIT);
-    if (cam.sunFx > 0) drawSun();
+    for (const b of PLANETS) b.under = false;
+    if (cam.sunFx > 0) { drawSun(); underSun(); drawPlanets(0, true); drawSunLight(); }   // (the sun; the planets beyond it; its light over them)
     drawPlanets(0);
     earthFxNow();
     if (inFrame(planet)) { drawPlanet(); if (fxSeen) drawEarthFx(0); }

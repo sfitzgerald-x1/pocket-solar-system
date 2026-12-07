@@ -27,7 +27,8 @@
 //                             natural             0..1: 1 the plain white sun; 0 the red star with all it throws off
 //                                                 (else by how far off it is: see TURN)
 //                             part                1: the body alone, which hides and is hidden; 2: its light alone — corona,
-//                                                 glare, arches — which only adds; else both, the body first }
+//                                                 glare, arches — which lies over whatever was drawn before it, and
+//                                                 where it is strong hides it; else both, the body first }
 //   sunFx.ring(gl, p)    the ring of light round a world with air, seen from inside its shadow (see RING_VS).
 //                        p: { center: [x, y, z]   that world's centre from the camera, as the sun's above
 //                             radius, top         its radius, and how high over its surface the lit air reaches
@@ -189,8 +190,9 @@ void main(){
   vec3 r = normalize(v_ray);
   float b = dot(r, u_c), tb = max(b, 0.0);
   vec3 P = tb * r - u_c;
-  float h = max(length(P), 1.0), x = h - 1.0;
+  float past = length(P), h = max(past, 1.0), x = h - 1.0;        // (past: how far from its centre the sight line passes, in its radii)
   vec3 col = vec3(0.0);
+  float veil = 0.0, wash = 0.0;         // how bright the corona is here, and the glare: by these the light hides what it lies over (see the end)
   if (x < ${(REACH - 1).toFixed(1)} && u_k.x + u_dim > 0.0) {       // (the plain sun shows no corona, till a world hides its disc)
     vec3 u = u_rot * (P / h);
     // streamers: by direction alone, so they stand out from it like spokes — over its active country, where the
@@ -218,6 +220,7 @@ void main(){
     glow *= side;
     col = heat(0.72 * glow * u_k.x);
     if (u_nat.x > 0.0) col += vec3(0.95, 0.93, 0.90) * (pale * edge * side * u_nat.y);
+    veil = max(col.r, max(col.g, col.b));
   }
   if (u_s.z > 0.0 && u_k.y > 0.0) {
     vec2 o = r.xy / r.z - u_s.xy;                                     // across the screen from the middle of the disc
@@ -239,10 +242,18 @@ void main(){
       // The plain sun's glare is the same light with no red in it: white, steady, closer about the disc, its spikes
       // fewer, finer and shorter. It warms early in the turn, before the disc has much colour.
       if (u_nat.x > 0.0) lit = mix(lit, vec3(1.0, 0.98, 0.94) * 1.3 * heart * heart + vec3(1.0, 0.95, 0.86) * (0.36 * gn + 0.05 * gw) + vec3(1.0, 0.96, 0.90) * (0.9 * lvl * lvl + 0.45 * crs * crs), u_nat.x * u_nat.x);
-      col += u_k.y * win * win * lit;
+      lit *= u_k.y * win * win;
+      col += lit;
+      wash = max(lit.r, max(lit.g, lit.b));
     }
   }
-  gl_FragColor = vec4(col, 1.0);
+  // This light is laid over what stands beyond the sun, and where there is much of it, it hides that too: a planet
+  // seen past the sun's edge is lost in the light there and comes out of it as the light thins, as it would to the
+  // eye. The corona is a veil, and hides by its own brightness, from quite little of it; the glare hides only where
+  // it is near to white, so that a bright planet in its skirts is washed and never dulled. Where there is little of
+  // either the light only adds, and a faint streamer does not dim a world far out in it; and over the sun's own
+  // disc it only adds, as light over light.
+  gl_FragColor = vec4(col, max(smoothstep(0.05, 0.35, veil), smoothstep(0.25, 0.70, wash)) * step(1.0, past));
 }`;
 
 // ── arches and flares ──
@@ -486,6 +497,7 @@ const wrap = x => x - 512 * Math.floor(x / 512);
 const drift = (t, a, b, c) => [wrap(t * a), wrap(t * b), wrap(t * c)];
 const m3 = new Float32Array(9), fr3 = new Float32Array(9), d9 = new Float32Array(9), d15 = new Float32Array(15), hot = new Float32Array(NF * 4);
 
+let liveAt = NaN, liveKept = [];
 function draw(gl, o){
   if (!ready) return;
   const fade = o.fade === undefined ? 1 : Math.max(0, Math.min(1, o.fade));
@@ -518,7 +530,7 @@ function draw(gl, o){
   for (let j = 0; j < 3; j++) for (let i = 0; i < 3; i++) m3[j * 3 + i] = S[i][0] * V[j * 3] + S[i][1] * V[j * 3 + 1] + S[i][2] * V[j * 3 + 2];
   const toCam = v => [m3[0] * v[0] + m3[1] * v[1] + m3[2] * v[2], m3[3] * v[0] + m3[4] * v[1] + m3[5] * v[2], m3[6] * v[0] + m3[7] * v[1] + m3[8] * v[2]];
 
-  const live = arch > 0.003 ? loops(time) : [];
+  const live = arch <= 0.003 ? [] : time === liveAt ? liveKept : (liveAt = time, liveKept = loops(time));   // (worked out once for a time: the body and the light are drawn by two calls in a frame)
   let flash = 0, n = 0;
   hot.fill(0);
   for (const l of live) if (l.flare && n < NF) {
@@ -562,8 +574,8 @@ function draw(gl, o){
   if (o.part !== 2) gl.drawArrays(gl.TRIANGLE_FAN, 0, RIM + 2);
   if (o.part === 1) { if (wasBlend) gl.enable(gl.BLEND); else gl.disable(gl.BLEND); if (!wasDepth) gl.disable(gl.DEPTH_TEST); return; }
 
-  // the corona and the glare, behind it
-  gl.enable(gl.BLEND); gl.blendFunc(gl.ONE, gl.ONE); gl.depthMask(false);
+  // the corona and the glare, behind it: over what is there already, which they hide where they are strong (see HALO_FS)
+  gl.enable(gl.BLEND); gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA); gl.depthMask(false);
   P = nat > 0 ? haloP : haloS;
   gl.useProgram(P.p);
   gl.uniform1i(P.u.n, 3);
@@ -581,7 +593,8 @@ function draw(gl, o){
   gl.bindBuffer(gl.ARRAY_BUFFER, quadBuf); gl.vertexAttribPointer(0, 2, gl.FLOAT, false, 0, 0);
   gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
 
-  // the arches and flares
+  // the arches and flares, which only add
+  gl.blendFunc(gl.ONE, gl.ONE);
   if (live.length) {
     P = loopP;
     gl.useProgram(P.p);
