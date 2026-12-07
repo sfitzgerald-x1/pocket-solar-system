@@ -14,16 +14,6 @@ and open http://localhost:8000/ in a browser. Any static file server will do, at
 
 To put the game in a page of your own, give the page a full-window `<canvas id="c" data-ship data-stars>` and load `sky.js`, `sky-flight.js` and `ship.js`, in that order, from wherever this folder is served; `index.html` is the smallest such page. The game makes its own readout and buttons.
 
-## Fly it
-
-- Space or W: the main engines, while held (Shift + Space locks them on). S: the retro boosters. R: the lift engines, to leave the ground and to settle on it.
-- Left and right arrows, or A and D: bank; twice quickly, a barrel roll. Up and down arrows: nose up, nose down. Q and E: the rudder.
-- Click or tap a world, or press T, to lock on to it. X, held: match its velocity. Enter: the autopilot.
-- C: cruise. V: the view. F: the warp drive.
-- With the mouse or a finger, press and hold: the ship turns toward the pointer with its engines lit.
-
-Places to begin, in the page's address: `?at=moon`, `?at=mars`, `?at=venus`, `?at=mercury`, `?at=phobos`, `?at=deimos`, `?at=sun`, `?at=apollo11`, `?eclipse=sun`, `?eclipse=moon`.
-
 ## Licence and credits
 
 Copyright 2026 Scott Fitzgerald.
