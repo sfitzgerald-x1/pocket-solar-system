@@ -5918,6 +5918,7 @@ function drawEarthFx(part){
 }
 function drawAurora(part, noDepth){
   auroraP.part = part; auroraP.noDepth = noDepth;
+  if (sky.dotCell > 0) auroraP.dotCell = sky.dotCell;   // (a cell of the clouds' lattice of dots, as the sky draws it just now: the aurora's dots stand on that lattice at every size of window — reckoned apart, the two came off each other where the sky counts its dots fewer)
   try { window.auroraFx.draw(gl, auroraP); } catch (e) { auroraOk = false; }
   gl.depthMask(true); gl.disable(gl.BLEND); gl.activeTexture(gl.TEXTURE0);
   for (let a = 1; a < 5; a++) gl.disableVertexAttribArray(a);

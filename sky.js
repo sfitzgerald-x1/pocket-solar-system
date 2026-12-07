@@ -832,6 +832,7 @@ const cldKnobs = [
 // the window (overflow cropped, never letterboxed).
 // The homepage's canvas is the fixed full-window backdrop; elsewhere it is
 // absolute, so it scrolls away with the page.
+let dotScale = 1;                                   // the clouds' dots in a short window (a phone held sideways): see resize() and dots
 let horizonPx = 0;                                  // horizon's distance from the page top, CSS px
 const view = { cy: 0.5, visH: 1 };                  // the window's centre and height within the frame
 function resize(){
@@ -842,7 +843,7 @@ function resize(){
     else { cv.style.top = ""; cv.style.bottom = "0"; }
   };
   let cssH = H;
-  if (W <= 640) {
+  if (W <= 640 || (Math.min(W, H) <= 640 && window.matchMedia && matchMedia("(pointer: coarse)").matches)) {   // (a narrow window, or a phone held sideways)
     // MOBILE: render 1:1 at device pixels. Cover-cropping the locked 4K buffer
     // makes the compositor rescale the halftone lattice at a fractional ratio,
     // which moirés into diagonal line artifacts on phone screens. Native-res
@@ -855,7 +856,12 @@ function resize(){
     cv.style.transform = "";
     cv.style.width  = W + "px";
     cv.style.height = H + "px";
+    // The clouds' dots are counted 208 to the canvas's height, and the clouds are marched once a dot. In a short, wide
+    // window that would make them half the size they are on a phone held upright (1.8 CSS pixels a cell at 812 x 375,
+    // for 3.9) and four times as many: so there they are counted fewer, to keep a cell at about 2.9 CSS pixels.
+    dotScale = Math.min(1, H / 600);
   } else {
+    dotScale = 1;
     const [lw, lh] = SKY.res;
     cv.width = lw; cv.height = lh;
     const s = Math.max(W / lw, H / lh);   // cover, preserve AR (crop overflow)
@@ -1124,7 +1130,7 @@ function frame(ts){
   const cam = sky.pilot ? sky.pilot.step(Math.min(dt, 0.05)) : null;
   gl.uniform1f(U.fly, cam ? 1.0 : 0.0);
   if (!cam) gl.uniform1f(U.wisp, 1);
-  let dots = SKY.cldDot;
+  let dots = SKY.cldDot * dotScale;
   if (cam) {
     setWind();
     tendWeather(dt);
@@ -1173,18 +1179,18 @@ function frame(ts){
       gl.uniform3fv(U.discH, m3(m3([1.0, 0.99, 0.95], [1.0, 0.82, 0.52], 0.8 * tw), au, 0.5 * g));
       gl.uniform3fv(U.discL, m3(m3([1.0, 0.90, 0.62], [1.0, 0.50, 0.25], tw), au, 0.5 * g)); }
     // From high up the world is small in the frame: the clouds' dots are made finer to match.
-    dots = SKY.cldDot * (1 + 1.7 * sstep(12, 200, cam.alt - sky.sea));
+    dots = SKY.cldDot * dotScale * (1 + 1.7 * sstep(12, 200, cam.alt - sky.sea));
   }
   const space = cam ? sstep(sky.layer.peak + 1.5, sky.layer.peak + 13, cam.alt) : 0;
   gl.uniform1f(U.space, space);
   gl.uniform1f(U.seaY, sky.sea);
   gl.uniform1f(U.fine, dots / SKY.cldDot);
-  gl.uniform1f(U.cldDot, dots);
+  gl.uniform1f(U.cldDot, dots); sky.dotCell = Math.max(cv.height / Math.max(dots, 1), 2);   // (sky.dotCell: a cell of the clouds' lattice of dots, in canvas pixels, for whoever draws on the same lattice: the aurora)
   // From under the cloud base all the cloud is behind the world: one fill of the buffer. From in or above the clouds
   // there are two: what each look meets beyond its passing under the cloud base (the far deck under the horizon, seen
   // from below: drawn with the sky, behind the world, as from under the base, until the air is left behind, where the
   // flight sky has let it go), and then what it meets before, laid over the world.
-  const CLD_S = cam ? (dots > SKY.cldDot * 1.4 ? 2 : 3) : 2, over = !!cam && cam.alt >= FLY.cldBase, beyond = over && space < 1;
+  const CLD_S = cam ? (dots > SKY.cldDot * dotScale * 1.4 ? 2 : 3) : 2, over = !!cam && cam.alt >= FLY.cldBase, beyond = over && space < 1;
   if (SKY.cldOn && (!over || beyond)) fillCloudBuffer(CLD_S, dots, 1);
   const mine = () => {                             // put the sky's GL state back after a pilot draw
     gl.useProgram(prog);
