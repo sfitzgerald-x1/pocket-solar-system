@@ -3067,7 +3067,7 @@ float ${name}(vec3 up, vec3 sun){
 }
 const LAND_CLEAR = landClearGlsl({ mirror: true, span: 0.1 * MOON_TALL / MOON_WAS, lift: 0.004 * MOON_TALL / MOON_WAS });   // (a tenth and 0.004 were for the Moon MOON_WAS times tall)
 // The Moon's ground close to, once /airless.js is in (which see): the same real brightness and the same sunlight,
-// and on them the craters the real map is too coarse to hold — each a facet's tilt, a shadow of its own rim, a tone —
+// and on them the craters the real map is too coarse to hold — each a slope's tilt, a shadow of its own rim, a tone —
 // lit as dust with no air over it is: as bright seen aslant as seen square on (so a slope does not darken toward
 // its edge), brighter still looking straight down-sun (every grain hides its own shadow), and black in shadow but
 // for the Earth's light and a little of the sun's thrown back off the ground about. All of that is close to: from
@@ -5851,7 +5851,7 @@ function lattice(c, at){
   };
 }
 // One tile of fine ground: L its fineness, f its face, ti, tj which tile of the face. Each corner: its place, its
-// normal (the ground's own, without the craters, whose facets the shader adds), the rim and floor of the old pits as
+// normal (the ground's own, without the craters, whose slopes the shader adds), the rim and floor of the old pits as
 // the chunks have them, and the coarser ground's normal and height there (a_c).
 function buildTile(L, f, ti, tj){
   const T = TILES[L], n = N, size = 2 * moon.half / T.per, cell = size / n, x0 = ti * size - moon.half, z0 = tj * size - moon.half, fx = moon.fx, X = faceX(f), p = [0, 0, 0], W = n + 3;

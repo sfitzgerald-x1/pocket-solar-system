@@ -1,7 +1,7 @@
 // The ground of a world with no air, close to (window.airless): what lies below the grain of its real map. Craters
-// of every size down to a pit a few thousandths of a unit across, each a low-poly bowl — an eight-sided floor, an
-// eight-sided wall, a raised rim, an apron of thrown-out dust on the young ones — in the numbers the real Moon has
-// them: for each halving of size, four times as many. Nothing here is data, and nothing is large: the biggest is
+// of every size down to a pit a few thousandths of a unit across, each a round dish with crisp edges — a level
+// floor, a wall of two slopes, a raised rim, an apron of thrown-out dust on the young ones — in the numbers the real
+// Moon has them: for each halving of size, four times as many. Nothing here is data, and nothing is large: the biggest is
 // three-tenths of a unit across, smaller than the smallest thing the real maps can hold.
 //
 // The same crater has to be in the same place for three things that never meet: the ground's mesh, what the ship
@@ -33,11 +33,11 @@
 (function(){
 "use strict";
 const TAB = 256, CHART = 64;
-const RMIN = 0.16, RSPAN = 0.14;      // a crater's radius, in cells: RMIN to RMIN + RSPAN
-const REACH = 1.45;                   // how far out its rim's flank runs, in radii: all of it is inside its cell
-const F0 = 0.30, F1 = 0.65;           // its floor's edge, and where its wall steepens, in radii
-const S1 = 0.40, S2 = 0.75, RIM = 0.07;   // the two slopes of a fresh one's wall, and how high its rim stands, in radii (so it is 0.4 of its radius deep: a fifth of its width)
-const C8 = Math.cos(Math.PI / 8), S8 = Math.sin(Math.PI / 8);
+const RMIN = 0.16, RSPAN = 0.14;      // a crater's size, in cells: RMIN to RMIN + RSPAN
+const RIM_AT = 1.027;                 // its rim is a circle this many of those from its middle; what follows is measured out from the middle with the rim at 1
+const REACH = 1.45;                   // how far out its rim's flank runs: its cell holds it
+const F0 = 0.30, F1 = 0.65;           // its floor's edge, and where its wall steepens
+const S1 = 0.40, S2 = 0.75, RIM = 0.07;   // the two slopes of a fresh one's wall, and how high its rim stands, in its size (so it is 0.4 of that deep: a fifth of its width)
 const sstep = (a, b, x) => { const t = Math.max(0, Math.min(1, (x - a) / (b - a))); return t * t * (3 - 2 * t); };
 // The table: 256 × 256 cells of four bytes — where in its cell (two), its size and turn (a nibble each), its rank.
 const table = (() => {
@@ -87,8 +87,8 @@ function field(o){
       const ux = (gx - i - 0.5 - (table[q4] / 255 - 0.5) * room) / r, uz = (gz - j - 0.5 - (table[q4 + 1] / 255 - 0.5) * room) / r;
       const px = m11 * ux + m12 * uz, py = m22 * uz;
       if (px * px + py * py > 2.6) continue;
-      const th = (b & 15) * 0.19634954, cs = Math.cos(th), sn = Math.sin(th), v = table[q4 + 1] / 255 * 13, ax = Math.abs(cs * px + sn * py) * (1 + 0.28 * (v - Math.floor(v))), ay = Math.abs(cs * py - sn * px);
-      const q = ax > ay ? ax * C8 + ay * S8 : ax * S8 + ay * C8;
+      const th = (b & 15) * 0.19634954, cs = Math.cos(th), sn = Math.sin(th), v = table[q4 + 1] / 255 * 13;
+      const q = Math.hypot((cs * px + sn * py) * (1 + 0.28 * (v - Math.floor(v))), cs * py - sn * px) / RIM_AT;   // how far out, its rim at 1: a circle, drawn in a little one way (none is quite round)
       if (q >= REACH) continue;
       const dk = DEEP * (1 - 0.8 * Math.pow(u / dens, 0.6)), rim = RIM * dk, fl = (REACH - q) / (REACH - 1);
       h += (q < F0 ? rim - 0.35 * (S1 + S2) * dk : q < F1 ? rim - 0.35 * S2 * dk - (F1 - q) * S1 * dk : q < 1 ? rim - (1 - q) * S2 * dk : rim * fl * fl) * r * WIDE / cells;
@@ -99,7 +99,7 @@ function field(o){
   // The shader's half. A fragment shader that includes it (after the world's own uniforms, u_R and u_face) calls
   // axBegin() once, with where the pixel is in its face's map, how much of the map a pixel covers there, the
   // ground's own normal and the way to the sun (or axNone(), for what is not ground); then reads
-  //   AX_n     the ground's normal with every crater's facet in it
+  //   AX_n     the ground's normal with every crater's slopes in it
   //   AX_lit   how much of the sun gets there past the craters' own rims (0: in a rim's shadow)
   //   AX_alb   what the craters do to the ground's brightness (aprons, pale young walls, dark old floors)
   // Each size fades out before it is too fine to draw steadily.
@@ -122,16 +122,16 @@ void axLevel(float cells, vec2 off, float stones){
   float pp = dot(p, p);
   if (pp > 7.0) return;
   float th = (b - 16.0 * hi) * 0.19634954, cs = cos(th), sn = sin(th), st = stone ? 1.0 : 1.0 + 0.28 * fract(k.g * 13.0);   // which way it is turned; and how much narrower it is one way than the other (none is quite round)
-  // Its eight sides. (Every edge between two of its faces is drawn a pixel wide — e, a pixel in radii — the one face
-  // shading into the next across it: an edge drawn hard would crawl as the ship moves.)
+  // How far out it is from the crater's middle, the rim at 1, and the way straight out: a circle, narrowed one way.
+  // (Every edge in it — its floor's, its wall's where it steepens, its rim — is drawn a pixel wide, e, the one
+  // slope shading into the next across it: an edge drawn hard would crawl as the ship moves.)
   float e = max(fine / r, 1e-4);
-  vec2 pr = vec2((cs * p.x + sn * p.y) * st, cs * p.y - sn * p.x), a = abs(pr), nf = mix(vec2(${S8}, ${C8}), vec2(${C8}, ${S8}), smoothstep(-e, e, a.x - a.y));
-  float q = dot(a, nf);                                                      // how far out, measured to the eight sides
-  vec2 n2 = nf * clamp(pr / e, -1.0, 1.0) * vec2(st, 1.0); n2 = vec2(cs * n2.x - sn * n2.y, sn * n2.x + cs * n2.y);   // the way straight out through its side
-  vec2 sr = vec2((cs * AX_s.x + sn * AX_s.y) * st, cs * AX_s.y - sn * AX_s.x); float ln = length(sr), pq = dot(pr, pr), tn = AX_tan / ln;   // (the sun, turned and narrowed with it)
+  vec2 pr = vec2((cs * p.x + sn * p.y) * st, cs * p.y - sn * p.x); float pq = dot(pr, pr), rho = sqrt(pq), q = rho / ${RIM_AT};
+  vec2 n2 = pr / max(rho, 1e-4) * vec2(st, 1.0); n2 = vec2(cs * n2.x - sn * n2.y, sn * n2.x + cs * n2.y);   // the way straight out from its middle
+  vec2 sr = vec2((cs * AX_s.x + sn * AX_s.y) * st, cs * AX_s.y - sn * AX_s.x); float ln = length(sr), tn = AX_tan / ln;   // (the sun, turned and narrowed with it)
   vec2 fr = g - ij; float edge = AX_RAMP(0.0, 0.07, min(min(fr.x, 1.0 - fr.x), min(fr.y, 1.0 - fr.y)));   // (what reaches past it — shadow, apron — is let go before the cell's edge)
   float bq = dot(pr, sr) / ln, blur = 2.0 * e * max(AX_tan, 0.15), out1 = smoothstep(1.0 - e, 1.0 + e, q);
-  if (stone) {                                                               // a stone: a flat-topped lump of eight sides, a little paler or darker than the dust, and its shadow
+  if (stone) {                                                               // a stone: a round, flat-topped lump, a little paler or darker than the dust, and its shadow
     float tall = 0.5 + 0.5 * k.r;
     AX_g -= w * tall * 1.8 * smoothstep(0.45 - e, 0.45 + e, q) * (1.0 - out1) * n2; AX_alb *= 1.0 + w * 0.5 * (k.g - 0.55) * (1.0 - out1);
     float disc = bq * bq - pp + 0.6;
@@ -140,12 +140,12 @@ void axLevel(float cells, vec2 off, float stones){
   }
   float age = k.a / AX_dens, fresh = 1.0 - smoothstep(0.08, 0.25, age), dk = ${DEEP.toFixed(4)} * (1.0 - 0.8 * pow(age, 0.6)), rim = ${RIM} * dk;
   float in0 = smoothstep(${F0} - e, ${F0} + e, q), in1 = smoothstep(${F1} - e, ${F1} + e, q), fl = max(${REACH} - q, 0.0) / ${(REACH - 1).toFixed(2)};
-  // how steeply it rises outward: level on its floor, then its wall, steeper toward the rim; beyond the rim its flank falls away in a curve, to nothing (the one part of it that is not a flat face)
-  AX_g += w * mix(mix(${S1} * in0, ${S2}, in1) * dk, -2.0 * rim * fl / ${(REACH - 1).toFixed(2)}, out1) * n2;
+  // how steeply it rises outward: level on its floor, then its wall, steeper toward the rim; beyond the rim its flank falls away in a curve, to nothing
+  AX_g += w * mix(mix(${S1} * in0, ${S2}, in1) * dk, -2.0 * rim * fl / ${(REACH - 1).toFixed(2)}, out1) * ${(1 / RIM_AT).toFixed(4)} * n2;
   float h = q < ${F0} ? rim - ${(0.35 * (S1 + S2)).toFixed(4)} * dk : q < ${F1} ? rim - ${(0.35 * S2).toFixed(4)} * dk - (${F1} - q) * ${S1} * dk : q < 1.0 ? rim - (1.0 - q) * ${S2} * dk : rim * fl * fl;   // how high the ground is here, from the ground about it
-  // its shadow: the sun's ray from here either clears the rim or does not. Inside the bowl it is the rim on the
-  // sun's side; outside, the rim between here and the sun. (The rim is taken for the circle through the corners of its eight sides.)
-  float disc = bq * bq - pq + 1.18;
+  // its shadow: the sun's ray from here either clears the rim or does not. Inside the dish it is the rim on the
+  // sun's side; outside, the rim between here and the sun.
+  float disc = bq * bq - pq + ${(RIM_AT * RIM_AT).toFixed(4)};
   if (disc > 0.0 && (q < 1.0 || bq < 0.0)) {
     float t = max((q < 1.0 ? sqrt(disc) : -sqrt(disc)) - bq, 0.0), soft = 0.012 + 0.05 * t + blur;
     AX_lit *= 1.0 - w * edge * (1.0 - smoothstep(-2.0 * soft, 0.0, h + t * tn - rim));   // (at the rim itself, where the ray has no way to go, it is lit: the shadow begins beyond it, with no line drawn where it begins)

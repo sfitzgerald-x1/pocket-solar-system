@@ -468,11 +468,12 @@ function after(gl, close){
 m.after = (gl, close) => { try { after(gl, close); } catch (e) { after.off = true; m.after = null; try { gl.disable(gl.BLEND); gl.disable(gl.SCISSOR_TEST); gl.disable(gl.POLYGON_OFFSET_FILL); gl.depthMask(true); for (const i of [1, 2, 3, 4]) gl.disableVertexAttribArray(i); } catch (e2) {} console.warn("Pocket Solar System: the Apollo landers could not be drawn.", e); } };
 m.site = key => { const r = SITES.find(q => q.key === key); if (!r) return null; if (!kit.settled()) return undefined; const p = spot(r, 4000); return p ? { at: p.O, flag: p.FO, sun: r.sun, east: r.east, north: r.north } : undefined; };
 m.placeAt = p => {
+  let best = null, near = SAY * SAY;                    // (the nearest of them: two of the landers stand nearer each other than the cue reaches)
   for (const r of SITES) {
-    const dx = p[0] - r.at[0], dy = p[1] - r.at[1], dz = p[2] - r.at[2];
-    if (dx * dx + dy * dy + dz * dz < SAY * SAY && r.put && Math.hypot(p[0], p[1], p[2]) - len(r.at) < LOW) return r;
+    const dx = p[0] - r.at[0], dy = p[1] - r.at[1], dz = p[2] - r.at[2], far = dx * dx + dy * dy + dz * dz;
+    if (far < near && r.put && Math.hypot(p[0], p[1], p[2]) - len(r.at) < LOW) { best = r; near = far; }
   }
-  return null;
+  return best;
 };
 return window.moonApollo.made = { sites: SITES, after, pieces: () => kit.drawn(), state: () => SITES.map(r => ({ key: r.key, far: r.far, show: r.show, put: r.put && { off: r.put.off, east: r.put.east, north: r.put.north, worst: r.put.worst, slope: r.put.slope, tilt: r.put.tilt, holed: r.put.holed }, clear: r.clear })), K, SIZE };
 };
