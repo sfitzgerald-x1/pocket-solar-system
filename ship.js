@@ -4404,7 +4404,13 @@ const meetAt = { name: "", pos: [0, 0, 0], vel: [0, 0, 0], acc: [0, 0, 0], mu: 0
 function meet(b){
   const m = b.of, rel = sub(b.pos, m.pos), a = len(rel), n = len(sub(b.vel, m.vel)) / a, me = sub(s.pos, m.pos);
   let M = s.meet && s.meet.b === b ? s.meet : null;
-  if (len(sub(b.pos, s.pos)) < 6 && ((M && M.met) || (!(M && M.run) && len(sub(s.vel, b.vel)) < 1.5))) { if (!M || !M.met) s.meet = { b, met: true }; return b; }   // beside it and going with it: the moon itself (but not while the place is still gathering speed ahead of it: the moon is then still coming up behind at more than the ship could get out of the way of)
+  const to = sub(b.pos, s.pos), off = len(to), under = !b.ghost && a < 2.6 * m.R && off >= 1.8 && dot(to, rel) / (off * a) >= 0.8;   // (under: a solid moon, close over its planet, within about 35 degrees of straight over the ship)
+  if (off < 6 && ((M && M.met) || (!(M && M.run) && !under && len(sub(s.vel, b.vel)) < 1.5))) { if (!M || !M.met) s.meet = { b, met: true }; return b; }   // beside it and going with it: the moon itself (but not while the place is still gathering speed ahead of it: the moon is then still coming up behind at more than the ship could get out of the way of)
+  // (Not from under it. There the way to the moon is straight up from the planet, against a pull the lift engines
+  // have to carry, and the ship ran on past where it meant to stop and into the moon's ground: a ship in Mars's
+  // parking orbit has Phobos pass 5.5 over it. From under it the ship goes to a place on the track, as from
+  // anywhere, and the moon comes in over it. A moon far out from its planet is not so: the pull there is slight;
+  // and a thing that is not solid has no ground to run into.)
   if (M && M.met) M = null;                           // (it was, and is no longer: begun again)
   // where the place is, and how it is going: `w`, how fast it turns with the planet till it sets off (rad/s); `lead`,
   // how far behind it round the track the moon is when it sets off; `push`, how fast it then gathers speed (rad/s²)
@@ -4439,7 +4445,9 @@ function flyTo(dt){
       aim = norm(add(out, along, 0.6));
       if (o === planet) most = 7;
     } else {
-      const way = o.ball ? (gap >= 0 ? dir : dir.map(v => -v)) : aim;   // (one of the other planets is in the way only where it lies on the straight way to where the ship is going: not on a way already bent round something else, which may point anywhere)
+      const way = o.ball && !o.of ? (gap >= 0 ? dir : dir.map(v => -v)) : aim;   // (one of the other planets is in the way only where it lies on the straight way to where the ship is going: not on a way already bent round something else, which may point anywhere)
+      // (A planet's small moon is in the way wherever the way as it now stands goes by it: a way bent up round the
+      // planet, to get out from over it, is bent straight at a moon that is overhead.)
       const far = dot(oc, way);
       if (far <= 0 || far >= D) continue;
       const miss = Math.sqrt(Math.max(od * od - far * far, 0)), wide = o === sun && od >= 1.2 * standoff(o) && dot(sub(s.vel, o.vel), oc) > od ? o.R + PASS_SUN : clear;   // (the sun, come toward on the way to something beyond it — at more than 1 a second: so, never by a ship that is leaving it — is given a wider berth)
