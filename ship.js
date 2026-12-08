@@ -1954,7 +1954,7 @@ void main(){
   gl_FragColor = vec4(mix(col, v_fog.rgb, v_fog.a), 1.0);
 }`;
 // What every program of the world shares: the camera, the globe the maps are wrapped on, the light, the wind, the haze.
-const LAMP = `// The ship's lamps (L): two, side by side, lit as one here (from the chase camera their two pools cannot be told
+const LAMP = `// The ship's lamps (Z): two, side by side, lit as one here (from the chase camera their two pools cannot be told
 // apart). Their light at a place P whose ground faces n: a beam that runs forward from the lamps along the way they
 // point — nothing is lit behind them — bright near its line and soft at its edge, wider than it is high (some
 // twenty-two degrees to each side; sixteen below its line and eight above), as a lamp made to light the ground
@@ -4038,7 +4038,7 @@ const s = {
   rolled: 0,                        // how far that has turned it, which the camera does not follow
   lag: [0, 0, 0],                   // how far the roll has carried the ship that the camera has yet to follow
   keys: {}, ptr: null, shipAx: null,
-  lamps: false,                     // its lamps, on or off (L): as the visitor leaves them — nothing else switches them, and nothing that flies the ship reads them
+  lamps: false,                     // its lamps, on or off (Z): as the visitor leaves them — nothing else switches them, and nothing that flies the ship reads them
   touched: false,                   // whether a hand has ever been on its controls: from then on nothing else flies it (but see AWAY)
   lock: false,                      // the main engines locked on (Shift + Space)
   idle: 0, away: false,             // how long since any control was touched, seconds; and whether, left alone at the planet, it is flying itself
@@ -5525,7 +5525,7 @@ function scene(P, b){
   if (P.u.moonAx) { gl.uniform4fv(P.u.moonAt, shade.at); gl.uniform4fv(P.u.moonAx, shade.ax); gl.uniform4fv(P.u.moonK, shade.k); gl.uniform1f(P.u.dusk, shade.dusk); }   // (the Moon's shadow: see moonShadow)
   if (P.u.lamp) lampTell(gl, P.u, b.pos, v => into(b, v), b.R + (b.top || 0), b.air ? 1 : 2);   // (the ship's lamps)
 }
-// The ship's lamps. Two, under its nose, pointing where it points and dipped a little, as a car's are. L puts them on
+// The ship's lamps. Two, under its nose, pointing where it points and dipped a little, as a car's are. Z puts them on
 // and out; they take a moment to come up (lampGlow). What they light is each ground's own shader's to draw (lamp(),
 // in WORLD, and its like in the other worlds' files): a pool ahead of the ship, LAMP_FAR long at the most — some
 // six seconds of ground at the speed it cruises, enough to see a ridge by and turn; from an orbit nothing is in reach
@@ -6797,7 +6797,9 @@ planet.warp = () => { warpKey(); return s.warp; }; planet.warpOut = warpOut; pla
 function cruiseKey(){ if (!setCruise(!s.cruise) && !s.cruise && s.mode !== "intro" && !s.boom && (!sphereOf(s.pos) || station(sphereOf(s.pos)))) { cue.textContent = "CRUISE IS FOR FLYING OVER A WORLD\nFLY INTO ONE\u2019S GRAVITY FIRST"; cueUntil = s.t + 4; } dialAt = -1; }
 function viewKey(){ if (s.cruise) { setView(cruiseView === "side" ? "chase" : "side"); dialAt = -1; } }   // any control touched: the ship is the visitor's again, at once
 addEventListener("keydown", e => {
-  if (!e.repeat && (e.key === "l" || e.key === "L") && !e.metaKey && !e.ctrlKey && !e.altKey) { s.lamps = !s.lamps; return; }   // (the lamps: a light, not a flying key — it takes the ship from nothing)
+  if (!e.repeat && !e.metaKey && !e.ctrlKey && !e.altKey && (e.key === "h" || e.key === "H" || e.key === "?")) { stir(); helpShow(!helpOn); return; }
+  if (helpOn && !e.repeat) helpShow(false);
+  if (!e.repeat && (e.key === "z" || e.key === "Z" || e.key === "l" || e.key === "L") && !e.metaKey && !e.ctrlKey && !e.altKey) { s.lamps = !s.lamps; return; }   // (the lamps: a light, not a flying key — it takes the ship from nothing)
   const k = keyOf(e);
   if (!k || e.metaKey || e.ctrlKey || e.altKey) return;
   stir();
@@ -7080,6 +7082,7 @@ engChip.addEventListener("pointerdown", e => {
 for (const ev of ["pointerup", "pointercancel", "lostpointercapture"]) engChip.addEventListener(ev, () => { s.keys.fwd = false; });
 engChip.addEventListener("contextmenu", e => e.preventDefault());
 cruiseBar.append(engChip, warpChip, cruiseWord, cruiseBtn, viewBtn, lampBtn);
+engChip.title = "Hold SPACE (or W) for the engines"; warpChip.title = "F: boost, four times the engines, the way up to space; F again cuts it"; cruiseBtn.title = "C: cruise. The ship flies low over the ground by itself; C again, or any flying key, takes it back"; viewBtn.title = "V: the cruise's other view"; lampBtn.title = "Z: the lights";
 document.body.appendChild(cruiseBar);
 let cruiseShown = "", quiet = false;
 let touchy = false, hintShown = -1, flown = 0, hintFoot = 0, padLocked = false;
@@ -7115,6 +7118,73 @@ let gravOwed = null, grav0 = planet;
 // T and the click on a world that can be locked, X and Enter on a locked one, C and V on the cruise's buttons.)
 let promptShown = null, holdSince = -1, spaceSince = -1, standSince = -1, leftGround = false;   // (leftGround: it has been off the ground in the visitor's hands since the page began)
 const promptFor = {};                                // how long each has been up, seconds
+// THE CARD OF THE CONTROLS, for whoever looks for them: at a desk H or ? opens it, and the last chip of the row; by
+// touch a ?. It opens only when asked for. Any key, a click or a tap closes it (a key then does what it does). The
+// game goes on under it. Until it has once been opened (on this visit or an earlier one: the page remembers) its
+// chip draws the eye as the engines' does: a brighter edge, its brightness breathing slowly, nothing moving, and
+// steady for a visitor who has asked for less motion. ALL ITS WORDS ARE IN THIS ONE TABLE: a heading, then rows of a name and what to do; a row after `null` stands
+// apart, below the rest.
+const CARD_SAYS = {
+  keys: ["FLYING THE SHIP", [
+    ["FLY", "hold SPACE (or W) for the engines"],
+    ["STEER", "\u2190 \u2192 (or A D) bank and turn   \u00b7   \u2191 \u2193 climb and dive   \u00b7   Q E rudder"],
+    ["", "or hold the mouse button: the ship follows the pointer"],
+    ["BOOST", "F: four times the engines, the way up to space; F again cuts it"],
+    ["", "or click, then press and hold: boost while held"],
+    ["STOP", "S brakes   \u00b7   R lifts straight up and hovers"],
+    ["GO", "click a world (or T) to lock on   \u00b7   ENTER: the autopilot flies you there   \u00b7   X matches its speed"],
+    ["CRUISE", "C: it flies low over the ground by itself   \u00b7   V for the side view"],
+    ["LIGHTS", "Z, at night"],
+    ["YOURS", "any flying key takes the ship back from cruise or the autopilot"],
+    null,
+    ["ROLLS", "a barrel roll: flick the mouse sideways while it is held, or double tap A or D (\u2190 or \u2192)"]], "H, ANY KEY OR A CLICK CLOSES THIS"],
+  touch: ["FLYING THE SHIP", [
+    ["FLY", "hold anywhere"],
+    ["STEER", "slide the finger"],
+    ["BOOST", "double tap and hold"],
+    ["GO", "tap a world, then AUTOPILOT"],
+    ["CRUISE", "it flies low by itself"],
+    ["LIGHTS", "at night"],
+    null,
+    ["ROLLS", "a barrel roll: flick the finger sideways"]], "TAP TO CLOSE"],
+};
+const cardEl = document.createElement("div");
+cardEl.setAttribute("role", "dialog"); cardEl.setAttribute("aria-label", "The controls");
+cardEl.style.cssText = "position:fixed;left:0;top:0;right:0;bottom:0;z-index:5;display:none;align-items:center;justify-content:center;background:rgba(0,0,0,.42)";
+document.body.appendChild(cardEl);
+let helpOn = false, helpAt = "", helpNew = (() => { try { return !localStorage.getItem("pocket-solar-system-card"); } catch (e) { return true; } })();
+function helpShow(on){
+  if (on === helpOn) return; helpOn = on; cardEl.style.display = on ? "flex" : "none"; if (!on) return;
+  if (helpNew) { helpNew = false; helpAt = ""; try { localStorage.setItem("pocket-solar-system-card", "1"); } catch (e) {} }
+  const [head, rows, foot] = touchy ? CARD_SAYS.touch : CARD_SAYS.keys, box = document.createElement("div"), ink = TEXT.replace("pointer-events:none", "pointer-events:auto");
+  box.style.cssText = "box-sizing:border-box;max-width:calc(100vw - 28px);max-height:calc(100vh - 20px);overflow:auto;padding:18px 24px 14px;border-radius:10px;background:rgba(8,12,28,.9);border:1px solid rgba(255,255,255,.3);" + ink + ";white-space:normal;letter-spacing:.08em;line-height:1.5;color:rgba(255,255,255,.86)";
+  const h = document.createElement("div"); h.textContent = head; h.style.cssText = "font-weight:700;letter-spacing:.2em;color:#fff;margin-bottom:10px"; box.appendChild(h);
+  const grid = document.createElement("div"); grid.style.cssText = "display:grid;grid-template-columns:auto 1fr;column-gap:22px;row-gap:5px"; box.appendChild(grid);
+  let apart = false;
+  for (const row of rows) { if (!row) { apart = true; continue; }
+    const x = document.createElement("div"), y = document.createElement("div"); x.textContent = row[0]; x.style.cssText = "font-weight:700;color:#fff;letter-spacing:.14em"; y.textContent = row[1];
+    if (apart) { x.style.marginTop = y.style.marginTop = "9px"; x.style.paddingTop = y.style.paddingTop = "9px"; x.style.borderTop = y.style.borderTop = "1px solid rgba(255,255,255,.22)"; apart = false; }
+    grid.appendChild(x); grid.appendChild(y); }
+  const f = document.createElement("div"); f.textContent = foot; f.style.cssText = "margin-top:14px;text-align:center;font-size:10px;letter-spacing:.2em;color:rgba(255,255,255,.55)"; box.appendChild(f);
+  cardEl.textContent = ""; cardEl.appendChild(box);
+}
+cardEl.addEventListener("pointerdown", e => { e.preventDefault(); e.stopPropagation(); helpShow(false); });
+const helpChip = document.createElement("div");      // at a desk: the last chip of the row
+helpChip.setAttribute("role", "button"); helpChip.style.cssText = viewBtn.style.cssText; helpChip.style.display = "none"; helpChip.textContent = "?  CONTROLS"; helpChip.title = "? or H: the controls";
+helpChip.addEventListener("pointerdown", e => { e.preventDefault(); e.stopPropagation(); stir(); helpShow(!helpOn); });
+cruiseBar.appendChild(helpChip);
+const helpBtn = document.createElement("div");       // by touch: a ? at the right, level with CRUISE, when the phone is upright; in the left corner at the foot when it is sideways
+helpBtn.setAttribute("role", "button"); helpBtn.setAttribute("aria-label", "The controls");
+helpBtn.style.cssText = "position:fixed;z-index:3;display:none;width:44px;height:44px;box-sizing:border-box;align-items:center;justify-content:center;border:1px solid rgba(255,255,255,.4);border-radius:5px;background:rgba(8,12,28,.5);transition:opacity .8s;" + TEXT.replace("pointer-events:none", "pointer-events:auto") + ";touch-action:none";
+helpBtn.textContent = "?";
+helpBtn.addEventListener("pointerdown", e => { e.preventDefault(); e.stopPropagation(); stir(); helpShow(!helpOn); });
+document.body.appendChild(helpBtn);
+function helpPlace(){                                 // where the ways in to the card stand, and how they look
+  const at = touchy ? (wide ? "L" + Math.max(14, inL) : "R" + padR) + "," + padB + (quiet ? "q" : "") + (helpNew ? "n" : "") : helpNew ? "desk n" : "desk";
+  if (at !== helpAt) { helpAt = at; helpChip.style.display = touchy ? "none" : "block"; const b = helpBtn.style; b.display = touchy ? "flex" : "none"; b.left = touchy && wide ? Math.max(14, inL) + "px" : "auto"; b.right = touchy && !wide ? padR + "px" : "auto"; b.bottom = (wide ? padB : padB + 51) + "px"; b.opacity = quiet ? "0.16" : "1";
+    const e = touchy ? helpBtn : helpChip; e.style.borderColor = helpNew ? "rgba(255,255,255,.75)" : "rgba(255,255,255,.4)"; e.style.background = helpNew ? "rgba(255,255,255,.14)" : touchy ? "rgba(8,12,28,.5)" : "rgba(8,12,28,.45)"; }
+  if (helpNew && !LESS_MOTION) (touchy ? helpBtn : helpChip).style.background = "rgba(255,255,255," + (0.05 + 0.17 * (0.5 - 0.5 * Math.cos(performance.now() / 573))).toFixed(3) + ")";   // (a breath every 3.6 s, with the engines' chip's)
+}
 function promptNow(){
   const now = performance.now(), t2 = TOUCH2 && touchy;
   if (s.boom) return ["", ""];
@@ -7532,7 +7602,7 @@ function readout(){
       cruiseWord.textContent = s.cruise ? "CRUISE" : ""; cruiseWord.style.display = can && s.cruise && !wide ? "block" : "none";
       const disp = wide ? "flex" : "block", two = w => wide ? w.replace(" ", "\n") : w;   // (sideways on a phone each is a button of the right thumb's grid, its two words one over the other)
       cruiseBtn.textContent = (touchy ? "" : "C  ") + (s.cruise ? two("LEAVE CRUISE") : "CRUISE"); cruiseBtn.style.display = can ? disp : "none"; viewBtn.textContent = (touchy ? "" : "V  ") + two(view); viewBtn.style.display = can && s.cruise ? disp : "none";
-      lampBtn.textContent = (touchy ? "" : "L  ") + (s.lamps ? two("LIGHTS OFF") : "LIGHTS"); lampBtn.style.display = lamps ? disp : "none";
+      lampBtn.textContent = (touchy ? "" : "Z  ") + (s.lamps ? two("LIGHTS OFF") : "LIGHTS"); lampBtn.style.display = lamps ? disp : "none";
     }
     if (can || lamps || chip || eng) { const foot = wide ? (TOUCH2 ? padB + (TOUCH_BTN.brake ? 53 : 0) : padB + 106 + (lamps || warpShown ? 53 : 0)) : Math.max(Math.round(innerHeight - dial.getBoundingClientRect().top + 8), touchy ? padUp : 0); if (foot !== cruiseBar.foot) { cruiseBar.foot = foot; cruiseBar.style.bottom = foot + "px"; } }
   }
@@ -7544,6 +7614,7 @@ function readout(){
   if (s.lock !== padLocked) { padLocked = s.lock; padKeys.fwd.textContent = s.lock ? "LOCKED" : "ENGINES"; padKeys.fwd.style.borderColor = s.lock ? "rgba(255,190,110,.95)" : "rgba(255,255,255,.34)"; padKeys.fwd.style.color = s.lock ? "rgba(255,205,140,1)" : "rgba(255,255,255,.8)"; }
   // the hint: whatever key is of use now (see promptNow), if any
   if (s.mode === "manual" || s.mode === "pilot" || s.mode === "cruise") { flown += 0.2; }
+  helpPlace();
   let [id, said] = promptNow();
   if (id && id !== "fly" && id !== "lift") { promptFor[id] = (promptFor[id] || 0) + 0.2; if (promptFor[id] > 24) said = ""; }
   if (quiet) said = "";
