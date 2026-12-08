@@ -6880,8 +6880,12 @@ cv.addEventListener("pointerup", e => {               // a quick tap on a world 
   letGo(e);
 });
 cv.addEventListener("pointercancel", letGo);
-// press-and-hold flies: no text selection, long-press menu or pan on the sky (pinch-zoom still works)
-cv.style.touchAction = "pinch-zoom";
+// press-and-hold flies: no text selection, long-press menu, pan or pinch on the sky. A second finger lands by accident,
+// or on purpose (a button pressed while a thumb flies): it must never zoom the page under the game, and the browser
+// must not take the flying touch away to do it.
+cv.style.touchAction = "none";
+for (const ev of ["gesturestart", "gesturechange", "gestureend"]) addEventListener(ev, e => { if (e.cancelable) e.preventDefault(); });   // (a pinch, where the browser sends it as a gesture of its own)
+addEventListener("touchmove", e => { if (e.touches && e.touches.length > 1 && e.cancelable) e.preventDefault(); }, { passive: false });   // (…and two fingers moving, wherever on the page they went down)
 cv.style.userSelect = cv.style.webkitUserSelect = "none";
 cv.style.webkitTouchCallout = "none";
 cv.addEventListener("contextmenu", e => { if (s.ptr || s.stick) e.preventDefault(); });
