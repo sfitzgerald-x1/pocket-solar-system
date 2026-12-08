@@ -2966,7 +2966,7 @@ const BENT = { edge: [0.66, 0.22, 0.075], core: [0.30, 0.036, 0.016], blue: [0.2
 // done for every point of the picture it gave the same picture, at a millisecond and a half a frame with the Moon
 // filling a large screen.)
 const ECLIPSE = `uniform vec4 u_shSun, u_shBy;   // the sun, and the world that can come before it: where each is from this world's centre, in this world's axes, and its radius (u_shBy.w 0: nowhere near, and nothing is worked out)
-uniform float u_shRed;          // how much of the red light in the full shadow is seen (see moonRed): little while any of this world is still in the sun, all of it when none is
+uniform float u_shRed;          // how much of the red light in the full shadow is seen (see moonRed, redSeen): from afar little while any of this world is still in the sun, all of it when none is; from the world itself all of it
 float sunSeen(vec3 P, out float deep){
   vec3 s = u_shSun.xyz - P, b = u_shBy.xyz - P;
   float rs = asin(u_shSun.w / length(s)), rb = asin(min(u_shBy.w / length(b), 1.0)), d = max(atan(length(cross(s, b)), dot(s, b)), 1e-5);   // how big each looks, and how far apart their centres are, as angles
@@ -5415,13 +5415,23 @@ function moonRed(){
   sunPast(add(moon.pos, far > 1e-4 ? off.map(v => v / far) : norm(cross(ax, MOON_N)), MOON_R), planet);
   return 0.04 + 0.96 * sstep(-0.15, 0.02, eclipseAt.deep);
 }
+// That is the Moon seen from afar. From the Moon itself there is no sunlit Moon beside the eye to drown the red: one
+// stands in the shadow with the ground one looks at, under the ring of light round the Earth, and the red is seen
+// from the moment the sun is gone from that ground to the moment it comes back (the Moon's shader keeps the red off
+// any ground the sun still reaches). So within RED_NEAR[0] of the Moon's middle all of the red is seen; from
+// RED_NEAR[1] off, moonRed's share of it, eased between — and the Earth is farther off than that, where the Moon in
+// eclipse is seen as it always was.
+const RED_NEAR = [60, 160];
+function redSeen(eye){
+  const r = moonRed();
+  return r + (1 - r) * (1 - sstep(RED_NEAR[0], RED_NEAR[1], len(sub(eye, moon.pos))));
+}
 function shipLight(){
-  const held = 1 + (moonRed() - 1) * (1 - sstep(60, 160, len(sub(s.pos, moon.pos))));   // (the ship by the Moon is seen as the Moon is: its red comes up with the Moon's)
   const up = norm(s.pos), toSun = norm(sub(sun.pos, s.pos)), toMoon = norm(sub(moon.pos, s.pos)), sy = dot(up, toSun), my = dot(up, toMoon);
   const e = sy + 0.074, day = sstep(0.04, 0.45, e), dark = sstep(0.03, -0.20, e), moonUp = sstep(0.0, 0.25, my), blend = (p, q, t) => p.map((v, i) => v + (q[i] - v) * t);
   // (a world between: the share of the sun's disc it leaves showing, as the Moon's own shader has it — and in the Earth's shadow, far enough out for it, the red light its air bends in)
   const by = planetAt(s.pos), thick = by && by.airAt ? by.airAt(sub(s.pos, by.pos)) : null, behind = (by ? sunPast(s.pos, by) : 1) * (thick ? thick.sun : 1) * (shade.on && shade.by !== moon && shade.by !== by ? sunPast(s.pos, shade.by) : 1);   // (by one of the other planets, in its sphere: that planet between the ship and the sun; and in its air, if it has air — Venus: what of the sun comes down through it)
-  const past = sunPast(s.pos, moon), clear = sunPast(s.pos, planet), lit = past * clear * behind, red = bentLight(past * Math.pow(1 - clear, 6) * held);
+  const past = sunPast(s.pos, moon), clear = sunPast(s.pos, planet), lit = past * clear * behind, red = bentLight(past * Math.pow(1 - clear, 6));   // (the ship is seen from beside it, in the shadow it is in: all of the red, as the ground under the eye has it)
   const space = shipSpace = 1 - sstep(0.001, 0.06, s.air);
   const lost = (1 - past) * (1 - dark), dim = (1 - lost) * (1 - 0.75 * dark * (1 - shade.moonlit));   // (in the air, as the ground under it has it — see daylight: the Moon before the sun, and the Earth before the sun as the Moon has it)
   const sc = blend(blend(blend([1.75, 0.90, 0.42], [1.55, 1.42, 1.25], day), blend([0.05, 0.07, 0.13], [0.13, 0.16, 0.26], moonUp), dark).map(v => v * dim), [1.65 * (lit + red[0]), 1.56 * (lit + red[1]), 1.44 * (lit + red[2])], space);
@@ -6082,7 +6092,7 @@ const moonKit = {
     if (P.u.tall) gl.uniform1f(P.u.tall, moonTall(len(sub(moon.pos, camPos))));
     if (P.u.shSun) {
       const sunM = into(moon, sub(sun.pos, moon.pos)), earthM = into(moon, sub(planet.pos, moon.pos));
-      gl.uniform1f(P.u.shRed, moonRed()); sunPast(moon.pos, planet);
+      gl.uniform1f(P.u.shRed, redSeen(camPos)); sunPast(moon.pos, planet);
       gl.uniform4f(P.u.shSun, sunM[0], sunM[1], sunM[2], sun.R); gl.uniform4f(P.u.shBy, earthM[0], earthM[1], earthM[2], eclipseAt.apart < eclipseAt.size + eclipseAt.sun + 0.12 ? planet.R : 0);
     }
   },
@@ -6131,7 +6141,7 @@ function drawMoon(){
   // an eclipse of it: the sun and the Earth as the Moon has them, for its shader to find the Earth's shadow by — asked for only while any of the Moon can be in it
   const sunM = into(moon, sub(sun.pos, moon.pos)), earthM = into(moon, sub(planet.pos, moon.pos));
   const inPlanets = shade.on && shade.by !== moon && sunPast(moon.pos, shade.by) < 1 ? shade.by : null;   // (an inner planet's shadow on the Moon, as on the Earth beside it)
-  gl.uniform1f(moonProg.u.shRed, moonRed());
+  gl.uniform1f(moonProg.u.shRed, redSeen(camPos));
   if (moonProg.u.axFace) moon.fx.bind(gl, moonProg, 1, 2, 1 - sstep(40, 150, far));   // its craters (units 1 and 2 are the Earth's ground's, which takes them back each time it is drawn)
   sunPast(moon.pos, planet);
   gl.uniform4f(moonProg.u.shSun, sunM[0], sunM[1], sunM[2], sun.R);
