@@ -1426,14 +1426,20 @@ function buildRocks(c, f){
   c.rocks = gl.createBuffer(); c.rockN = out.length / 11; c.rockS = 44;
   gl.bindBuffer(gl.ARRAY_BUFFER, c.rocks); gl.bufferData(gl.ARRAY_BUFFER, new Float32Array(out), gl.STATIC_DRAW);
 }
+// part: as buildGround's; and where part.ms is given the chunk's plants and its grass are spread too. A call that has
+// taken so many milliseconds stops where it is (in the planting, between two of its spots; before the plants are
+// written out for the GPU; before the grass) and hands the part back, to go on from there at the next call. A fast
+// machine still builds a chunk in one call; a slow one builds it in several short ones.
 function buildChunk(cx, cz, cells, part){
   cells = cells || N;
+  if (part) { part.began = performance.now(); if (part.rest) return part.rest(); }
   const c = buildGround(planet, cx * CH, cz * CH, cells, part), cell = CH / cells;   // (cell: the ground's own cell; CELL and N stay the plants' grid)
   if (c && c === part) return part;                    // (its ground is not all built yet)
   if (!c) return { grid: null };
   const { hts, ds, who, was, W, x0, z0 } = c;
   c.hts = c.ds = c.who = c.was = null;
   if (c.most <= 0.1) return c;
+  const late = () => part && part.ms > 0 && performance.now() - part.began > part.ms;   // (this call has had its time)
   // A spot on the ground as it is drawn: its height (returned), and at.d, at.isle and at.steep (rise over run) there.
   const at = (px, pz) => {
     const fx = (px - x0) / cell + 1, fz = (pz - z0) / cell + 1, ix = Math.min(W - 2, Math.floor(fx)), iz = Math.min(W - 2, Math.floor(fz)), tx = fx - ix, tz = fz - iz, k = iz * W + ix;
@@ -1450,14 +1456,15 @@ function buildChunk(cx, cz, cells, part){
   // Its plants: each is planted as one of its kind's shapes (see MAKERS) — which, and a number of its own under
   // 0.94 (by which it is thinned far off: see PLANT_VS); where; how big; turned which way; how light or dark its
   // leaves; and one thing more (what colour its flowers are, or how much snow lies on it or under it).
-  PLANTS.length = 0;
+  const grown = part ? [] : PLANTS;                    // (a part keeps its own: another chunk may be planted between its calls)
+  grown.length = 0;
   // (a chunk grows one shape of each kind of plant, or two of a kind that has four: all its plants of a kind are then one or two calls to draw; its neighbours grow other shapes)
   const mine = {}, shapeOf = (name, n) => {
     let q = mine[name];
     if (!q) { let h = (Math.imul(cx, 0x27d4eb2d) ^ Math.imul(cz, 0x165667b1)) | 0; for (let i = 0; i < name.length; i++) h = (Math.imul(h, 31) + name.charCodeAt(i)) | 0; h = Math.imul(h ^ (h >>> 15), 0x2c1b3c6d) >>> 0; q = mine[name] = [h % n, n > 3 ? (h % n + 1 + (h >>> 10) % (n - 1)) % n : -1]; }
     return q[1] >= 0 && r() < 0.5 ? q[1] : q[0];
   };
-  const grow = (name, px, y, pz, size, more, turn) => { PLANTS.push(libShape(name, shapeOf(name, MAKERS[name][0])) + 0.94 * r(), px, y, pz, size, turn === undefined ? r() * 6.2832 : turn, r(), more || 0); };
+  const grow = (name, px, y, pz, size, more, turn) => { grown.push(libShape(name, shapeOf(name, MAKERS[name][0])) + 0.94 * r(), px, y, pz, size, turn === undefined ? r() * 6.2832 : turn, r(), more || 0); };
   const bush = (px, y, pz, petal, many, big) => grow(many > 30 ? "shrub34" : many > 22 ? "shrub26" : many > 12 ? "shrub18" : many ? "shrub9" : "shrub", px, y, pz, big, petal);
   const tree = (px, y, pz, size, petal, oak, snow) => grow(oak ? "oak" : petal >= 0 ? "domeF" : "dome", px, y, pz, size, oak ? snow || 0 : Math.max(petal, 0));   // (an oak: how much snow lies where it stands; the others: their flowers' colour)
   // (the real land: how far from the equator this chunk is, and so how high its trees climb and where its snow lies — as the ground's shader has them)
@@ -1477,7 +1484,9 @@ function buildChunk(cx, cz, cells, part){
     const y = at(px, pz); if (!at.isle || !at.isle.real || at.d < 0.10 || at.steep > 0.5 || y - SEA > 220 * EARTH_UP) continue;
     grow("coconut", px, y, pz, 1.2 + 0.5 * h(3));   // (tall palms only: a fan palm's fronds sit at the camera's height)
   }
-  for (let k = 0; k < 640; k++) {
+  let sown = 0;                                        // (how many of its 640 spots have been tried)
+  const sow = () => { for (let k = sown; k < 640; k++) {
+    if (k > sown && !(k & 15) && late()) { sown = k; return false; }
     const px = x0 + r() * CH, pz = z0 + r() * CH, pick = r(), keep = r(), y = at(px, pz), d = at.d, isle = at.isle, steep = at.steep, up = y - SEA;
     if (d < 0.10 || !isle) continue;
     const off = lea ? Math.hypot(px - LEA.x, pz - LEA.z) : 9;
@@ -1572,12 +1581,14 @@ function buildChunk(cx, cz, cells, part){
       else if (drift < 0.62) { if (pick < 0.42) grow("fan", px, y, pz, 1); else if (pick < 0.76) bush(px, y, pz, pick < 0.6 ? 2 : 3, 26, 1); else grow("coconut", px, y, pz, 1); }
       else { if (pick < 0.40) tree(px, y, pz, 1, -1); else if (pick < 0.62) grow("banana", px, y, pz, 1); else if (pick < 0.80) bush(px, y, pz, pick < 0.7 ? 0 : 4, 9, 1); else grow("fan", px, y, pz, 1); }
     }
-  }
+  } return true; };
   // …written twice over. First in the order of their shapes, so that all of one shape are one call to draw (c.shapes:
   // for each shape that grows here, which, where its plants begin, and how many). Then again in the order of
   // their shapes and, within a shape, of the sixty-four blocks of the chunk they stand in (a unit a side): close by,
   // each block's plants are drawn again for as much of their detail as its own distance calls for, and no more
   // (c.blocks: for each shape and block, which, where its plants begin, how many, and the block's middle on the globe).
+  const pack = () => {
+  if (grown !== PLANTS) { PLANTS.length = 0; for (let i = 0; i < grown.length; i++) PLANTS.push(grown[i]); }
   const many = Math.min(PLANTS.length / 8, PLANT_BUF.length / 16);
   if (many) {
     PLANT_ORDER.length = many; for (let i = 0; i < many; i++) PLANT_ORDER[i] = i;
@@ -1604,12 +1615,13 @@ function buildChunk(cx, cz, cells, part){
     c.vegN = many; c.shapes = shapes; c.blocks = blocks;
     c.veg = gl.createBuffer(); gl.bindBuffer(gl.ARRAY_BUFFER, c.veg); gl.bufferData(gl.ARRAY_BUFFER, PLANT_BUF.subarray(0, many * 16), gl.STATIC_DRAW);
   }
+  };
   // Grass: for each cell of the ground (the ground's own cells, so that every blade stands on the ground as it is
   // drawn) that grows any, its corner, its four heights, how thickly grass stands at each of its four corners (0..1:
   // none on the beach, on rock, in a lake; thin under a canopy), and what kind it is. The cells are written in
   // sixty-four blocks, a unit a side, each of which is drawn with as much of the sod as its own distance calls for —
   // in an order that keeps every two-by-two of them together (c.sodGroups), which far enough off are drawn as one.
-  {
+  const turf = () => {
     const V = cells + 1, thickAt = new Float32Array(V * V), lakeAt = new Float32Array(V * V).fill(-1), lp = [0, 0, 0], snowed = new Uint8Array(V * V);
     const lakeOf = (i, j) => {                          // how much of a lake the land cover says a corner of the real ground is, as the ground's shader is given it (asked only round water)
       const v = j * V + i; if (lakeAt[v] >= 0) return lakeAt[v];
@@ -1664,8 +1676,18 @@ function buildChunk(cx, cz, cells, part){
       if (b % 4 === 3 && groups[g + 1]) { onGlobe(planet, groups[g + 9], (groups[g + 7] + groups[g + 8]) / 2, groups[g + 10], mid); groups[g + 2] = mid[0]; groups[g + 3] = mid[1]; groups[g + 4] = mid[2]; groups[g + 5] = Math.hypot(1.42 * per * cell, (groups[g + 8] - groups[g + 7]) / 2) + 0.1; }
     }
     if (n) { c.grassN = n / 16; c.sods = blocks; c.sodGroups = groups; c.rank = (CELL / cell) * (CELL / cell); c.grass = gl.createBuffer(); gl.bindBuffer(gl.ARRAY_BUFFER, c.grass); gl.bufferData(gl.ARRAY_BUFFER, SODS.subarray(0, n), gl.STATIC_DRAW); }
-  }
-  return c;
+  };
+  // The planting, the writing and the grass in turn: a part with a time to keep to stops between them, or in the planting.
+  let stage = 0;
+  const rest = () => {
+    if (stage === 0) { if (!sow()) return part; stage = 1; if (late()) return part; }
+    if (stage === 1) { pack(); stage = 2; if (late()) return part; }
+    turf();
+    if (part) part.rest = part.made = null;
+    return c;
+  };
+  if (part) { part.rest = rest; part.made = c; }       // (made: the chunk so far, whose buffers are let go if it is given up: see tendLand)
+  return late() ? part : rest();
 }
 // Every chunk of every map: the planet's, and the moon's. far: its bare ground, once built (null: open sea);
 // near: its ground with everything on it, while the camera is close. mid: its middle, from its world's centre.
@@ -1708,6 +1730,7 @@ function tendPlanets(){
 // Keep the ground built. The bare ground of the whole system is built once, a few chunks a frame, nearest the
 // camera first, and kept; close to the camera the ground is built again with everything on it, one chunk a frame,
 // and let go when the camera has left.
+const CHUNK_MS = 3;                                    // a chunk's plants and grass: no more of a frame than this, in milliseconds (see buildChunk)
 const NEAR_REACH = 26, FAR_REACH = 72;                // (the real Earth is all ground or shallows: its bare ground is built only this near the camera, and let go further off — beyond, the sea's shader paints the land from the chart)
 let farOrder = null, farAt = 0, nearQueue = [], nearFrom = null, nearAge = 0;
 let camE = [0, 0, 0];                                 // the camera, from the planet's centre, in the planet's own axes
@@ -1749,12 +1772,14 @@ function tendLand(busy){                              // busy: this frame has ha
   if (nearQueue.length && !busy && !due) {
     const p = nearQueue[0];
     if (p.near) nearQueue.shift();
-    else if (fineHere(p)) {                            // An island's chunk, four times the ground: a quarter of its rows a frame, so that no frame carries more
-      busy = tendLand.rich = true;                     // than a plain chunk's work. Till the last of them it is no chunk at all: the piece keeps its place at
-      p.brew = p.brew || { rows: N / 2 + 1 };          // the head of the queue, and is drawn as its far ground, or the sea's picture of it, as any unbuilt piece is.
-      const c = buildChunk(p.x0 / CH, p.z0 / CH, 2 * N, p.brew);
+    else if (p.b === planet) {                         // The Earth's: built through a part (p.brew), over as many frames as it needs. An island's chunk has four
+      busy = tendLand.rich = true;                     // times the ground, and builds a quarter of its rows a frame; a plain one's ground is built at once. Either
+      const fine = fineHere(p);                        // then stops for the frame once CHUNK_MS have gone (see buildChunk): but not while the page is loading,
+      p.brew = p.brew || { rows: fine ? N / 2 + 1 : N + 3 };   // when nothing is seen yet. Till its last call it is no chunk at all: the piece keeps its place at the
+      p.brew.ms = loading ? 0 : CHUNK_MS;              // head of the queue, and is drawn as its far ground, or the sea's picture of it, as any unbuilt piece is.
+      const c = buildChunk(p.x0 / CH, p.z0 / CH, fine ? 2 * N : N, p.brew);
       if (c !== p.brew) { p.brew = null; p.near = c; nearQueue.shift(); if (p.near) p.near.hts = p.near.ds = p.near.who = null; }
-    } else { nearQueue.shift(); busy = tendLand.rich = true; p.near = p.b === planet ? buildChunk(p.x0 / CH, p.z0 / CH) : buildGround(p.b, p.x0, p.z0, N); if (p.near) { if (p.b === moon) buildRocks(p.near, p.f); p.near.hts = p.near.ds = p.near.who = null; } }
+    } else { nearQueue.shift(); busy = tendLand.rich = true; p.near = buildGround(p.b, p.x0, p.z0, N); if (p.near) { if (p.b === moon) buildRocks(p.near, p.f); p.near.hts = p.near.ds = p.near.who = null; } }
   }
   let made = busy ? 9 : 0;                            // (a frame that builds a chunk with everything on it builds nothing else)
   const far0 = performance.now();
@@ -1788,7 +1813,7 @@ function tendLand(busy){                              // busy: this frame has ha
       if (!p.far && !(p.far === null && p.fine)) continue;   // (an island can be too small for its far ground to have found: its chunk is built all the same)
       p.d = awayOf(p);
       if (p.d < NEAR_REACH && !p.near) nearQueue.push(p);
-      else if (p.d > NEAR_REACH + 8 && p.brew) p.brew = null;
+      else if (p.d > NEAR_REACH + 8 && p.brew) { if (p.brew.made) for (const buf of [p.brew.made.grid, p.brew.made.veg, p.brew.made.grass]) if (buf) gl.deleteBuffer(buf); p.brew = null; }
       else if (p.d > NEAR_REACH + 8 && p.near) { for (const buf of [p.near.grid, p.near.veg, p.near.grass, p.near.rocks, p.near.cutBuf]) if (buf) gl.deleteBuffer(buf); p.near = null; }
     }
     nearQueue.sort((p, q) => p.d - q.d);
