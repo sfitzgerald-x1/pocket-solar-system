@@ -64,7 +64,7 @@ const KIND = "built";
 // fx: how much of the rest (the flash, the blast, the flames, the plume, the heat).
 const L = {
   subtle: { far: 0.55, rise: 0.070, fall: 0.60, soft: 0.020, hold: 0.28, punch: 0.06, wide: 0.055, back: 0.20, cut: 0.20, fx: 0.8 },
-  built:  { far: 0.90, rise: 0.050, fall: 0.70, soft: 0.008, hold: 0.46, punch: 0.09, wide: 0.085, back: 0.30, cut: 0.32, fx: 1.0 },
+  built:  { far: 1.15, rise: 0.110, fall: 1.80, soft: 0.008, hold: 0.46, punch: 0.09, wide: 0.085, back: 0.30, cut: 0.32, fx: 1.0 },
   bold:   { far: 1.35, rise: 0.040, fall: 0.80, soft: 0.004, hold: 0.66, punch: 0.12, wide: 0.110, back: 0.40, cut: 0.45, fx: 1.25 },
 }[KIND], K = L.fx;
 // How much there is to see for how much drive: by the drive itself up to all of the autopilot's, and beyond that
@@ -176,7 +176,7 @@ function step(o){
     hm += (mains - hm) * h / (mains > hm ? 2.5 : 5); hq += (brake - hq) * h / (brake > hq ? 2.5 : 5);            // heat: slow to come, slower to go
     const w2 = wantH < hb ? 90 : 30, c2 = wantH < hb ? 10.5 : 9.0;                                               // the camera's held place: out to it over most of a second; back from it quicker, a little past and home
     hv += h * (w2 * (wantH - hb) - c2 * hv); hb += h * hv;
-    ka *= Math.exp(-h / L.fall); kb *= Math.exp(-h / L.rise); na *= Math.exp(-h / FALL_N); nb *= Math.exp(-h / RISE_N);      // the kicks, dying
+    ka *= Math.exp(-h / (mains > 0.10 ? L.fall : 0.45)); kb *= Math.exp(-h / L.rise); na *= Math.exp(-h / FALL_N); nb *= Math.exp(-h / RISE_N);      // the kicks, dying (the leap's long dying is for a drive that burns on: once the main engines' drive is cut it is over in under half a second, so a drive lit for a moment leaps and comes back once, and does not drift out again after it)
     ku += ((ka - kb) / PEAK - (na - nb) / PEAK_N - ku) * (1 - Math.exp(-h / L.soft));
     ch = Math.min(1, ch + h / 1.5);
     { const w = o.aloft === undefined || o.aloft > 0.15 ? 1 : 0; freed += (w - freed) * (1 - Math.exp(-h / (w > freed ? 0.55 : 0.30))); }
@@ -203,7 +203,7 @@ function step(o){
   // And while the ship stands or rolls on the ground the camera is not left behind or held back at all (it eases
   // out over the second after the ship has left the ground): a camera standing further back than its own place
   // there has whatever grows behind the ship between it and the ship.
-  const kFar = u > 0 ? (1 - 0.75 * ground) * freed : 1, kHold = hb > 0 ? (1 - 0.50 * ground) * freed : 1;
+  const kFar = u > 0 ? (1 - 0.15 * ground) * freed : 1, kHold = hb > 0 ? (1 - 0.50 * ground) * freed : 1;
   out.back = ease(L.hold * hb * kHold);
   out.lurch = (ease(L.hold * hb * kHold + L.far * u * kFar) - out.back) * tall;
   out.wide = Math.max(-0.08, Math.min(L.wide * hb + L.punch * u * (u > 0 ? 1 - 0.5 * ground : 1), 0.34));
