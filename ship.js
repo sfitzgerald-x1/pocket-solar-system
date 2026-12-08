@@ -2716,6 +2716,9 @@ vec3 groundShade(vec3 P, vec3 n, vec3 upv, float d, vec4 k, float far){
 vec3 realShade(vec3 P, vec3 n, vec3 upv, float d, float lake, float dist, vec3 mn, float plain){
   vec2 uv = realUv(P.xz);
   float pxw = ${FINE ? "max(length(dFdx(P.xz)), length(dFdy(P.xz)))" : "0.0012 * dist"};   // how much ground a pixel covers there
+#ifdef FAR_LAND
+  if (EDGE > 0.5) pxw = EDGEPX;   // (in the sea's picture of far land, at an edge between two of the six maps: see its main)
+#endif
   float ny = dot(n, upv), steep = 1.0 - ny, v3 = texture2D(u_turf, P.xz * 0.61 + 0.37).r;   // (the finest of the three from the turf's picture: less work than noise, and steady far off)
   vec3 alb = countryAt(P, upv, steep, v3), wood = K_wood;                        // what kind of country it is, and its colour: see COUNTRY_GLSL, which the grass shares
   vec4 e = K_e;
@@ -2847,18 +2850,30 @@ varying vec3 v_P;
 }`;
 const SEA_FS = FS_HEAD + `varying vec3 v_P;
 uniform sampler2D u_map;    // the chart: the planet's six maps side by side
+#define FAR_LAND
+float MAPF, EDGE, EDGEPX;   // which of the six maps mapOf last answered from; and, for the point being drawn: 1 where it and a point beside it are on different maps, and how much of the globe a pixel covers there (see main)
 ` + WORLD + SURFACE + `// Where a place on the globe is in the maps: which face it is on, and where on that face's map.
 vec2 mapOf(vec3 d){
   vec3 a = abs(d); float f; vec2 t;
   if (a.x >= a.y && a.x >= a.z) { if (d.x > 0.0) { f = 0.0; t = vec2(-d.z, d.y) / d.x; } else { f = 1.0; t = vec2(d.z, d.y) / -d.x; } }
   else if (a.y >= a.z)          { if (d.y > 0.0) { f = 2.0; t = vec2(d.x, -d.z) / d.y; } else { f = 3.0; t = vec2(d.x, d.z) / -d.y; } }
   else                          { if (d.z > 0.0) { f = 4.0; t = d.xy / d.z; } else { f = 5.0; t = vec2(-d.x, d.y) / -d.z; } }
+  MAPF = f;
   return vec2((f - 2.5) * ${PITCH.toFixed(1)} + u_R * atan(t.x), u_R * atan(t.y));
 }
 void main(){
   vec3 up = normalize(v_P), P = up * u_R, rel = P - u_eye;
   vec2 x = mapOf(up);
-  vec4 m = texture2D(u_map, vec2(x.x / ${(6 * PITCH).toFixed(1)} + 0.5, x.y / ${(2 * planet.half).toFixed(1)} + 0.5));
+  // (The six maps lie side by side, so across an edge between two faces of the globe a place in the maps jumps from
+  // one map to another, though the globe does not. The graphics card tells how far apart in a picture two neighbouring
+  // points of the screen are by that place, and so do the land's colours below. For the points on either side of an
+  // edge it therefore took the chart's smallest copy, which is all one colour, the sea's, and took a pixel to cover a
+  // whole map, so that every lake was spread over it: a thin dashed line, sea-blue over grey, along all twelve edges
+  // across whatever land lay there, one of them down the middle of Australia, from as high as this chart paints the
+  // land. So those points are known (EDGE), read the chart at its full size as the points beside them do, and are
+  // told how much ground a pixel covers by the globe itself (EDGEPX).)
+  EDGE = 0.0; EDGEPX = 0.0;
+${FINE ? "  EDGE = step(0.5, abs(dFdx(MAPF)) + abs(dFdy(MAPF))); EDGEPX = u_R * max(length(dFdx(up)), length(dFdy(up)));\n" : ""}  vec4 m = texture2D(u_map, vec2(x.x / ${(6 * PITCH).toFixed(1)} + 0.5, x.y / ${(2 * planet.half).toFixed(1)} + 0.5), -16.0 * EDGE);
   float d = m.r * 5.12 - 2.56;
   ECL = sunLeft(P);
   daylight(up);
