@@ -5167,6 +5167,10 @@ function step(dt){
     if (b && !asked && !s.boom) { const d = sub(s.pos, b.pos), base = b.spin ? add(b.vel, cross(b.spin, d), 1) : b.vel; still = len(sub(s.vel, base)) < 0.08; }
     s.parked = still ? s.parked + dt : 0;
     s.lit += ((s.parked > 0.3 ? 0 : 1) - s.lit) * Math.min(1, dt * (s.parked > 0.3 ? 3 : 6));
+    // The main engines are shut down while the retro boosters brake the ship, and while the lift engines carry it
+    // with no thrust asked: their nozzles go dark, and stay dark until thrust is next asked of them.
+    if (want[2] > 0.01 || s.mode === "intro") s.mainsOn = true; else if (want[2] < -0.01 || want[1] > 0.01) s.mainsOn = false;
+    s.mains = s.mains === undefined ? 1 : s.mains + ((s.mainsOn === false ? 0 : 1) - s.mains) * Math.min(1, dt * 4);
     s.aloft = b ? 0 : s.aloft + dt;
   }
   const simDt = s.t - t0;                              // how much time the ship's own motion has just been taken through (whole steps of the physics)
@@ -5343,7 +5347,7 @@ function step(dt){
   trailFar[0] = deepFx ? deepFx.trail : 0;
   const gust = hang > 0 ? windAt(s.pos) : ZERO3;      // (the air the exhaust is left in is going round with the planet)
   if (shift) trailAir.copyWithin(1, 0, TRAIL_N - 1);
-  trailAir[0] = hang;
+  trailAir[0] = AW === planet || AW.kind > 0 ? hang : 0;   // (what air adds to a trail is vapour, and a world with no air to be seen makes none: the Moon and Mercury are flown as the Earth is, and behind a ship there is only what its engines burn)
   for (let e = 0; e < 2; e++) {
     const pts = trailPts[e], vel = trailVel[e], o = toWorld(s.shipAx, [(e ? 0.262 : -0.262) * SCALE, -0.012 * SCALE, -0.875 * SCALE]);
     if (shift) { pts.copyWithin(3, 0, (TRAIL_N - 1) * 3); vel.copyWithin(3, 0, (TRAIL_N - 1) * 3); }
@@ -6629,7 +6633,7 @@ function draw(){
   }
   // engine light: a pilot glow in each main nozzle, bright when it burns
   const glow = 0.92 + 0.08 * Math.sin(s.t * 31);
-  lens(P, glow * (0.30 * s.lit + 1.6 * s.boost) * (deepFx ? deepFx.glow : 1));   // (standing on a world with its engines off: none. Under the deep-space drive: brighter)
+  lens(P, glow * (0.30 * s.lit * (s.mains === undefined ? 1 : s.mains) + 1.6 * s.boost) * (deepFx ? deepFx.glow : 1));   // (standing on a world with its engines off: none. Shut down in flight: none. Under the deep-space drive: brighter)
   place(); bind(meshBuf);
   gl.blendFunc(gl.SRC_ALPHA, gl.ONE);
   gl.drawArrays(gl.TRIANGLES, OPAQUE, GLOWS);
