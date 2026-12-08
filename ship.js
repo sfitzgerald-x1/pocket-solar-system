@@ -7150,7 +7150,7 @@ const CARD_SAYS = {
     ["CRUISE", "it flies low by itself"],
     ["LIGHTS", "at night"],
     null,
-    ["ROLLS", "a barrel roll: flick the finger sideways"]], "TAP TO CLOSE"],
+    ["ROLLS", "flick finger sideways"]], "TAP TO CLOSE"],
 };
 const cardEl = document.createElement("div");
 cardEl.setAttribute("role", "dialog"); cardEl.setAttribute("aria-label", "The controls");
