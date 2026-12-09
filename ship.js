@@ -5292,14 +5292,15 @@ function step(dt){
   }
   }
   // Standing on a world with nothing asked of its engines, they are off: no glow in the nozzles, no wash under it.
-  // (s.lit: 1 running … 0 off. It takes a moment's standing still to count, so a skim or a bounce does not blink
-  // them; and they come up again smoothly when thrust is asked for.)
+  // (s.lit: 1 running … 0 off. They are off from the frame it stands at rest, however it came to stand — put
+  // there, set down, or the page begun again — and they come up again smoothly when thrust is asked for. A skim or
+  // a bounce is not standing: the ship is moving.)
   {
     const b = s.on, asked = want[1] > 0.01 || Math.abs(want[2]) > 0.01 || s.mode === "intro";
     let still = false;
     if (b && !asked && !s.boom) { const d = sub(s.pos, b.pos), base = b.spin ? add(b.vel, cross(b.spin, d), 1) : b.vel; still = len(sub(s.vel, base)) < 0.08; }
     s.parked = still ? s.parked + dt : 0;
-    s.lit += ((s.parked > 0.3 ? 0 : 1) - s.lit) * Math.min(1, dt * (s.parked > 0.3 ? 3 : 6));
+    if (still || (s.stay && !asked)) { s.lit = 0; if (s.stay) s.boost = 0; } else s.lit += (1 - s.lit) * Math.min(1, dt * 6);   // (standing at rest with nothing asked of its engines, it shows no light in its nozzles and blows nothing about: from that frame, however it came to stand. A ship put somewhere to stand is so from its first frame, before it has settled the last hair onto the ground, and whatever its engines were doing where it was)
     // The main engines are shut down while the retro boosters brake the ship, and while the lift engines carry it
     // with no thrust asked: their nozzles go dark, and stay dark until thrust is next asked of them.
     if (want[2] > 0.01 || s.mode === "intro") s.mainsOn = true; else if (want[2] < -0.01 || want[1] > 0.01 || s.parked > 0.3) s.mainsOn = false;   // (and while it is parked: lifted off a cold stand, its main nozzles do not glow for a moment first)
@@ -5487,7 +5488,7 @@ function step(dt){
   trailFar[0] = deepFx ? deepFx.trail : 0;
   const gust = hang > 0 ? windAt(s.pos) : ZERO3;      // (the air the exhaust is left in is going round with the planet)
   if (shift) trailAir.copyWithin(1, 0, TRAIL_N - 1);
-  trailAir[0] = AW === planet || AW.kind > 0 ? hang : 0;   // (what air adds to a trail is vapour, and a world with no air to be seen makes none: the Moon and Mercury are flown as the Earth is, and behind a ship there is only what its engines burn)
+  trailAir[0] = (AW === planet || AW.kind > 0 ? hang : 0) * (s.stay ? 0 : sstep(0.3, 1.2, s.v));   // (what air adds to a trail is vapour, and a world with no air to be seen makes none: the Moon and Mercury are flown as the Earth is, and behind a ship there is only what its engines burn. And it is drawn out of the air by a ship GOING THROUGH it: one that stands, or hangs still on its lift engines, leaves none, where it used to pile up round the nozzles as a pale fan. s.stay: a ship put somewhere to stand is standing from its first frame, whatever speed it was put there with)
   for (let e = 0; e < 2; e++) {
     const pts = trailPts[e], vel = trailVel[e], o = toWorld(s.shipAx, [(e ? 0.262 : -0.262) * SCALE, -0.012 * SCALE, -0.875 * SCALE]);
     if (shift) { pts.copyWithin(3, 0, (TRAIL_N - 1) * 3); vel.copyWithin(3, 0, (TRAIL_N - 1) * 3); }
@@ -8173,6 +8174,7 @@ function atApollo(tries){
   put(add(moon.pos, rel, 1), add(moon.vel, cross(moon.spin, rel), 1), way, from); s.stay = true;   // (standing, moving as the ground there moves: left there till a control is touched)
 }
 if (AT_APOLLO) atApollo();
+sky.pilot.exhaust = () => ({ vapour: trailAir[0], hot: trailHot[0], glow: 0.30 * s.lit * (s.mains === undefined ? 1 : s.mains) + 1.6 * s.boost, blows: 0.55 * s.lit + 0.75 * s.boost });   // (for tests: what the engines are laying behind the ship and showing in its nozzles this frame)
 sky.pilot.worlds = WORLDS; sky.pilot.planets = PLANETS; sky.pilot.planetAt = planetAt; sky.pilot.adoptPlanets = adoptPlanets;   // (for tests: every world, the other planets among them once they have come)
 sky.pilot.shadeOf = b => { const r = shadeOf(b); return r ? { red: r.red, seen: sunPast(b.pos, planet) } : null; };   // (for tests: one of the other planets in the Earth's shadow — how much of the red is seen on it, and the share of the sun seen from its centre)
 sky.pilot.lamp = { glsl: LAMP, tell: lampTell };   // (for the other files' shaders: the lamps' light as GLSL — u_lamp, u_lampTo, lamp(P, n) — and what sets its uniforms)
