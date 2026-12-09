@@ -4887,7 +4887,7 @@ function pilot(dt){
     if (!s.stick) L.stick = null; else if (s.stick !== L.stick) back = true;
     if (back || s.pilot || s.cruise || !FLIES(AW)) s.land = null;
     else {
-      if (s.on) { for (const q in L.down) (s.mute || (s.mute = {}))[q] = true; if (s.ptr && s.ptr === L.ptr) s.ptr = null; s.land = null; s.set = s.t + 2.5; s.stay = true; }   // (down. A key still held from before B goes on meaning nothing until it is let go: the lift key held through a landing does not lift it off again)
+      if (s.on) { for (const q in L.down) (s.mute || (s.mute = {}))[q] = true; if (s.ptr && s.ptr === L.ptr) s.ptr = null; if (s.stick && s.stick === L.stick) s.stick = null; s.land = null; s.set = s.t + 2.5; s.stay = true; }   // (down. A key still held from before B goes on meaning nothing until it is let go: the lift key held through a landing does not lift it off again)
       want[0] = want[1] = want[2] = 0; turn[0] = turn[1] = turn[2] = 0; hands = false; s.matching = false; s.carried = false; s.carry = false; s.idle = 0;
     }
   }
@@ -7467,7 +7467,7 @@ const CARD_SAYS = {
     ["BOOST", "double tap and hold"],
     ["GO", "tap a world, then AUTOPILOT"],
     ["CRUISE", "it flies low by itself"],
-    ["LIGHTS", "at night"], ...(TOUCH_BTN.land ? [["LAND", "it sets the ship down, when it is low"]] : []),
+    ["LIGHTS", "at night"], ...(TOUCH_BTN.land ? [["LAND", "it sets the ship down, from anywhere in a world's air"]] : []),
     null,
     ["ROLLS", "flick finger sideways"]], "TAP TO CLOSE"],
 };
@@ -7976,7 +7976,8 @@ function readout(){
       cruiseBtn.textContent = (touchy ? "" : "C  ") + (s.cruise ? two("LEAVE CRUISE") : "CRUISE"); cruiseBtn.style.display = can ? disp : "none"; viewBtn.textContent = (touchy ? "" : "V  ") + two(view); viewBtn.style.display = can && s.cruise ? disp : "none";
       lampBtn.textContent = (touchy ? "" : "Z  ") + (s.lamps ? two("LIGHTS OFF") : "LIGHTS"); lampBtn.style.display = lamps ? disp : "none";
     }
-    { const land = landOffer(few); if (land !== landBtn.shown || touchy !== landBtn.touchy) { landBtn.shown = land; landBtn.touchy = touchy; landBtn.textContent = touchy ? "LAND" : "B  LAND"; landBtn.style.display = land ? (wide ? "flex" : "block") : "none"; } }
+    { const land = landOffer(few); if (land !== landBtn.shown || touchy !== landBtn.touchy) { landBtn.shown = land; landBtn.touchy = touchy; landBtn.textContent = touchy ? "LAND" : "B  LAND"; landBtn.style.display = land ? (wide ? "flex" : "block") : "none"; }
+      if (landBtn.shown && touchy && !wide) { landBtn.style.marginLeft = "8px"; if (landBtn.offsetLeft <= 9) landBtn.style.marginLeft = "0"; } }   // (its 8 px more than the row's gap is to keep it from the button before it: first on a line of the row — where a narrow phone wraps it at night — there is none before it, and it stands at the row's edge)
     if (can || lamps || chip || eng) { const foot = wide ? (TOUCH2 ? padB + (TOUCH_BTN.brake ? 53 : 0) : padB + 106 + (lamps || warpShown ? 53 : 0)) : Math.max(Math.round(innerHeight - dial.getBoundingClientRect().top + 8), touchy ? padUp : 0); if (foot !== cruiseBar.foot) { cruiseBar.foot = foot; cruiseBar.style.bottom = foot + "px"; } }
   }
   const barUp = cruiseBar.style.display !== "none" && (touchy || innerWidth < 1180) ? (touchy ? (TOUCH2 ? 56 : 44) : 30) : 0;   // (where the hint is on the left, it keeps above the cruise button too)
