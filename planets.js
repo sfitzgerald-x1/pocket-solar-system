@@ -129,6 +129,7 @@ function worlds(F){
       hid: S.cloud ? far => far - R > S.cloud[0] + 0.6 : null,   // (whether none of its ground can be seen from an eye that far from its centre: Venus, from in its cloud or over it — its ground is then not drawn at all)
       vent: S.cloud ? name => ground && b.terra ? ground.ventOf(b, S, name) : undefined : null,   // (one of its volcanoes, by name: where it is — undefined till that is known, null if there is none of that name)
       airAt: S.cloud ? p => ground ? ground.airAt(b, p) : NO_AIR : null,
+      place: key => ground && b.terra ? ground.placeOf(b, S, key) : undefined, nameAt: p => ground && b.terra ? ground.placeAt(b, S, p) : null,   // (its named places: one a visit can begin at; the one a place is over — /planets-ground.js, PLACES)
       land: S.ground ? p => b.solid ? ground.landAt(b, S, p) : 0 : null,   // (null: a world whose ground is not built yet — a smooth ball)
       program(){ return ground ? ground.groundProgram(b, S) : null; },
       paint(gl, G, o, far){ ground.paintGround(gl, G, b, o, far); },
