@@ -3685,7 +3685,7 @@ const STEP = 1 / 120;               // the physics' step, seconds
 const MAIN = 0.9, RETRO = 0.9, LIFT = 2.0;         // what its engines can do, units/s²: the main engines, forward; the retro boosters, back; the lift engines, up
 const FAR_DRIVE = 2, FAR_MOST = 120, FAR_HOLD = 520;   // the autopilot's deep-space drive: how many times their push the main engines and the retro boosters give while the autopilot flies the ship far from every world; the most speed it then makes; and how far from the Earth's centre "far" begins — beyond the Moon's track and its hold, so that nothing flown between the Earth and the Moon ever has it (a planet's own hold is as far for it; and so near the sun, for a leg that ends there)
 // The same drive lit BY HAND (an optional thrust for manual flight: "activating warp
-// drive"): F, or WARP by touch, lights it and cuts it. While it is lit Space and S still say WHEN the engines burn;
+// drive"): F, or WARP by touch, lights it and cuts it. While it is lit Space and Shift still say WHEN the engines burn;
 // the drive says how hard: WARP times their whole push, main engines and retro boosters alike (a hand's engines out
 // of the air give a quarter of their push, so at the default this is eight times what Space gave a moment before).
 // IT MAY BE LIT ANYWHERE (as it was flown in its trial: F lights it anywhere, 4 times push, nothing cuts it but the pilot; trying to
@@ -4040,7 +4040,7 @@ const s = {
   keys: {}, ptr: null, shipAx: null,
   lamps: false,                     // its lamps, on or off (Z): as the visitor leaves them — nothing else switches them, and nothing that flies the ship reads them
   touched: false,                   // whether a hand has ever been on its controls: from then on nothing else flies it (but see AWAY)
-  lock: false,                      // the main engines locked on (Shift + Space)
+  lock: false,                      // the main engines locked on (Space twice)
   idle: 0, away: false,             // how long since any control was touched, seconds; and whether, left alone at the planet, it is flying itself
   stay: false,                      // set down to watch something (an eclipse): left alone there, however long nothing is touched
   seenTop: -9,                      // the highest ground lately seen ahead of a ship that flies itself (over its world's datum)
@@ -6806,11 +6806,11 @@ addEventListener("keydown", e => {
   stir();
   if (e.key === " " && !e.repeat && s.mode !== "intro" && !s.boom) {   // Space twice quickly: the main engines locked on; Space once lets them go
     e.preventDefault(); const now = performance.now();
-    if (now - spaceTap < 320 && !spaceLetGo) { spaceTap = -1e9; s.lock = true; used.engLock++; s.touched = true; s.pilot = null; s.held = false; dialAt = -1; return; }   // (twice quickly: the engines are locked on, and burn with the key let go)
+    if (now - spaceTap < 320 && !spaceLetGo && !s.keys.back && !e.shiftKey) { spaceTap = -1e9; s.lock = true; used.engLock++; s.touched = true; s.pilot = null; s.held = false; dialAt = -1; return; }   // (twice quickly: the engines are locked on, and burn with the key let go. Not with the brake held, and not across a press of it — Space, Shift, Space is not a double tap: see below)
     spaceTap = now; spaceLetGo = s.lock;
     if (s.lock) { s.lock = false; dialAt = -1; }       // (once, with them locked: let go)
   }
-  if (k === "back" && s.lock) { s.lock = false; dialAt = -1; }
+  if (k === "back") { spaceTap = -1e9; if (s.lock) { s.lock = false; dialAt = -1; } }   // (the brake: it lets a lock go, and a tap of the engines' key before it is not the first of two)
   if (k === "lock" && !e.repeat && lockHailed(e.shiftKey)) return;   // (T under a world that is being pointed out: that world)
   if (k === "warp") { if (!e.repeat) warpKey(); return; }   // (F: the drive, lit or cut)
   if (k === "lock" || k === "go" || k === "cruise" || k === "view") {
@@ -7212,7 +7212,7 @@ function promptNow(){
   if (s.keys.fwd && !s.lock && used.engLock < 1 && now - fwdSince > 5000) return ["englock", touchy ? "TAP ENGINES TWICE TO LOCK THEM ON" : "SPACE TWICE  LOCKS THE ENGINES ON"];
   if (flown < 45 && used.steer < 1) return ["steer", touchy ? (wide && STICK !== "0" ? "THE LEFT THUMB STEERS   \u00b7   A FLICK ROLLS" : "HOLD TO STEER   \u00b7   SWIPE TO ROLL") : "ARROWS OR W A S D  BANK AND PITCH   \u00b7   Q E  RUDDER"];
   if (touchy && flown < 45 && used.fwd < 1) return ["burn", t2 ? "HOLD TO FLY" : "ENGINES  DRIVES IT"];   // (with keys the engines' chip says it)
-  if (!touchy && holdSince >= 0 && s.t - holdSince > 12 && used.pitch < 2) return ["height", "UP / DOWN ARROWS  SET THE HEIGHT IT HOLDS"];
+  if (!touchy && holdSince >= 0 && s.t - holdSince > 12 && used.pitch < 2) return ["height", "UP / DOWN ARROWS OR W / S  SET THE HEIGHT IT HOLDS"];
   if (spaceSince >= 0 && s.t - spaceSince > 8 && !s.target && !hailing && used.lock < 1) return ["lockon", touchy ? (t2 ? "TAP A WORLD TO LOCK ON" : "TARGET  LOCKS ON TO A WORLD") : "T  LOCKS ON TO A WORLD"];
   return ["", ""];
 }
@@ -7499,7 +7499,7 @@ function readout(){
   if (hailing) hail.note.textContent = hailing.label + "  \u00b7  " + far(hailing) + "\n" + (touchy ? "TAP" : used.lock < 2 ? "CLICK, OR T," : "CLICK") + " TO LOCK ON";
   const want = !touchy && over && performance.now() - over.t < 6000 && hailing && worldAt(over.x, over.y) === hailing ? "pointer" : "";
   if (cv.style.cursor !== want) cv.style.cursor = want;
-  const in0 = sphere, at = sphere = sphereOf(s.pos), ref = at || planet, doing = s.boom ? "" : s.mode === "pilot" ? (station(s.pilot) ? "AUTOPILOT   \u00b7   TO A STATION BY " + s.pilot.the + meeting() : "AUTOPILOT   \u00b7   " + (s.drive > 1.05 ? DRIVE_SAYS + "   \u00b7   " : "") + "TO ORBIT ROUND " + s.pilot.the) : s.arrived && s.t - s.arrived.t < 20 && sphereOf(s.pos) === s.arrived.b ? (station(s.arrived.b) ? "KEEPING STATION BY " + s.arrived.b.the + "   \u00b7   " + fig(Math.max(len(sub(s.pos, s.arrived.b.pos)) - s.arrived.b.R, 0)) + " OFF" : "IN ORBIT ROUND " + s.arrived.b.the + "   \u00b7   " + fig(len(sub(s.pos, s.arrived.b.pos)) - s.arrived.b.R) + " UP") + "   \u00b7   AUTOPILOT OFF" : s.mode === "cruise" ? "CRUISE   \u00b7   ANY FLYING CONTROL TAKES IT BACK" : s.mode === "away" ? "AUTOPILOT   \u00b7   TOUCH ANY CONTROL TO FLY" : s.matching ? "MATCHING VELOCITY" + (s.target && s.target === at && s.target !== sun && !station(at) && !s.on && s.fair < 0.004 ? "   \u00b7   THIS STOPS IT GOING ROUND " + at.the + ", AND IT WILL FALL" : "") :   /* (matching velocity with the world it is in orbit round stops it going round, and nothing then holds it up: said while X is held, out of that world's air) */ s.warp ? DRIVE_SAYS + (s.warpNear ? "   \u00b7   THIS NEAR " + s.warpNear.the + " IT ONLY BRAKES   \u00b7   " + (touchy ? "BRAKE" : "S") : (touchy ? (s.lock ? "   \u00b7   ENGINES LOCKED" : "") : (s.lock ? "   \u00b7   ENGINES LOCKED" : "") + "   \u00b7   F  CUTS IT"))   /* (by touch the word alone: the longer words ran to a second row) */ : s.warpCut && s.t - s.warpCut.t < 5 ? DRIVE_SAYS + " CUT   \u00b7   " + (s.warpCut.b.of && !s.warpCut.b.mu ? "TOO NEAR " + s.warpCut.b.the : "") : s.lock ? "ENGINES LOCKED   \u00b7   " + (touchy ? "TAP ENGINES" : "SPACE OR SHIFT") + " TO RELEASE" : "";
+  const in0 = sphere, at = sphere = sphereOf(s.pos), ref = at || planet, doing = s.boom ? "" : s.mode === "pilot" ? (station(s.pilot) ? "AUTOPILOT   \u00b7   TO A STATION BY " + s.pilot.the + meeting() : "AUTOPILOT   \u00b7   " + (s.drive > 1.05 ? DRIVE_SAYS + "   \u00b7   " : "") + "TO ORBIT ROUND " + s.pilot.the) : s.arrived && s.t - s.arrived.t < 20 && sphereOf(s.pos) === s.arrived.b ? (station(s.arrived.b) ? "KEEPING STATION BY " + s.arrived.b.the + "   \u00b7   " + fig(Math.max(len(sub(s.pos, s.arrived.b.pos)) - s.arrived.b.R, 0)) + " OFF" : "IN ORBIT ROUND " + s.arrived.b.the + "   \u00b7   " + fig(len(sub(s.pos, s.arrived.b.pos)) - s.arrived.b.R) + " UP") + "   \u00b7   AUTOPILOT OFF" : s.mode === "cruise" ? "CRUISE   \u00b7   ANY FLYING CONTROL TAKES IT BACK" : s.mode === "away" ? "AUTOPILOT   \u00b7   TOUCH ANY CONTROL TO FLY" : s.matching ? "MATCHING VELOCITY" + (s.target && s.target === at && s.target !== sun && !station(at) && !s.on && s.fair < 0.004 ? "   \u00b7   THIS STOPS IT GOING ROUND " + at.the + ", AND IT WILL FALL" : "") :   /* (matching velocity with the world it is in orbit round stops it going round, and nothing then holds it up: said while X is held, out of that world's air) */ s.warp ? DRIVE_SAYS + (s.warpNear ? "   \u00b7   THIS NEAR " + s.warpNear.the + " IT ONLY BRAKES   \u00b7   " + (touchy ? "BRAKE" : "SHIFT") : (touchy ? (s.lock ? "   \u00b7   ENGINES LOCKED" : "") : (s.lock ? "   \u00b7   ENGINES LOCKED" : "") + "   \u00b7   F  CUTS IT"))   /* (by touch the word alone: the longer words ran to a second row) */ : s.warpCut && s.t - s.warpCut.t < 5 ? DRIVE_SAYS + " CUT   \u00b7   " + (s.warpCut.b.of && !s.warpCut.b.mu ? "TOO NEAR " + s.warpCut.b.the : "") : s.lock ? "ENGINES LOCKED   \u00b7   " + (touchy ? "TAP ENGINES" : "SPACE OR SHIFT") + " TO RELEASE" : "";
   let holding = "";
   if (s.hold && s.mode === "manual" && !s.on) { const q = AW === planet ? s.pos : sub(s.pos, AW.pos), rv = AW === planet ? s.vel : sub(s.vel, AW.vel), up = norm(q), vo = dot(rv, up), across = Math.sqrt(Math.max(dot(rv, rv) - vo * vo, 0)); holding = "HOLDING HEIGHT " + fig(s.hold.h) + (across >= Math.sqrt(AW.mu / len(q)) ?   /* (the world it is flying over: its own orbital speed, about its own centre) */ "   \u00b7   ORBITAL SPEED: EASE UP TO CLIMB OUT" : ""); }
   let going = "SPEED " + fig(ref === AW && s.fair > 0 ? s.v : len(sub(s.vel, ref.vel)));   // (in the air: its speed through the air)
