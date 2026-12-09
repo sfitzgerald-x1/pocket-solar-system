@@ -7517,6 +7517,115 @@ let landTap = null;                                  // the last tap on LAND: wh
 landBtn.addEventListener("pointerdown", e => { e.preventDefault(); e.stopPropagation(); stir(); landKey(); landTap = { t: performance.now(), x: e.clientX, y: e.clientY }; });
 landBtn.addEventListener("contextmenu", e => e.preventDefault());
 cruiseBar.appendChild(landBtn);
+// THE HEAD-UP BOX (a trial; at a desk, not by touch). In the middle of the picture, round the ship: four corner
+// brackets; a HORIZON LINE that tilts as the ship banks and rides down as its nose comes up — what a pilot sees
+// of the horizon out of the cockpit, whatever the camera behind the ship is doing — with a pitch ladder every ten
+// degrees (dashed below the horizon); inside its left edge its speed and inside its right its height, as the
+// readout has them;
+// under it its compass heading, or the world it is locked on to and how far; and in its foot two cues, dim until
+// they are so: SPACE ENGINES (burning, or locked on: then the word LOCKED over it) and F BOOST (lit: F lights it
+// and F cuts it).
+// THE TWO CUES ALSO SPEAK UP, ONCE EACH A VISIT. When a pilot's first act is to steer, which takes the ship from the
+// opening and stops its engines (see promptNow's "engoff"), the engines' cue reads ENGINES OFF · HOLD SPACE, bright and
+// pulsing, until the engines are first asked for. And the first time the ship has been out of every world's air for a
+// few seconds in the pilot's own hands with the boost never yet lit, the boost's cue pulses (and says what it is for,
+// where there is room), for twenty seconds at the most.
+// ?hud=0 in the address leaves the whole box out, and the page is as it was without it.
+// LEVEL is the horizon of the world it is at: across the line to that world's middle. Far from every world (from
+// three of the world's radii out to ten) that gives way to the plane the planets go round in.
+// It is drawn in SVG over the picture and under every word, mark and button (they are a layer above it), in the
+// readout's own ink and type; nothing in it takes a pointer. What moves every frame — the horizon and its ladder —
+// is a drawing of its own that is only TURNED AND SLID (a transform of its box, inside a window that clips it), not
+// drawn again: a frame costs the page nothing but that.
+const HUD_ON = !/[?&]hud=0\b/.test(location.search), HUD_NS = "http://www.w3.org/2000/svg", HUD_TYPE = "font:500 11px ui-monospace,SFMono-Regular,Menlo,monospace;letter-spacing:.12em;paint-order:stroke;stroke:rgba(0,0,0,.5);stroke-width:2.5px;stroke-linejoin:round";
+const hud = document.createElement("div");
+hud.setAttribute("aria-hidden", "true");
+hud.style.cssText = "position:fixed;left:50%;top:calc(50% - 8px);width:0;height:0;z-index:1;pointer-events:none;opacity:0;transition:opacity .8s";
+const hudSvg = inside => { const e = document.createElementNS(HUD_NS, "svg"); e.style.cssText = "position:absolute;overflow:visible;pointer-events:none"; (inside || hud).appendChild(e); return e; };
+const hudSize = (e, x, y, w, h) => { e.style.left = x.toFixed(1) + "px"; e.style.top = y.toFixed(1) + "px"; e.style.width = w.toFixed(1) + "px"; e.style.height = h.toFixed(1) + "px"; e.setAttribute("viewBox", [x, y, w, h].map(v => v.toFixed(1)).join(" ")); };
+const hudS = hudSvg(), hudWin = document.createElement("div"); hudWin.style.cssText = "position:absolute;overflow:hidden"; hud.appendChild(hudWin);
+const hudHzS = hudSvg(hudWin); hudHzS.style.willChange = "transform"; hudHzS.style.transformOrigin = "50% 50%";
+const hudNew = (tag, at, inside) => { const e = document.createElementNS(HUD_NS, tag); for (const k in at) e.setAttribute(k, at[k]); (inside || hudS).appendChild(e); return e; };
+const hudBox = hudNew("g", { fill: "none", "stroke-width": "1" });
+// (each line is drawn twice, a dark one under the light one, so that it reads over a bright sky as over space: no
+// shadow filter over the whole picture, which a slow machine pays for every frame)
+const hudPath = (inside, w, dash) => { const at = dash ? { "stroke-dasharray": dash } : {}, under = hudNew("path", Object.assign({ stroke: "rgba(0,0,0,.42)", "stroke-width": String(w + 2) }, at), inside), over = hudNew("path", Object.assign({ "stroke-width": String(w) }, at), inside); return d => { under.setAttribute("d", d); over.setAttribute("d", d); }; };
+const hudFrame = hudPath(hudBox, 1), hudHz = hudNew("g", { fill: "none", "stroke-width": "1" }, hudHzS);
+const hudLine = hudPath(hudHz, 1.4), hudRungs = hudPath(hudHz, 1), hudDash = hudPath(hudHz, 1, "5 4");
+const hudWord = (anchor, inside, faint) => hudNew("text", { "text-anchor": anchor, style: HUD_TYPE, opacity: faint ? ".62" : "1" }, inside || hudBox);
+const hudDeg = []; for (let k = 1; k <= 8; k++) for (const sg of [1, -1]) { const e = hudWord("start", hudHz, true); e.textContent = String(10 * k); hudDeg.push([e, sg * k]); }
+const hudSpdL = hudWord("start", null, true), hudSpd = hudWord("start"), hudAltL = hudWord("end", null, true), hudAlt = hudWord("end"), hudBelow = hudWord("middle"), hudLockW = hudWord("start");
+hudSpdL.textContent = "SPEED"; hudAltL.textContent = "HEIGHT"; hudLockW.textContent = "LOCKED"; hudLockW.setAttribute("opacity", "0");
+// (there is room for it in a window of a desk's size; in a smaller one it is not drawn, and the two chips stay in their row)
+const hudFits = () => HUD_ON && !touchy && innerWidth >= 700 && innerHeight >= 480;
+const hudCue = anchor => { const sv = hudSvg(); sv.style.willChange = "opacity"; const g = hudNew("g", { fill: "none", "stroke-width": "1" }, sv), r = hudNew("rect", { rx: "3" }, g), w = hudWord(anchor, g); return { sv, g, r, w, anchor, says: null, lit: null, hid: false }; };
+const hudEng = hudCue("start"), hudBst = hudCue("end");
+document.body.appendChild(hud);
+hud.on = false; hud.W = 0; hud.H = 0; hud.hw = 0; hud.hh = 0; hud.ppd = 1; hud.ink = ""; hud.at = -1; hud.now = null; hud.locked = false; hud.fresh = false; hud.eo = 0; hud.space = 0; hud.bCall = 0; hud.bFor = -1;   // (space: how long it has been out of every air in the hands of the pilot; bCall: the cue of the boost has not spoken up yet, is doing, has; bFor: since when)
+function hudLay(W, H){
+  const hw = clamp(0.17 * W, 120, 230), hh = Math.min(0.7 * hw, 0.2 * H), c = 14, side = 56, gap = Math.max(22, 0.16 * hw), ppd = hh / 22, r1 = 0.9 * gap, r2 = r1 + 0.13 * hw, f1 = v => v.toFixed(1);   // (side: the strip inside each edge that its numbers have to themselves)
+  hud.W = W; hud.H = H; hud.hw = hw; hud.hh = hh; hud.ppd = ppd;
+  hudSize(hudS, -hw - 12, -hh - 12, 2 * hw + 24, 2 * hh + 48); for (const q of [hudEng, hudBst]) hudSize(q.sv, -hw - 2, hh - 44, 2 * hw + 4, 46);
+  hudFrame(`M${f1(-hw)},${f1(-hh + c)}V${f1(-hh)}H${f1(-hw + c)}M${f1(hw - c)},${f1(-hh)}H${f1(hw)}V${f1(-hh + c)}M${f1(hw)},${f1(hh - c)}V${f1(hh)}H${f1(hw - c)}M${f1(-hw + c)},${f1(hh)}H${f1(-hw)}V${f1(hh - c)}M${f1(-hw + side - 5)},0h5M${f1(hw - side + 5)},0h-5`);
+  // (the window the horizon is seen through: between the two strips; and the horizon's own drawing, a square about the box's middle)
+  const wx = -hw + side, wy = -hh + 10, ext = Math.max(1.75 * hw, 82 * ppd + 12);
+  for (const [k, v] of [["left", wx], ["top", wy], ["width", 2 * hw - 2 * side], ["height", 2 * hh - 36]]) hudWin.style[k] = f1(v) + "px";
+  hudSize(hudHzS, -ext, -ext, 2 * ext, 2 * ext); hudHzS.style.left = f1(-wx - ext) + "px"; hudHzS.style.top = f1(-wy - ext) + "px";
+  hudLine(`M${f1(-1.7 * hw)},0H${f1(-gap)}v5M${f1(1.7 * hw)},0H${f1(gap)}v5`);
+  let solid = "", dash = "";
+  for (let k = 1; k <= 8; k++) { const y = 10 * k * ppd; solid += `M${f1(-r2)},${f1(-y + 4)}v-4H${f1(-r1)}M${f1(r2)},${f1(-y + 4)}v-4H${f1(r1)}`; dash += `M${f1(-r2)},${f1(y)}H${f1(-r1)}M${f1(r2)},${f1(y)}H${f1(r1)}`; }
+  hudRungs(solid); hudDash(dash);
+  for (const [e, k] of hudDeg) { e.setAttribute("x", f1(r2 + 6)); e.setAttribute("y", f1(-10 * k * ppd + 4)); }
+  for (const [e, x, y] of [[hudSpdL, -hw + 9, -5], [hudSpd, -hw + 9, 12], [hudAltL, hw - 9, -5], [hudAlt, hw - 9, 12], [hudBelow, 0, hh + 20], [hudLockW, -hw + 11, hh - 28]]) { e.setAttribute("x", f1(x)); e.setAttribute("y", f1(y)); }
+  hudEng.says = hudBst.says = null;
+}
+function hudSay(q, says, lit){
+  if (says !== q.says) { q.says = says; q.w.textContent = says; const w = 7.92 * says.length + 9, x = q.anchor === "start" ? -hud.hw + 6 : hud.hw - 6 - w;
+    q.w.setAttribute("x", (q.anchor === "start" ? x + 5 : x + w - 4).toFixed(1)); q.w.setAttribute("y", (hud.hh - 10).toFixed(1));
+    q.r.setAttribute("x", x.toFixed(1)); q.r.setAttribute("y", (hud.hh - 22).toFixed(1)); q.r.setAttribute("width", w.toFixed(1)); q.r.setAttribute("height", "17"); }
+  // (lit: "" dim, "lit" so, "call" speaking up: brighter, a heavier edge, and pulsing — see hudDraw)
+  if (lit !== q.lit) { q.lit = lit; q.g.setAttribute("opacity", lit || (q === hudEng && hud.fresh) ? "1" : ".5"); q.g.setAttribute("stroke-width", lit === "call" ? "1.6" : "1"); q.r.setAttribute("fill", lit === "call" ? "rgba(255,255,255,.36)" : lit ? "rgba(255,255,255,.26)" : "rgba(8,12,28,.3)"); if (lit !== "call") q.sv.style.opacity = "1"; }
+}
+const hudRoom = (a, b) => 7.92 * (a.length + b.length) + 18 + 14 <= 2 * hud.hw - 12;   // (the two cues side by side in the box's foot, with a gap)
+function hudDraw(){
+  const want = hudFits() && s.mode !== "intro" && !s.boom && !veilOn && !placing && !helpOn;
+  if (want !== hud.on) { hud.on = want; hud.style.opacity = want ? "1" : "0"; }
+  if (!want) return;
+  if (innerWidth !== hud.W || innerHeight !== hud.H) hudLay(innerWidth, innerHeight);
+  const ink = murk ? "rgba(255,255,255,.95)" : "rgba(255,255,255,.66)";
+  if (ink !== hud.ink) { hud.ink = ink; for (const g of [hudBox, hudHz, hudEng.g, hudBst.g]) g.setAttribute("stroke", ink); for (const e of [hudSpdL, hudSpd, hudAltL, hudAlt, hudBelow, hudLockW, hudEng.w, hudBst.w].concat(hudDeg.map(q => q[0]))) e.setAttribute("fill", murk ? "rgba(255,255,255,1)" : INK); }
+  // level: the horizon of the world it is at; far from every world, the plane the planets go round in
+  const at = sphereOf(s.pos) || planet, d = sub(s.pos, at.pos), r = len(d), out = sstep(3 * at.R, 10 * at.R, r - at.R);
+  let up = d.map(v => v / r);
+  if (out > 0) { const e = dot(up, ECLIPTIC) < 0 ? -1 : 1; up = norm(add(up.map(v => v * (1 - out)), ECLIPTIC, e * out)); }
+  const A = s.ax, bank = Math.atan2(dot(A[0], up), dot(A[1], up)), pitch = Math.asin(clamp(dot(A[2], up), -1, 1));
+  hudHzS.style.transform = "rotate(" + (bank * 57.29578).toFixed(2) + "deg) translate(0," + (pitch * 57.29578 * hud.ppd).toFixed(2) + "px)";
+  // (until the engines have once been tried their cue breathes, as their chip did in the row: it is where to begin)
+  const fresh = !engTried && !hudEng.lit && hudEng.says !== null;
+  if (fresh !== hud.fresh) { hud.fresh = fresh; hudEng.lit = null; if (!fresh) hudEng.sv.style.opacity = "1"; }
+  if (fresh && hudEng.lit !== "call") hudEng.sv.style.opacity = LESS_MOTION ? ".85" : (0.55 + 0.42 * (0.5 - 0.5 * Math.cos(performance.now() / 573))).toFixed(2);
+  for (const q of [hudEng, hudBst]) if (q.lit === "call") q.sv.style.opacity = LESS_MOTION ? "1" : (0.62 + 0.38 * (0.5 + 0.5 * Math.cos(performance.now() / 150))).toFixed(2);   // (speaking up: about once a second)
+  if (engOff !== hud.eo) { hud.eo = engOff; hud.at = -1; }   // (the engines' cue speaks up, and stops, on the frame, not at the words' next beat)
+  if (s.t - hud.at < 0.2 && hud.at <= s.t) return;      // (the words, five times a second, as the readout's)
+  hud.at = s.t;
+  const ref = at, speed = ref === AW && s.fair > 0 ? s.v : len(sub(s.vel, ref.vel));
+  const high = Math.max(at === sun ? r - sun.R : r - (r < at.R + at.top + 0.5 ? standR(at, d) : groundR(at, d)) - REST, 0);
+  hudSpd.textContent = fig(speed); hudAlt.textContent = fig(high);
+  let below = "", hdg = null;
+  if (s.target) below = "\u25B8 " + s.target.label + "  " + fig(Math.max(len(sub(s.target.pos, s.pos)) - s.target.R, 0));
+  else if (out < 0.5) { const pole = at === planet ? POLE : at.ax && at.ax !== WORLD_AX ? at.ax[1] : [0, 1, 0], nh = sub(pole, up.map(v => v * dot(pole, up))), fh = sub(A[2], up.map(v => v * dot(A[2], up)));
+    if (len(nh) > 0.05 && len(fh) > 0.05) { const north = norm(nh), east = cross(up, north); hdg = (Math.round(Math.atan2(dot(fh, east), dot(fh, north)) * 57.29578) + 360) % 360; below = "HEADING " + String(hdg).padStart(3, "0"); } }
+  hudBelow.textContent = below;
+  const burning = s.thr > 0.05 || (!!s.keys.fwd && !s.keys.back), boost = !!s.warp || s.drive > 1.05;
+  let eSays = "SPACE  ENGINES", eLook = burning || s.lock ? "lit" : "", bSays = "F  " + DRIVE_SAYS + (s.warp ? "  ON" : ""), bLook = boost ? "lit" : "", bHid = false;
+  hud.space = s.mode === "manual" && !s.on && s.fair < 0.02 ? hud.space + 0.2 : 0;
+  if (hud.bCall < 2) { if (used.warp > 0 || (hud.bFor >= 0 && s.t - hud.bFor > 20)) hud.bCall = 2; else if (hud.space > 4 && !s.warp && !s.pilot && !warpOut()) { hud.bCall = 1; if (hud.bFor < 0) hud.bFor = s.t; bLook = "call"; if (hudRoom(eSays, bSays + "  TO TRAVEL")) bSays += "  TO TRAVEL"; } }
+  if (engOff === 1 && !burning && !s.lock) { eSays = "ENGINES OFF  \u00b7  HOLD SPACE"; eLook = "call"; bHid = !hudRoom(eSays, bSays); }   // (in a narrow box the boost's cue gives it the foot for those seconds)
+  if (bHid !== hudBst.hid) { hudBst.hid = bHid; hudBst.sv.style.visibility = bHid ? "hidden" : "visible"; }
+  hudSay(hudEng, eSays, eLook); if (!!s.lock !== hud.locked) { hud.locked = !!s.lock; hudLockW.setAttribute("opacity", s.lock ? "1" : "0"); }
+  hudSay(hudBst, bSays, bLook);
+  hud.now = { bank: bank * 57.29578, pitch: pitch * 57.29578, level: at.name || "", far: out, speed, high, heading: hdg, below, engines: hudEng.says + (s.lock ? " (LOCKED over it)" : ""), enginesLit: hudEng.lit || "dim", boost: bHid ? "(not shown: no room in the foot)" : hudBst.says, boostLit: hudBst.lit || "dim", turn: hudHzS.style.transform };
+}
 let landSince = -1, landNear = false;
 function landOffer(few){
   let ok = false;
@@ -7820,7 +7929,7 @@ let veilOn = LINKED;
 onReset = () => { restartN++; leftGround = false; flown = 0; dialOn = false; dial.style.opacity = "0"; dial.style.color = INK; cueUntil = -1; sphere = planet; lock(null); dialAt = -1; hintShown = -1; };
 function readout(){
   if (groundWait && (groundIn() || performance.now() - stoodAt > 3000)) groundWait = false;   // (put standing at the start after a wreck: the picture comes back when the ground round it, and what grows there, is built — three seconds at the most)
-  warpButton(); stickRing(); touchFew();
+  warpButton(); stickRing(); touchFew(); hudDraw();
   if (placing && !loading) {                           // (a link's page: see `placing`)
     if (placeFrom < 0) placeFrom = performance.now();
     placeTicks++;
@@ -7977,11 +8086,11 @@ function readout(){
     const few = TOUCH2 && touchy, can = s.mode !== "intro" && !s.boom && (s.cruise || !!at) && (!few || TOUCH_BTN.cruise), view = cruiseView === "side" ? "CHASE VIEW" : "SIDE VIEW";
     const lamps = !s.boom && lampOffer(at) && (!few || TOUCH_BTN.lamps);       // (the lamps' button: with the cruise's, or by itself where those are not offered — before the controls are first taken, at night)
     if (s.keys.fwd) engTried = true;
-    const chip = !touchy && !!warpChip.look, eng = touchy ? "" : s.keys.fwd || s.lock ? "lit" : engTried ? "may" : "new", key = (!can ? "" : s.cruise ? "on " + view : "off") + (lamps ? (s.lamps ? " lit" : " dark") : "") + (touchy ? "t" : "k") + (chip ? "w" : "") + eng;
+    const chip = !touchy && !!warpChip.look, eng = touchy ? "" : s.keys.fwd || s.lock ? "lit" : engTried ? "may" : "new", key = (!can ? "" : s.cruise ? "on " + view : "off") + (lamps ? (s.lamps ? " lit" : " dark") : "") + (touchy ? "t" : "k") + (chip ? "w" : "") + eng + (hudFits() ? "h" : "");
     if (eng === "new" && !LESS_MOTION) engChip.style.background = "rgba(255,255,255," + (0.05 + 0.17 * (0.5 - 0.5 * Math.cos(performance.now() / 573))).toFixed(3) + ")";   // (a breath every 3.6 s)
     if (key !== cruiseShown) {
-      cruiseShown = key; cruiseBar.style.display = can || lamps || chip || eng ? "flex" : "none"; warpChip.style.display = chip ? "block" : "none";
-      engChip.style.display = eng ? "block" : "none"; engChip.style.background = eng === "lit" ? "rgba(255,255,255,.24)" : eng === "new" ? "rgba(255,255,255,.14)" : "rgba(8,12,28,.45)"; engChip.style.borderColor = eng === "new" ? "rgba(255,255,255,.75)" : "rgba(255,255,255,.4)";
+      cruiseShown = key; cruiseBar.style.display = can || lamps || chip || eng ? "flex" : "none"; warpChip.style.display = chip && !hudFits() ? "block" : "none";
+      engChip.style.display = eng && !hudFits() ? "block" : "none"; engChip.style.background = eng === "lit" ? "rgba(255,255,255,.24)" : eng === "new" ? "rgba(255,255,255,.14)" : "rgba(8,12,28,.45)"; engChip.style.borderColor = eng === "new" ? "rgba(255,255,255,.75)" : "rgba(255,255,255,.4)";
       cruiseWord.textContent = s.cruise ? "CRUISE" : ""; cruiseWord.style.display = can && s.cruise && !wide ? "block" : "none";
       const disp = wide ? "flex" : "block", two = w => wide ? w.replace(" ", "\n") : w;   // (sideways on a phone each is a button of the right thumb's grid, its two words one over the other)
       cruiseBtn.textContent = (touchy ? "" : "C  ") + (s.cruise ? two("LEAVE CRUISE") : "CRUISE"); cruiseBtn.style.display = can ? disp : "none"; viewBtn.textContent = (touchy ? "" : "V  ") + two(view); viewBtn.style.display = can && s.cruise ? disp : "none";
@@ -8436,6 +8545,7 @@ function atApollo(tries){
 }
 if (AT_APOLLO) atApollo();
 sky.pilot.exhaust = () => ({ vapour: trailAir[0], hot: trailHot[0], glow: 0.30 * s.lit * (s.mains === undefined ? 1 : s.mains) + 1.6 * s.boost, blows: 0.55 * s.lit + 0.75 * s.boost });   // (for tests: what the engines are laying behind the ship and showing in its nozzles this frame)
+sky.pilot.hud = () => hud.on ? hud.now : null;   // (for tests: what the head-up box is showing)
 sky.pilot.land = landKey; sky.pilot.landOffer = few => landOffer(!!few);   // (for tests: B, and whether its chip, or by touch its button, would be shown)
 sky.pilot.worlds = WORLDS; sky.pilot.planets = PLANETS; sky.pilot.planetAt = planetAt; sky.pilot.adoptPlanets = adoptPlanets;   // (for tests: every world, the other planets among them once they have come)
 sky.pilot.shadeOf = b => { const r = shadeOf(b); return r ? { red: r.red, seen: sunPast(b.pos, planet) } : null; };   // (for tests: one of the other planets in the Earth's shadow — how much of the red is seen on it, and the share of the sun seen from its centre)
