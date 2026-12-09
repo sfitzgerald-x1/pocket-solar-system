@@ -7366,7 +7366,7 @@ function warpButton(){ driveCueSay(); const on = touchy && !TOUCH2   /* (with th
 const titleEl = document.createElement("div");
 titleEl.setAttribute("aria-hidden", "true");
 titleEl.style.cssText = "position:fixed;left:22px;top:96px;z-index:2;opacity:1;transition:opacity 1.6s;" + TEXT;
-titleEl.innerHTML = '<div style="font-size:13px;letter-spacing:.3em;color:rgba(255,255,255,.92)">POCKET SOLAR SYSTEM</div><div style="font-size:9px;letter-spacing:.24em;color:rgba(255,255,255,.6)">INSPIRED BY OUTER WILDS</div><div style="font-size:9px;letter-spacing:.24em;color:rgba(255,255,255,.6);margin-top:9px"></div>';
+titleEl.innerHTML = '<div style="font-size:13px;letter-spacing:.3em;color:rgba(255,255,255,.92)">POCKET SOLAR SYSTEM</div><div style="font-size:9px;letter-spacing:.24em;color:rgba(255,255,255,.6);margin-top:9px"></div>';
 document.body.appendChild(titleEl);
 // A LINE OF THE PAGE'S. The page that holds the game may hand it one short line to show (sky.pilot.note, a string;
 // nothing, or an empty one, shows nothing). The game does not know what it says: it only lays it out, in the
