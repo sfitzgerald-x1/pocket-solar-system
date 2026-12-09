@@ -7871,9 +7871,36 @@ function put(pos, vel, nose, top){
 // ?eclipse=mars: the ship is put before Mars, on the side the sun and the Earth are but a little to one side of the
 // line to them (out of the Earth's shadow itself), six of its radii off and at rest beside it, a little short of the
 // time Mars goes into the Earth's shadow: to watch it darken and turn red.
+// A PAGE OPENED BY A LINK BEGINS AGAIN WHERE THE LINK PUT IT. A link's placing says so as it is about to put the
+// ship (keepLink): from then on, whenever the page begins again (the ship destroyed, before the visitor or while
+// the page was hidden) the same placing is run again after the page's own beginning, and the ship is where the link
+// put it, standing or flying as the link left it. (Some of them always did so for themselves: ?at=moon, ?at=sun,
+// the other planets, Mars's moons, a volcano.) A place's hour is found again as it was found the first time: the
+// clock is put on to when the sun next stands so over it. A TIMED SIGHT (an eclipse, a transit) is seen again from
+// its start and from the same place: the clock is put on by whole rounds of what times it (the Moon's month; the
+// planet's round against the Earth) to its next coming, and the Earth is turned back by as much as it turns in
+// that time, so that the sun, the Moon and the ground stand as they did when the link first put the ship there.
+// The clock is never put back. And should the place itself destroy the ship, again and again within moments of its
+// being put there and with no control touched, the page begins the next time as a plain page does, and not there
+// for ever.
+let sightLate = 0, linkPutAt = -1e9, linkPutReal = 0, linkQuick = 0;   // how much later than its first time a timed sight now is (seconds); when the page last began again at its link's place (its clock, and the visitor's), and how many times running the ship was then destroyed within moments, untouched
+const linkKept = new Set();
+function keepLink(go, round){
+  if (linkKept.has(go)) return;
+  linkKept.add(go);
+  const t0 = s.t, e0 = earthAt, was = onReset;
+  onReset = () => {
+    if (was) was();
+    linkQuick = s.t - linkPutAt < 20 && woke < linkPutReal ? linkQuick + 1 : 0;
+    if (linkQuick >= 2) return;                        // (the place is destroying it: the plain beginning this time)
+    if (round) { sightLate = Math.max(0, Math.ceil((s.t - t0) / round)) * round; s.t = t0 + sightLate; earthAt = e0 - EARTH_W * sightLate; setMoon(s.t); }
+    go(); linkPutAt = s.t; linkPutReal = performance.now();
+  };
+}
 if (WATCH2) { const go = () => {
   const b = PLANETS.find(p => p.name === WATCH2);
   if (!real || (typeof loading !== "undefined" && loading) || !b) return setTimeout(go, 100);
+  keepLink(go, 6.283185307 / Math.abs(b.rate));
   if (WATCH2 === "mars") {
     const mid = b.lineUp(s.t + 120); s.t = mid - 95; setMoon(s.t);
     const toE = norm(sub(planet.pos, b.pos)), side = norm(cross(b.north, toE)), from = norm(add(toE.map(v => v * 0.9), side, 0.44)), at = add(b.pos, from, 6 * b.R);
@@ -7883,6 +7910,8 @@ if (WATCH2) { const go = () => {
   const EVENT_UP = 0.38, high0 = Math.sin(EVENT_UP), round = 6.283185307 / Math.abs(b.rate);
   const under = t => { setMoon(t); const d = norm(sub(b.pos, sun.pos)), q = dot(b.pos, d), in2 = q * q - dot(b.pos, b.pos) + PLANET_R * PLANET_R; return in2 < 0 ? null : add(b.pos, d, -q - Math.sqrt(in2)); };   // where its shadow's axis meets the Earth at a time, if it does (the worlds are set to that time: and to the time chosen, below)
   let best = null; const now = s.t;
+  if (go.kept) { let j = 0; while (j < 14 && shadeOwner(go.kept.mid + sightLate, false) !== b) { j++; sightLate += round; earthAt -= EARTH_W * round; }   // (seen again after a restart: the same line-up come round again, from the same place; a coming that meets a pass of the Moon's shadow is let go by, and the Earth turned back for the one after)
+    if (j < 14) best = { shut: 0, when: go.kept.when + sightLate, place: go.kept.place, ahead: go.kept.ahead, mid: go.kept.mid + sightLate }; }
   for (let k = 0; k < 14 && !(best && best.shut < 0.035); k++) for (const side of [-1, 1]) {
     const mid = b.lineUp(now + 120) + k * round; let near = 0, far = 0;
     if (shadeOwner(mid, false) !== b) continue;       // (a line-up that meets a pass of the Moon's shadow goes without its own: not that one — see shadeOwner)
@@ -7897,15 +7926,17 @@ if (WATCH2) { const go = () => {
     }
     const ahead = into(planet, flat); setMoon(when - 12);
     const was = outof(planet, place), morning = dot(was, norm(sub(sun.pos, was.map(v => v * PLANET_R)))) < high0;   // (was the sun lower there a little earlier? then it is morning there)
-    if (!best || shut + (morning ? 1 : 0) < best.shut) best = { shut: shut + (morning ? 1 : 0), when, place, ahead };
+    if (!best || shut + (morning ? 1 : 0) < best.shut) best = { shut: shut + (morning ? 1 : 0), when, place, ahead, mid };
   }
   if (!best) { setMoon(now); return; }
+  if (!go.kept) go.kept = { when: best.when, place: best.place, ahead: best.ahead, mid: best.mid };
   s.t = best.when - (WATCH2 === "venus" ? 40 : 16); setMoon(s.t);
   const up = outof(planet, best.place), nose = outof(planet, best.ahead), at = up.map(v => v * (groundR(planet, up) + REST));
   put(at, [0, 0, 0], nose, up); s.stay = true;
 }; go(); }
 if (WATCH === "moon") { const go = () => {
   if (!real || (typeof loading !== "undefined" && loading)) return setTimeout(go, 100);
+  keepLink(go, 6.283185307 / MOON_W);
   const e = norm(moon.pos).map(v => -v), t = norm(cross(e, MOON_N)), q = cross(e, t), high = u => groundR(moon, norm(u)), was = u => { const p = into(moon, norm(u)); return groundR(moon, norm(u)) + terra.moon.height(p[0], p[1], -p[2]) * (MOON_WAS - MOON_TALL) * MOON_R / 1737400; }; let up = t, least = 1e9;   // (was: the ground with its measured part as tall as it stood at MOON_WAS, by which the smoothest place is chosen: the same place whatever MOON_TALL is, so the eclipse is watched from where it always was)
   for (let k = 0; k < 48; k++) { const a = k * 0.1309, u = norm(add(add(t.map(v => v * Math.cos(a)), q, Math.sin(a)), e, 0.25)), g = was(u), rough = Math.abs(was(add(u, t, 0.03)) - g) + Math.abs(was(add(u, q, 0.03)) - g) + Math.abs(was(add(u, e, 0.03)) - g) + Math.abs(was(add(u, e, -0.03)) - g); if (rough < least) { least = rough; up = u; } }
   const at = add(moon.pos, up, high(up) + REST); put(at, add(moon.vel, cross(moon.spin, sub(at, moon.pos)), 1), norm(add(e, up, -dot(e, up))), up); s.stay = true;   // (stood there to watch: left standing till a control is touched — the Moon flies low as the Earth does now, and a ship left standing on such a world is otherwise taken up again)
@@ -7929,10 +7960,11 @@ if (WATCH === "moon") { const go = () => {
 const CORONA_UP = 0.25;
 if (WATCH === "sun" || WATCH === "corona") { const go = () => {
   if (!real || (typeof loading !== "undefined" && loading)) return setTimeout(go, 100);
+  keepLink(go, 6.283185307 / MOON_W);
   // (Nothing of the moon is built for this: in the Earth's sky it is its whole coarse ball, as on every page — see
   // buildCoarse and tendLand — and what an eclipse of the sun shows of it is its night side, a black disc.)
   if (WATCH === "corona") {
-    const round = 6.283185307 / MOON_W, noon = (1.570796 - MOON_AT) / MOON_W, high0 = Math.sin(CORONA_UP);
+    const round = 6.283185307 / MOON_W, noon = (1.570796 - MOON_AT) / MOON_W + sightLate, high0 = Math.sin(CORONA_UP);   // (sightLate: seen again after a restart, it is the eclipse then coming)
     const under = t => { setMoon(t); const d = norm(sub(moon.pos, sun.pos)), b = dot(moon.pos, d); return add(moon.pos, d, -b - Math.sqrt(b * b - dot(moon.pos, moon.pos) + PLANET_R * PLANET_R)); };   // where the shadow's axis meets the Earth at a time (the worlds are set to that time: and to the time chosen, below)
     let best = null;
     for (let k = 0; k < 8 && !(best && best.shut < 0.035); k++) for (const side of [-1, 1]) {   // this eclipse and the seven after it, each in its morning and its evening: the first with a clear view of the sun
@@ -7951,7 +7983,7 @@ if (WATCH === "sun" || WATCH === "corona") { const go = () => {
     put(at, [0, 0, 0], nose, up); s.stay = true;      // (at rest in the air there, which is at rest on the ground. stay: it is not to be taken and flown on for being left alone, as a ship left in the air is)
     return;
   }
-  const H = 3, V = 4.7, mid = (1.570796 - MOON_AT) / MOON_W, r = PLANET_R + H;
+  const H = 3, V = 4.7, mid = (1.570796 - MOON_AT) / MOON_W + sightLate, r = PLANET_R + H;
   const spot = t => {                                 // where the shadow's axis meets that height at a time
     const a = MOON_AT + MOON_W * t, m = add(MOON_E1.map(x => x * moon.far * Math.cos(a)), MOON_E2, moon.far * Math.sin(a)), d = norm(sub(m, sun.pos)), b = dot(m, d);
     return add(m, d, -b - Math.sqrt(b * b - dot(m, m) + r * r));
@@ -8043,6 +8075,7 @@ if (/[?&]at=moon\b/.test(location.search)) {
     if (loading || fxOk === null) return void setTimeout(go, 150);
     let v = null; try { v = fxOk && window.earthFx.start(at, into(planet, norm(sun.pos)), q.get(at)); } catch (e) {}
     if (!v) return;
+    keepLink(go, 0);
     if (v.turn) { earthAt += v.turn; setMoon(s.t); }
     if (v.stand) {                                   // (stood on the ground there — or set down on the sea — at rest, its nose where it is told: and left there until a control is touched)
       const up = norm(outof(planet, v.pos)); put(up.map(x => x * (groundR(planet, up) + REST)), [0, 0, 0], outof(planet, v.nose), up); s.stay = true;
@@ -8152,7 +8185,7 @@ function atPlanet(again){
   if (b.wake) b.wake();
   if (placing && ((AT_VENT && b.vent) || (AT_ROVER && !again) || (AT_PLACE && b.place))) placeMore = true;   // (the page's picture waits for that — see `placing`)
   if (AT_VENT && b.vent) atVent(b);                   // (…and again whenever the page begins again: it was taken once only, and anything that put the ship elsewhere afterwards undid it)
-  if (AT_ROVER && !again) atRover(b);
+  if (AT_ROVER) atRover(b);                           // (…and so with a rover: beside it again whenever the page begins again)
   if (AT_PLACE && b.place) atPlace(b);                // (as atVent: again whenever the page begins again)
   if (!again) { const was = onReset; onReset = () => { if (was) was(); atPlanet(true); }; }
 }
@@ -8168,6 +8201,7 @@ function atApollo(tries){
   const v = moon.site ? moon.site(AT_APOLLO) : undefined;
   if (v === undefined) return again();                 // (the file has not come yet)
   if (!v) return;
+  keepLink(atApollo, 0);
   const want = Math.sin(v.sun * Math.PI / 180), round = 2 * Math.PI / MOON_W;
   const high = t => { setMoon(t); return dot(norm(outof(moon, v.at)), norm(sub(sun.pos, moon.pos))); };
   let best = s.t, most = -9;                           // the sun that high over it, and climbing: the nearest such time ahead, within one round of the Moon — found coarsely, then finely
