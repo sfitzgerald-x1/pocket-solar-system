@@ -7065,7 +7065,19 @@ function engage(){
   if (s.pilot === s.target) { s.pilot = null; s.held = false; return; }   // Enter again: hand it back
   s.pilot = s.target; s.held = false; s.barrel = null; s.arrived = null; if (s.cruise) setCruise(false);
 }
-let spaceTap = -1e9, spaceLetGo = false;             // when the engines' key last went down, for its double tap; and whether that press let a lock go
+let spaceTap = -1e9, spaceLetGo = false;
+// THE CARD OF CONTROLS IS NOT A CONTROL. Opening it, reading it and closing it leave the flight as it was: the
+// autopilot, the cruise, a landing, the boost, the engines' lock, the game's own flight, a ship left standing.
+// The key that closes it is used up in closing it (shut: until it is let go). And "?" is typed with Shift, which
+// is the brake and goes down first. In the pilot's own hands the brake acts on the frame, as it always did, and
+// a "?" that follows only lets it go again (and sets back a lock it let go). While something else has the ship
+// (the autopilot, the cruise, a landing, the game's own flight, a ship left standing), where the brake's work is
+// to take the ship back, Shift waits BACK_WAIT to see whether it is the Shift of a "?": taken back that much
+// later, or when Shift is let go if that is sooner, or not at all if the "?" comes.
+const shut = {}, BACK_WAIT = 350; let backWait = 0, backWas = null, shiftShut = false;
+const backNow = held => { backWait = 0; stir(); spaceTap = -1e9; if (s.lock) { s.lock = false; dialAt = -1; } if (!s.keys.back) note("back"); (s.taps || (s.taps = {})).back = true; if (s.cruise) setCruise(false); if (held) s.keys.back = true; };
+const backNot = () => { if (backWait) { backWait = 0; shiftShut = true; } else if (backWas && s.keys.back && performance.now() - backWas.t < 1500) { s.keys.back = false; if (backWas.lock && !s.lock) { s.lock = true; dialAt = -1; } shiftShut = true; } backWas = null; };
+const backDue = () => { if (backWait && performance.now() - backWait > BACK_WAIT) backNow(true); };             // when the engines' key last went down, for its double tap; and whether that press let a lock go
 const lastTap = { rl: -1e9, rr: -1e9 };            // when each roll key last went down, for double-taps
 const keyOf = e => KEYS[e.key.length === 1 ? e.key.toLowerCase() : e.key];
 const used = { fwd: 0, steer: 0, pitch: 0, up: 0, back: 0, lock: 0, engLock: 0, warp: 0, dbl: 0 };   // how often each thing has been done: a key is suggested only until it has been used
@@ -7111,12 +7123,14 @@ addEventListener("keydown", e => {
   const key = e.code || e.key;
   if (placing) { heldOver[key] = true; return; }
   if (heldOver[key]) { if (e.repeat) return; delete heldOver[key]; }
-  if (!e.repeat && !e.metaKey && !e.ctrlKey && !e.altKey && (e.key === "h" || e.key === "H" || e.key === "?")) { stir(); helpShow(!helpOn); return; }
-  if (helpOn && !e.repeat) helpShow(false);
+  if (shut[key]) { if (e.repeat) return; delete shut[key]; }   // (the key that closed the card, still held: nothing; pressed afresh it is itself again)
+  if (!e.repeat && !e.metaKey && !e.ctrlKey && !e.altKey && (e.key === "h" || e.key === "H" || e.key === "?")) { backNot(); helpShow(!helpOn); return; }   // (it opens the card, or closes it, and does nothing else)
+  if (helpOn) { if (!e.repeat) { helpShow(false); shut[key] = true; } return; }   // (any other key closes it, and is used up in doing so)
   if (!e.repeat && (e.key === "z" || e.key === "Z" || e.key === "l" || e.key === "L") && !e.metaKey && !e.ctrlKey && !e.altKey) { s.lamps = !s.lamps; return; }   // (the lamps: a light, not a flying key — it takes the ship from nothing)
   if (!e.repeat && (e.key === "b" || e.key === "B") && !e.metaKey && !e.ctrlKey && !e.altKey) { stir(); landKey(); return; }   // (B: set the ship down — see landFly)
   const k = keyOf(e);
   if (!k || e.metaKey || e.ctrlKey || e.altKey) return;
+  if (k === "back") { if (backWait) return; if (!e.repeat && !s.keys.back) { if (s.cruise || s.pilot || s.land || s.away || s.stay || s.mode !== "manual") { backWait = performance.now(); return; } backWas = { t: performance.now(), lock: s.lock }; } }   // (see above: is it the Shift of a "?")
   stir();
   if (e.key === " " && !e.repeat && s.mode !== "intro" && !s.boom) {   // Space twice quickly: the main engines locked on; Space once lets them go
     e.preventDefault(); const now = performance.now();
@@ -7143,7 +7157,7 @@ addEventListener("keydown", e => {
   s.keys[k] = true;
   if (e.key.startsWith("Arrow") || e.key === " ") e.preventDefault();
 });
-addEventListener("keyup", e => { delete heldOver[e.code || e.key]; if (placing) return; const k = keyOf(e); if (k) { s.keys[k] = e.key === "Shift" && e.shiftKey; stir(); } });   // (one Shift let go with the other still down: the brake is still held)
+addEventListener("keyup", e => { delete heldOver[e.code || e.key]; if (shut[e.code || e.key]) { delete shut[e.code || e.key]; return; } if (e.key === "Shift" && shiftShut) { shiftShut = false; return; } if (e.key === "Shift" && backWait && !placing) backNow(false);   /* (a tap of the brake, over before the wait was: it takes the ship back now) */ if (placing) return; const k = keyOf(e); if (k) { s.keys[k] = e.key === "Shift" && e.shiftKey; stir(); } });   // (one Shift let go with the other still down: the brake is still held)
 addEventListener("blur", () => { s.keys = {}; s.ptr = null; s.stick = null; });
 const cv = sky.cv;
 let tapWas = null;                                  // (few buttons: where and when the last quick tap on open picture was)
@@ -7494,7 +7508,7 @@ function helpShow(on){
 cardEl.addEventListener("pointerdown", e => { e.preventDefault(); e.stopPropagation(); helpShow(false); });
 const helpChip = document.createElement("div");      // at a desk: the last chip of the row
 helpChip.setAttribute("role", "button"); helpChip.style.cssText = viewBtn.style.cssText; helpChip.style.display = "none"; helpChip.textContent = "?  CONTROLS"; helpChip.title = "? or H: the controls";
-helpChip.addEventListener("pointerdown", e => { e.preventDefault(); e.stopPropagation(); stir(); helpShow(!helpOn); });
+helpChip.addEventListener("pointerdown", e => { e.preventDefault(); e.stopPropagation(); helpShow(!helpOn); });
 cruiseBar.appendChild(helpChip);
 // B  LAND: a chip that is in the row wherever B would set the ship down and nothing is flying it: anywhere in a
 // flying world's air over a world it can stand on (see landBar), at any speed and any height there (from high, B
@@ -7531,7 +7545,7 @@ const helpBtn = document.createElement("div");       // by touch: a ? at the rig
 helpBtn.setAttribute("role", "button"); helpBtn.setAttribute("aria-label", "The controls");
 helpBtn.style.cssText = "position:fixed;z-index:3;display:none;width:44px;height:44px;box-sizing:border-box;align-items:center;justify-content:center;border:1px solid rgba(255,255,255,.4);border-radius:5px;background:rgba(8,12,28,.5);transition:opacity .8s;" + TEXT.replace("pointer-events:none", "pointer-events:auto") + ";touch-action:none";
 helpBtn.textContent = "?";
-helpBtn.addEventListener("pointerdown", e => { e.preventDefault(); e.stopPropagation(); stir(); helpShow(!helpOn); });
+helpBtn.addEventListener("pointerdown", e => { e.preventDefault(); e.stopPropagation(); helpShow(!helpOn); });
 document.body.appendChild(helpBtn);
 function helpPlace(){                                 // where the ways in to the card stand, and how they look
   const at = touchy ? (wide ? "L" + Math.max(14, inL) : "R" + padR) + "," + padB + (quiet ? "q" : "") + (helpNew ? "n" : "") : helpNew ? "desk n" : "desk";
@@ -7810,7 +7824,7 @@ let veilOn = LINKED;
 onReset = () => { restartN++; leftGround = false; flown = 0; dialOn = false; dial.style.opacity = "0"; dial.style.color = INK; cueUntil = -1; sphere = planet; lock(null); dialAt = -1; hintShown = -1; };
 function readout(){
   if (groundWait && (groundIn() || performance.now() - stoodAt > 3000)) groundWait = false;   // (put standing at the start after a wreck: the picture comes back when the ground round it, and what grows there, is built — three seconds at the most)
-  warpButton(); stickRing(); touchFew();
+  warpButton(); stickRing(); touchFew(); backDue();
   if (placing && !loading) {                           // (a link's page: see `placing`)
     if (placeFrom < 0) placeFrom = performance.now();
     placeTicks++;
