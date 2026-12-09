@@ -604,8 +604,8 @@ void main(){
   gl_FragColor = vec4(clamp(col, 0.0, 1.0), u_pass > 1.5 ? cover : 1.0);
 }`;
 
-const VERT = `attribute vec2 a_pos; varying vec2 v_uv;
-void main(){ v_uv = a_pos * 0.5 + 0.5; gl_Position = vec4(a_pos, 0.0, 1.0); }`;
+const VERT = `attribute vec2 a_pos; varying vec2 v_uv; uniform float u_z;   // (u_z: the depth it is drawn at, where a pass is tested against the worlds': see frame)
+void main(){ v_uv = a_pos * 0.5 + 0.5; gl_Position = vec4(a_pos, u_z, 1.0); }`;
 
 // ── Page config ─────────────────────────────────────────────────────────────
 // A page configures its canvas (the two pages named are those this sky was first drawn for):
@@ -1313,7 +1313,19 @@ function frame(ts){
     if (SKY.cldOn) { gl.disable(gl.BLEND); gl.disable(gl.DEPTH_TEST); fillCloudBuffer(CLD_S, dots, 2); }
     gl.uniform1f(U.pass, 2.0);
     gl.enable(gl.BLEND); gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA);   // (premultiplied: so that a light in the sky beyond the cloud can be let through it evenly: see the end of the flight sky's main)
+    // The clouds go over the world untested: every world that can stand before them is drawn after them. All but the
+    // sun, which goes in with the worlds beyond: seen from the far side of it, its body is before the planet and hides
+    // it, and must hide its clouds too. So where the whole of the planet's air stands before the eye (seen from out in
+    // space), the clouds are tested against the depths the worlds have drawn, at the depth of the nearest of that air,
+    // and write none: what is nearer than all of the cloud hides it, and nothing else is any different.
+    let hid = false;
+    if (sky.pilot.cam) {                             // (the pilot's depth planes: without them, the pass as it was)
+      const c = sky.pilot.cam(), n = c.near, f = c.far;
+      const near = -(sky.radius + cam.alt - sky.sea) * cam.m[7] - (sky.radius - sky.sea + sky.layer.peak + 13), z = (f + n) / (f - n) - 2 * f * n / ((f - n) * near);
+      if (near > 1 && z > -1 && z < 1) { hid = true; gl.enable(gl.DEPTH_TEST); gl.depthMask(false); gl.uniform1f(U.z, z); }
+    }
     gl.drawArrays(gl.TRIANGLES, 0, 3);
+    if (hid) { gl.uniform1f(U.z, 0); gl.depthMask(true); gl.disable(gl.DEPTH_TEST); }
     gl.disable(gl.BLEND);
     gl.uniform1f(U.pass, 0.0);
     sky.pilot.drawWorld(1); sky.pilot.draw(); mine();
