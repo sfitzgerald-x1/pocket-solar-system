@@ -1,5 +1,5 @@
 // Earth's life — the game's page only. What /ship.js's ground shaders are given to make the real Earth's surface
-// more than a tint: five pictures, made or fetched once the page is flying.
+// more than a tint: five pictures, made or fetched while the page is loading (see /ship.js's stillLoading).
 //
 //   detail   The facets: a square of ground broken into flat-sided cells, as the ship and the trees are made of flat
 //            faces. It tiles, 32 cells a side. Each texel: which way its cell tilts (red, green: 0.5 is level), how
@@ -340,6 +340,7 @@ function make(gl, T, units, sky, opt){
   };
   const detail = tex(units[0], gl.RGBA, 1, 1, new Uint8Array([128, 128, 128, 128]), false);
   let biome = tex(units[1], gl.RGBA, 1, 1, new Uint8Array([0, 0, 128, 0]), false), bpx = null, cpx = null;
+  let riversIn = units[4] === undefined;                 // the rivers' picture has gone to the GPU (or there is none to wait for)
   const lights = tex(units[2], gl.LUMINANCE, 1, 1, new Uint8Array([0]), false);
   facets(px => {
     gl.deleteTexture(detail);
@@ -409,7 +410,7 @@ function make(gl, T, units, sky, opt){
       if (sent || !cells || !ice) return;
       sent = true;
       near(cells, ice, px => {
-        gl.deleteTexture(none); tex(units[4], gl.RGBA, cells.w, cells.h, px, false);
+        gl.deleteTexture(none); tex(units[4], gl.RGBA, cells.w, cells.h, px, false); riversIn = true;
         gl.activeTexture(gl.TEXTURE0 + units[4]); gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST); gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST); gl.activeTexture(gl.TEXTURE0);
       });
     };
@@ -434,7 +435,7 @@ function make(gl, T, units, sky, opt){
   else if (sky && sky.density) clouds(sky, px => { all.set(px, 0); put(); shaded = true; });
   const adopt = () => { if (!theirs && (theirs = sees())) { gl.deleteTexture(cloud); cloud = null; put(); shaded = true; } };   // (the sky's own picture, if it comes later than this was made)
   if (opt && opt.R && T.earth && T.earth.height) horizons(T, opt.R, opt.up, px => { all.set(px, band); put(); });
-  return { ready: () => got === 2, shade: () => (adopt(), shaded), lit: () => lit, tint: () => tinted, hue: () => { if (!tinted) return 0; const t = Math.min((performance.now() - since) / 2500, 1); return Math.max(t * t * (3 - 2 * t), 1e-3); } };   // (hue: how far the land close to has turned to its true colour, 0 to 1 over 2.5 s)
+  return { ready: () => got === 2, whole: () => got === 2 && lit && tinted && riversIn, shade: () => (adopt(), shaded), lit: () => lit, tint: () => tinted, hue: () => { if (!tinted) return 0; const t = Math.min((performance.now() - since) / 2500, 1); return Math.max(t * t * (3 - 2 * t), 1e-3); } };   // (hue: how far the land close to has turned to its true colour, 0 to 1 over 2.5 s)
 }
 window.earthLife = { make, seaIce: (x, y, z) => seaIce(x, y, z, 0), lake, river, snow: (x, y, z) => seaIce(x, y, z, 4) };
 })();

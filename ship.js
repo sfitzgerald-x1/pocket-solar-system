@@ -5012,15 +5012,16 @@ let frames = 0;                                     // how many frames have been
 // The page waits for the real Earth before it begins: until its ground has come and its chart is drawn — a moment,
 // as a rule — nothing moves and nothing but the sky is drawn (the title says what it is waiting for). If the Earth
 // does not come in LOAD_WAIT seconds, or cannot be had, the page begins anyway, over the stand-in islands.
-const LOAD_WAIT = 8, pageBegan = performance.now();
+const LOAD_WAIT = 8, LIFE_WAIT = 1.5, pageBegan = performance.now();
+let lifeAsked = -1;                                   // when the first ground was built and the Earth's pictures were not all in yet (seconds from the page's beginning; -1: not so far)
 let loading = true, loadedAt = -1;
 const groundIn = () => !!nearFrom && nearAge === 0 && !nearQueue.length && !pieces.some(p => p.far === undefined && awayOf(p) < NEAR_REACH + 30);   // the ground round the ship is built
 function stillLoading(){
   if (!loading) return false;
   const waited = (performance.now() - pageBegan) / 1000;
   if (real === 1 && chart) for (let k = 0; k < 4 && chart; k++) tendChart(20000);     // (its chart is drawn now, while there is nothing else to do)
-  let ground = false;
-  if (real && !(real === 1 && chart)) {              // …and then the ground the first frame will show, built before it is shown
+  let ground = lifeAsked >= 0;                        // (true: the ground is built already, and it is the pictures that are waited for)
+  if (!ground && real && !(real === 1 && chart)) {    // …and then the ground the first frame will show, built before it is shown
     const t0 = performance.now();
     for (let k = 0; k < 60 && !ground && performance.now() - t0 < 12; k++) {
       if (!nearQueue.length) nearAge = 45;
@@ -5028,6 +5029,14 @@ function stillLoading(){
       ground = groundIn();
     }
   }
+  // …and the Earth's own pictures (the kinds of country, the night lights, the rivers, the land's true colour: see
+  // /earth-life.js). They are asked for as soon as the Earth's ground data has come, and made ready while there is
+  // still nothing to see: the first frame waits for them, LIFE_WAIT seconds at the most after the ground is built
+  // (a picture that has not come by then is taken up in flight, as all of them once were). Asked for by the first
+  // frame that drew the Earth, they were made ready under the visitor's eyes: a tenth of a second and more of work
+  // in the first half second of flight, which on a phone was eight or ten frames late one after another.
+  if (real === 1) lifeNow();
+  if (ground && life && life.whole && !life.whole()) { if (lifeAsked < 0) lifeAsked = waited; if (waited - lifeAsked < LIFE_WAIT) ground = false; }
   if (ground || waited > LOAD_WAIT) {
     if (!real) real = 2;                              // (waited long enough: the stand-in it is, for this visit — see realWorlds)
     loading = false; loadedAt = waited; dialAt = -1;
@@ -5705,8 +5714,13 @@ function alive(P){
   if (P.u.life) { gl.uniform1f(P.u.life, life && life.ready() ? 1 : 0); gl.uniform1i(P.u.detail, life ? 9 : 1); gl.uniform1i(P.u.biome, life ? 10 : 1); gl.uniform1i(P.u.lights, life ? 11 : 1); gl.uniform1i(P.u.waters, life ? 13 : 1); gl.uniform1f(P.u.lit, life && life.lit && life.lit() ? 1 : 0); gl.uniform1f(P.u.tint, life && life.tint && life.tint() ? 1 : 0); if (P.u.hue) gl.uniform1f(P.u.hue, life && life.hue ? life.hue() : 0); }   // (until they are made, any picture that is: none is looked at)
 }
 // The planet: its sea, its islands and what grows on them.
-function drawPlanet(){
+// The Earth's life: its pictures are made once. While the page is still loading, as a rule (see stillLoading); by the first
+// frame that draws the Earth otherwise.
+function lifeNow(){
   if (!life && real === 1 && window.earthLife) { try { life = gl.getParameter(gl.MAX_COMBINED_TEXTURE_IMAGE_UNITS) < 14 ? null : window.earthLife.make(gl, terra, [9, 10, 11, 12, 13], sky, { R: PLANET_R, up: EARTH_UP }); } catch (e) { life = null; } life = life || { ready: () => false, shade: () => false }; }
+}
+function drawPlanet(){
+  lifeNow();
   const ce = into(planet, camPos), re = len(ce), up = ce.map(v => v / re), e1 = norm(cross(Math.abs(up[1]) < 0.99 ? [0, 1, 0] : [1, 0, 0], up)), e2 = cross(up, e1);
   gl.activeTexture(gl.TEXTURE1); gl.bindTexture(gl.TEXTURE_2D, turfTex);
   gl.activeTexture(gl.TEXTURE2); gl.bindTexture(gl.TEXTURE_2D, mapTex);
