@@ -4755,7 +4755,7 @@ const DRIVE_LOW = 3;                                 // under this height over a
 const CARRY_BANK = 32 * 0.0174532925, CARRY_NOSE = [12, 8, 0].map(d => d * 0.0174532925);   // how far a bank key banks a ship its lift engines are carrying; and how far a pitch key raises its nose, lowers it while they carry it, and lowers it once they have let it go
 const TOUCH2 = true;   // (flying by touch with few buttons — see where a held touch is read, in pilot — is the game by touch. The pad of buttons a touch screen had before is not reached any more: what is still written for it, wherever TOUCH2 is asked, waits to be taken out)
 const DRIVE_SAYS = "BOOST";            // the word a pilot reads for the hand's drive, wherever it is said: the chip, the cue by touch, the readout while it burns, and where it is refused
-const TOUCH_BTN = { cruise: true, lamps: true, brake: false, land: false };   // the buttons that way of flying keeps: CRUISE; LIGHTS, where the lamps are offered; BRAKE, out of the air (without it a thumb slows the ship there by turning it round, its engines lit by the hold, or by the autopilot)
+const TOUCH_BTN = { cruise: true, lamps: true, brake: false, land: true };   // the buttons that way of flying keeps: CRUISE; LIGHTS, where the lamps are offered; BRAKE, out of the air (without it a thumb slows the ship there by turning it round, its engines lit by the hold, or by the autopilot)
 const bankNow = () => { const u = norm(sub(s.pos, refOf(s.pos).pos)); return Math.atan2(-dot(s.ax[0], u), dot(s.ax[1], u)); };
 const noseLevel = () => 1 - sstep(0.7, 0.95, Math.abs(dot(s.ax[2], norm(sub(s.pos, refOf(s.pos).pos)))));   // (1 with its nose near level, 0 with it straight up or down, where banking means nothing)
 function pilot(dt){
@@ -7505,7 +7505,10 @@ cruiseBar.appendChild(helpChip);
 // to and slower than its wings carry it, when it is on the ground within the second anyway. Its reach is the air's,
 // which is a height over the world's datum and not over the ground: so it does not come and go as the ground rolls
 // under the ship. It is the LAST in the row, after the card's, so that no other chip moves when it comes and goes.
-// By touch it would be a LAND button under the same rule, if TOUCH_BTN.land said so: it does not yet.
+// By touch it is a LAND button, under the same rule (TOUCH_BTN.land): by touch all flying is on the engines, and
+// there is no bringing the ship gently low to ask for it, so it is offered from high. It is at the foot on the left
+// when the phone is upright, after CRUISE (and LIGHTS), and over CRUISE when it is sideways: twice the row's gap
+// from them, so that a thumb meant for CRUISE does not begin a landing.
 const landBtn = document.createElement("div");
 landBtn.setAttribute("role", "button"); landBtn.style.cssText = viewBtn.style.cssText; landBtn.style.display = "none"; landBtn.title = "B: land. It sets the ship down here, gently; any flying key takes it back"; landBtn.shown = false;
 landBtn.addEventListener("pointerdown", e => { e.preventDefault(); e.stopPropagation(); stir(); landKey(); });
@@ -7700,7 +7703,7 @@ function layout(ev){
   cue.style.left = wide ? Math.round(0.25 * W) + "px" : "0"; cue.style.right = wide ? (padR + 163) + "px" : "0"; cue.style.bottom = wide ? (padB + 26) + "px" : "auto";
   cruiseShown = "";
   for (const b of [cruiseBtn, viewBtn, lampBtn, landBtn]) { b.style.padding = wide ? "0" : t2 ? "13px 9px" : touchy ? "7px 9px" : "1px 8px"; b.style.width = wide ? "72px" : ""; b.style.height = wide ? "46px" : ""; b.style.boxSizing = wide ? "border-box" : ""; b.style.alignItems = b.style.justifyContent = wide ? "center" : ""; b.style.textAlign = wide ? "center" : ""; }
-  landBtn.style.position = wide ? "fixed" : ""; landBtn.style.right = wide ? (padR + 79) + "px" : ""; landBtn.style.bottom = wide ? (padB + 53) + "px" : "";
+  landBtn.style.position = wide ? "fixed" : ""; landBtn.style.right = wide ? padR + "px" : ""; landBtn.style.bottom = wide ? (padB + 62) + "px" : ""; landBtn.style.marginLeft = !wide && touchy ? "8px" : "";
   lampBtn.style.position = wide ? "fixed" : ""; lampBtn.style.right = wide ? (padR + 79) + "px" : ""; lampBtn.style.bottom = wide ? (padB + 106) + "px" : "";
   chips.match.textContent = touchy ? "MATCH" : "X  MATCH VELOCITY"; chips.lock.textContent = touchy ? "UNLOCK" : "T  UNLOCK";
   for (const k in chips) { const c = chips[k].style; c.padding = flat ? "0 11px" : t2 ? "13px 9px" : touchy ? "7px 9px" : "1px 8px"; c.height = flat ? "44px" : ""; c.display = flat ? "flex" : ""; c.alignItems = flat ? "center" : ""; c.textAlign = flat ? "center" : ""; c.lineHeight = flat ? "1.3" : ""; }
