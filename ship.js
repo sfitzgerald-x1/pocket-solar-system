@@ -5062,6 +5062,7 @@ function placeBuilt(){
     if (b.terra && far < (b.sight ? b.R + b.sight[1] : b.reach[1]) && !(b.pieces && !b.todo)) return false;
   }
   const c = landAt ? landAt.eye : camE;
+  if (typeof coarseMade !== "undefined" && coarseMade < moonPieces.length) return false;   // (where the Moon is drawn from afar as a coarse ball: none of that is drawn until all of it is built — see tendLand — and a link that looks at the Moon from the Earth's sky has nothing else of it to wait for)
   return !!nearFrom && Math.hypot(c[0] - nearFrom[0], c[1] - nearFrom[1], c[2] - nearFrom[2]) <= 2 && !nearQueue.length && !pieces.some(p => !p.b.ball && p.far === undefined && awayOf(p) < NEAR_REACH + 30);
 }
 function stillLoading(){
@@ -5220,7 +5221,7 @@ function step(dt){
   if (hiddenAt !== null && !catching) return;        // (hidden: nothing is flown; it is made up when the page is seen again)
   if (owed > 0 && !catching && !loading) { const away = owed; owed = 0; comeBack(away); }
   if (!catching) frames++;
-  if (stillLoading()) dt = 1e-6;
+  if (stillLoading() || placing) dt = 1e-6;          // (…or a link's picture is held — see `placing`: nothing moves under the veil, so the place opens as it was set)
   const W = innerWidth, H = innerHeight;
   deepFx = driveNow();                                   // (the autopilot's deep-space drive, as it is seen: see driveNow)
   dist = (0.75 + 0.14 * s.boost + (deepFx ? deepFx.back : 0)) * Math.max(1, 0.80 / (W / H)) * lensK;   // narrow screens: stand further back so the wings fit (and under the deep-space drive, a little further; and out of the air, by as much as the lens is longer: see lensSet)
@@ -5424,7 +5425,7 @@ function step(dt){
   nearPlane = clamp(NEAR + 0.05 * (hNear - 3), NEAR, 0.3);
   farPlane = Math.max(cl + PLANET_R + 20, len(toMoon) + MOON_R + 20, len(sub(sun.pos, camPos)) + 2.5 * sun.R);
   readout();
-  if (!catching) tendLand(tendChart(s.t < 0.5 ? 8000 : 20000) || s.t < 0.05);   // (the first frame has the page's own work to do)
+  if (!catching) tendLand(tendChart(s.t < 0.5 ? 8000 : 20000) || (s.t < 0.05 && !placing));   // (the first frame has the page's own work to do — but under a link's veil the clock stands still, and its ground is built all the same)
   if (!catching) { tendMoon(len(toMoon), s.t < 0.5); tendFine(tendLand.rich); }
   if (!apolloAsked && real === 1 && !catching && (len(toMoon) < 140 || AT_APOLLO)) { apolloAsked = true; fetchScript(SCRIPT_DIR + "moon-apollo.js").then(() => { if (window.moonApollo) window.moonApollo({ moon, kit: moonKit }); }).catch(() => {}); }   // (the Apollo landers: sent for the first time the ship comes near the real Moon — see moonKit)
 
@@ -6914,7 +6915,14 @@ planet.warp = () => { warpKey(); return s.warp; }; planet.warpOut = warpOut; pla
 // C: cruise on, or off. V: while it cruises, the other view of it.
 function cruiseKey(){ if (!setCruise(!s.cruise) && !s.cruise && s.mode !== "intro" && !s.boom && (!sphereOf(s.pos) || station(sphereOf(s.pos)))) { cue.textContent = "CRUISE IS FOR FLYING OVER A WORLD\nFLY INTO ONE\u2019S GRAVITY FIRST"; cueUntil = s.t + 4; } dialAt = -1; }
 function viewKey(){ if (s.cruise) { setView(cruiseView === "side" ? "chase" : "side"); dialAt = -1; } }   // any control touched: the ship is the visitor's again, at once
+// (heldOver: the keys that went down while a link's picture was held — see `placing`. Nothing is flown, locked or opened
+// under the veil; and a key still down when it lifts does nothing until it has been let go and pressed again. The
+// browser's own keys are left alone throughout.)
+const heldOver = {};
 addEventListener("keydown", e => {
+  const key = e.code || e.key;
+  if (placing) { heldOver[key] = true; return; }
+  if (heldOver[key]) { if (e.repeat) return; delete heldOver[key]; }
   if (!e.repeat && !e.metaKey && !e.ctrlKey && !e.altKey && (e.key === "h" || e.key === "H" || e.key === "?")) { stir(); helpShow(!helpOn); return; }
   if (helpOn && !e.repeat) helpShow(false);
   if (!e.repeat && (e.key === "z" || e.key === "Z" || e.key === "l" || e.key === "L") && !e.metaKey && !e.ctrlKey && !e.altKey) { s.lamps = !s.lamps; return; }   // (the lamps: a light, not a flying key — it takes the ship from nothing)
@@ -6946,13 +6954,13 @@ addEventListener("keydown", e => {
   s.keys[k] = true;
   if (e.key.startsWith("Arrow") || e.key === " ") e.preventDefault();
 });
-addEventListener("keyup", e => { const k = keyOf(e); if (k) { s.keys[k] = e.key === "Shift" && e.shiftKey; stir(); } });   // (one Shift let go with the other still down: the brake is still held)
+addEventListener("keyup", e => { delete heldOver[e.code || e.key]; if (placing) return; const k = keyOf(e); if (k) { s.keys[k] = e.key === "Shift" && e.shiftKey; stir(); } });   // (one Shift let go with the other still down: the brake is still held)
 addEventListener("blur", () => { s.keys = {}; s.ptr = null; s.stick = null; });
 const cv = sky.cv;
 let tapWas = null;                                  // (few buttons: where and when the last quick tap on open picture was)
 const tapAgain = e => { const t = tapWas; tapWas = null; if (!TOUCH2 || !t || performance.now() - t.t > 300 || Math.hypot(e.clientX - t.x, e.clientY - t.y) > 40) return false; const b = worldAt(e.clientX, e.clientY); return !(b && lockable(b)); };   // (on a world it is still the tap that locks on)
 cv.addEventListener("pointerdown", e => {
-  if (e.button > 0) return;
+  if (e.button > 0 || placing) return;                 // (…nor under a link's veil, which is over the picture and takes the press itself)
   // A phone held sideways (see layout): a press that begins in the left two fifths of the picture is the left thumb's
   // stick. Where the thumb went down is its middle; it is full over 56 px from there (nothing in the first 6); a ring
   // is drawn there while it is held. It steers and does nothing else: the engines are on ENGINES, under the other
@@ -7571,7 +7579,7 @@ measureBar(); addEventListener("resize", measureBar); addEventListener("load", m
 // When the ship is destroyed the screen fades for a moment, and the page begins again.
 const veilEl = document.createElement("div");
 veilEl.setAttribute("aria-hidden", "true");
-veilEl.style.cssText = "position:fixed;left:0;top:0;right:0;bottom:0;z-index:" + (LINKED ? 3 : 2) + ";background:#0b0f1e;opacity:" + (LINKED ? 1 : 0) + ";pointer-events:none;transition:opacity .38s";   // (a link's page: down from its first frame, and over the marks the page adds later — see `placing`)
+veilEl.style.cssText = "position:fixed;left:0;top:0;right:0;bottom:0;z-index:" + (LINKED ? 3 : 2) + ";background:#0b0f1e;opacity:" + (LINKED ? 1 : 0) + ";pointer-events:" + (LINKED ? "auto" : "none") + ";touch-action:none;transition:opacity .38s";   // (a link's page: down from its first frame, over the marks the page adds later, and taking the pointer until it lifts, so that no press reaches the picture or its buttons — see `placing`)
 document.body.appendChild(veilEl);
 let veilOn = LINKED;
 onReset = () => { leftGround = false; flown = 0; dialOn = false; dial.style.opacity = "0"; dial.style.color = INK; cueUntil = -1; sphere = planet; lock(null); dialAt = -1; hintShown = -1; };
@@ -7586,7 +7594,12 @@ function readout(){
       placedFor++;
       for (const b of PLANETS) if (b.pieces && !b.todo) b.rise = 1;   // (a planet's ground, built under the veil, is shown whole: it does not rise from flat in view, which from a place under its datum is seen from beneath)
     } else placedFor = 0;
-    if (owed ? performance.now() - placeFrom > PLACE_WAIT * 1000 && placeTicks > PLACE_FRAMES[0] : placedFor > 6 || placeTicks > PLACE_FRAMES[1]) placing = false;
+    if (owed ? performance.now() - placeFrom > PLACE_WAIT * 1000 && placeTicks > PLACE_FRAMES[0] : placedFor > 6 || placeTicks > PLACE_FRAMES[1]) {
+      // The hold ends. The readout is read whole in this same frame (the title goes as the veil begins to lift, not a
+      // fifth of a second after); the picture takes the pointer again; and nothing pressed under the veil is carried
+      // into the flight.
+      placing = false; dialAt = -1; veilEl.style.pointerEvents = "none"; s.keys = {}; s.taps = null; s.ptr = null; s.stick = null;
+    }
   }
   const fade = (!!s.boom && s.boom.t > BOOM_T[0]) || groundWait || placing;
   if (fade !== veilOn) { veilOn = fade; veilEl.style.transitionDuration = fade ? ".38s" : ".9s"; veilEl.style.opacity = fade ? "1" : "0"; }
@@ -7781,7 +7794,7 @@ function put(pos, vel, nose, top){
   s.mode = "manual"; s.touched = true; s.thr = 0; s.pilot = null; s.drive = 1; s.warp = false; s.held = false; s.on = null; s.acc = 0; s.barrel = null; s.rolled = 0; s.drop = 0; s.idle = 0; s.away = false; s.lock = false; s.boom = null; s.hold = null; s.holdA = 0; s.free = false; s.pitched = false; s.arrived = null; s.cruise = false; s.seenTop = -9; s.stay = false;
   gravity(s.pos, s.g); airNow(); s.v = len(vel);
   camAx = s.ax.map(a => a.slice()); camYaw = 0; trailLive = 0; s.stood = false; washHere();
-  if (placing) { placed = true; placedFor = 0; }   // (a link's page: the ship has been put — see `placing`)
+  if (placing) { placed = true; placedFor = 0; dialAt = -1; }   // (a link's page: the ship has been put — see `placing`. The readout is read whole at the next frame, so that it knows where the ship is before the veil lifts)
 }
 // ?eclipse=moon: once the Moon's real ground is in, the ship is stood on the Moon where the Earth is low over the horizon — on the most level ground there is round that ring of places — its nose to the Earth: to watch the sun go behind the Earth, and the ground, the ship and the Earth's edge turn red. (It stands there as long as it is left.)
 // ?transit=mercury, ?eclipse=venus: the ship is stood on the ground — or set down on the sea — where the planet's
@@ -7987,7 +8000,7 @@ if (/[?&]at=sun\b/.test(location.search)) {
 const AT_ROVER = (/[?&]at=(jezero|gale)\b/.exec(location.search) || [])[1];
 const AT_PLANET = AT_ROVER ? "mars" : (/[?&]at=(mercury|venus|mars|phobos|deimos)\b/.exec(location.search) || [])[1];
 function atRover(b, tries){
-  if (!b.rover || !b.terra) { if ((tries || 0) < 400) setTimeout(() => atRover(b, (tries || 0) + 1), 50); return; }   // (its file, or its heights, have not come yet)
+  if (!b.rover || !b.terra) { if ((tries || 0) < 400) setTimeout(() => atRover(b, (tries || 0) + 1), 50); else placeMore = false; return; }   // (its file, or its heights, have not come yet)
   const v = b.rover(AT_ROVER);
   placeMore = false;
   if (!v) return;
@@ -8008,7 +8021,7 @@ function atRover(b, tries){
 const VENT_ASK = /[?&]volcano=([a-z]+?)(-night)?(?![a-z-])/.exec(location.search) || [], AT_VENT = VENT_ASK[1], AT_VENT_SUN = VENT_ASK[2] ? -0.60 : 0.80;   // (volcano=maat-night: by night there — the sun well down, where the plain name opens with the sun well up)
 function atVent(b, tries){
   const v = b.vent(AT_VENT);
-  if (v === undefined) { if ((tries || 0) < 400) setTimeout(() => atVent(b, (tries || 0) + 1), 50); return; }   // (its heights have not come yet)
+  if (v === undefined) { if ((tries || 0) < 400) setTimeout(() => atVent(b, (tries || 0) + 1), 50); else placeMore = false; return; }   // (its heights have not come yet)
   placeMore = false;
   if (!v) return;
   b.solid = true;                                      // (its heights are there, and the ship is about to be put over them: its real ground from now — see tendPlanets, which would not make it so under a ship already this low)
