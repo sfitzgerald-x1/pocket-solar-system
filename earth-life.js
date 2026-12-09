@@ -327,6 +327,7 @@ function lake(x, y, z){
 function make(gl, T, units, sky, opt){
   land = T;
   let got = 0, shaded = false, lit = false, tinted = false, since = 0;
+  let noHue = false, noLights = false, noWaters = false;   // a picture that cannot be had (its file is not there, or it came and cannot be read): nothing waits for it, see whole
   const tex = (unit, fmt, w, h, data, mips) => {
     const t = gl.createTexture(); gl.activeTexture(gl.TEXTURE0 + unit); gl.bindTexture(gl.TEXTURE_2D, t);
     gl.pixelStorei(gl.UNPACK_ALIGNMENT, 1);
@@ -384,7 +385,8 @@ function make(gl, T, units, sky, opt){
     step();
   };
   const cm = new Image();
-  cm.onload = () => { try { if (cm.width !== 1158 || cm.height !== 193) return; const cv = document.createElement("canvas"); cv.width = cm.width; cv.height = cm.height; const c2 = cv.getContext("2d"); c2.drawImage(cm, 0, 0); const px = c2.getImageData(0, 0, cm.width, cm.height).data; setTimeout(() => ashore(px, cm.width, cm.height, 193, () => { cpx = px; both(); }), 0); } catch (e) {} };
+  cm.onload = () => { try { if (cm.width !== 1158 || cm.height !== 193) { noHue = true; return; } const cv = document.createElement("canvas"); cv.width = cm.width; cv.height = cm.height; const c2 = cv.getContext("2d"); c2.drawImage(cm, 0, 0); const px = c2.getImageData(0, 0, cm.width, cm.height).data; setTimeout(() => ashore(px, cm.width, cm.height, 193, () => { cpx = px; both(); }), 0); } catch (e) { noHue = true; } };
+  cm.onerror = () => { noHue = true; };
   cm.src = SCRIPT_DIR + "terrain/colour.png";
   // the night lights: a grey picture, a point of the grid to a pixel
   const im = new Image();
@@ -398,8 +400,9 @@ function make(gl, T, units, sky, opt){
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE); gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
     gl.activeTexture(gl.TEXTURE0);
     lit = true;
-    try { const cv = document.createElement("canvas"); cv.width = im.width; cv.height = im.height; const c2 = cv.getContext("2d"); c2.drawImage(im, 0, 0); ice = { data: c2.getImageData(0, 0, im.width, im.height).data, w: im.width, n: 384 }; rivers(); } catch (e) {}
+    try { const cv = document.createElement("canvas"); cv.width = im.width; cv.height = im.height; const c2 = cv.getContext("2d"); c2.drawImage(im, 0, 0); ice = { data: c2.getImageData(0, 0, im.width, im.height).data, w: im.width, n: 384 }; rivers(); } catch (e) { noWaters = true; }   // (the lights are in; the lakes in them cannot be read, so there will be no rivers)
   };
+  im.onerror = () => { noLights = true; };                 // (and with it the rivers, which are made ready with the lakes this picture holds)
   im.src = SCRIPT_DIR + "terrain/lights.png";
   // the rivers: a picture in colours, a cell of the grid to a pixel, read as it is (never smoothed). Before it goes
   // to the GPU every cell with no river is told what is near it (see near), for which the lakes must have come too.
@@ -414,7 +417,8 @@ function make(gl, T, units, sky, opt){
         gl.activeTexture(gl.TEXTURE0 + units[4]); gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST); gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST); gl.activeTexture(gl.TEXTURE0);
       });
     };
-    wm.onload = () => { try { const cv = document.createElement("canvas"); cv.width = wm.width; cv.height = wm.height; const c2 = cv.getContext("2d"); c2.drawImage(wm, 0, 0); cells = { data: c2.getImageData(0, 0, wm.width, wm.height).data, w: wm.width, h: wm.height }; water = cells; rivers(); } catch (e) {} };
+    wm.onload = () => { try { const cv = document.createElement("canvas"); cv.width = wm.width; cv.height = wm.height; const c2 = cv.getContext("2d"); c2.drawImage(wm, 0, 0); cells = { data: c2.getImageData(0, 0, wm.width, wm.height).data, w: wm.width, h: wm.height }; water = cells; rivers(); } catch (e) { noWaters = true; } };
+    wm.onerror = () => { noWaters = true; };
     wm.src = SCRIPT_DIR + "terrain/waters.png";
   }
   // The clouds' picture and, under it, the three of the mountains: one picture four layouts high. Where the sky keeps
@@ -435,7 +439,7 @@ function make(gl, T, units, sky, opt){
   else if (sky && sky.density) clouds(sky, px => { all.set(px, 0); put(); shaded = true; });
   const adopt = () => { if (!theirs && (theirs = sees())) { gl.deleteTexture(cloud); cloud = null; put(); shaded = true; } };   // (the sky's own picture, if it comes later than this was made)
   if (opt && opt.R && T.earth && T.earth.height) horizons(T, opt.R, opt.up, px => { all.set(px, band); put(); });
-  return { ready: () => got === 2, whole: () => got === 2 && lit && tinted && riversIn, shade: () => (adopt(), shaded), lit: () => lit, tint: () => tinted, hue: () => { if (!tinted) return 0; const t = Math.min((performance.now() - since) / 2500, 1); return Math.max(t * t * (3 - 2 * t), 1e-3); } };   // (hue: how far the land close to has turned to its true colour, 0 to 1 over 2.5 s)
+  return { ready: () => got === 2, whole: () => got === 2 && (lit || noLights) && (tinted || noHue) && (riversIn || noWaters || noLights), shade: () => (adopt(), shaded), lit: () => lit, tint: () => tinted, hue: () => { if (!tinted) return 0; const t = Math.min((performance.now() - since) / 2500, 1); return Math.max(t * t * (3 - 2 * t), 1e-3); } };   // (hue: how far the land close to has turned to its true colour, 0 to 1 over 2.5 s)
 }
 window.earthLife = { make, seaIce: (x, y, z) => seaIce(x, y, z, 0), lake, river, snow: (x, y, z) => seaIce(x, y, z, 4) };
 })();
