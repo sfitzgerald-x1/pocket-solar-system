@@ -7459,7 +7459,6 @@ const CARD_SAYS = {
     ["CRUISE", "C: it flies low over the ground by itself   \u00b7   V for the side view"],
     ["LIGHTS", "Z, at night"],
     ["LAND", "B: it sets the ship down gently, from anywhere in a world's air"],
-    ["YOURS", "any flying key takes the ship back from cruise or the autopilot"],
     null,
     ["ROLLS", "a barrel roll: flick the mouse sideways while it is held, or double tap A or D (\u2190 or \u2192)"]], "H, ANY KEY OR A CLICK CLOSES THIS"],
   touch: ["FLYING THE SHIP", [
