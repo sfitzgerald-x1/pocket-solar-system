@@ -3196,10 +3196,11 @@ varying vec3 v_P; varying vec3 v_n; varying vec3 v_w; varying vec2 v_d; varying 
 uniform float u_tall;
 uniform vec4 u_fine;        // the middle of this ring of fine ground, which lies a little ahead of the ship (the way to it from the world's centre); and how far round it this ground is drawn fine (0: this is not the fine ground)
 uniform float u_cell;       // fine ground: how wide the cells of the coarser ground it lies on are
+uniform float u_soft;       // fine ground: how much of the coarser ground's shape all of this ring keeps, for the ship's height (see TILES)
 ` + WORLD + HEAD + ECLIPSE + LAND_CLEAR + `void main(){
   bool rock = a_k.w > 0.5;                              // (a boulder: a_c is its foot, and it is drawn growing out of that as the fine ground it lies on comes)
   vec3 e, n, at = rock ? a_c.xyz : a_p, dir = onGlobe(vec3(at.x, u_sea, at.z), e, n) / u_R;
-  float far = length(dir - u_fine.xyz) * u_R, f = u_fine.w > 0.0 ? smoothstep(0.60 * u_fine.w, 0.82 * u_fine.w, far) : 0.0, y = mix(a_p.y, a_c.w, f);
+  float far = length(dir - u_fine.xyz) * u_R, f = u_fine.w > 0.0 ? max(smoothstep(0.60 * u_fine.w, 0.82 * u_fine.w, far), u_soft) : 0.0, y = mix(a_p.y, a_c.w, f);
   vec3 nn = mix(a_n, a_c.xyz, f);
   if (rock) {
     float by = 1.0 - smoothstep(0.30, 0.75, length(dir * (u_R + a_c.y - u_sea) - u_eye));   // (the camera right up against it: it sinks into its foot, and is not a wall of flat grey across the picture)
@@ -3233,10 +3234,10 @@ uniform float u_cell;       // fine ground: how wide the cells of the coarser gr
 // size, nor than the ground about it keeps to the plane it lies on (a_c.w, found as the boulder is built), and thinning
 // to nothing toward that, since it is laid flat and the ground is only so flat.
 const SHADE_VS = `attribute vec3 a_p; attribute vec3 a_n; attribute vec4 a_k; attribute vec4 a_c;
-uniform vec4 u_fine; varying float v_a;
+uniform vec4 u_fine; uniform float u_soft; varying float v_a;
 ` + WORLD + HEAD + `void main(){
   vec3 e, n, C = onGlobe(a_c.xyz, e, n), up = normalize(C);
-  float far = length(up - u_fine.xyz) * u_R, f = u_fine.w > 0.0 ? smoothstep(0.60 * u_fine.w, 0.82 * u_fine.w, far) : 0.0;
+  float far = length(up - u_fine.xyz) * u_R, f = u_fine.w > 0.0 ? max(smoothstep(0.60 * u_fine.w, 0.82 * u_fine.w, far), u_soft) : 0.0;
   f = max(f, 1.0 - smoothstep(0.30, 0.75, length(C - u_eye)));   // (as the boulder does, right by the camera)
   vec3 rel = (a_p - a_c.xyz) * (1.0 - f), W = e * rel.x + up * rel.y + n * rel.z;
   vec3 N = normalize(e * a_k.x + up * sqrt(max(1.0 - a_k.x * a_k.x - a_k.y * a_k.y, 0.05)) + n * a_k.y);
@@ -5999,9 +6000,19 @@ const moonTint = [1, 1, 1], moonGlow = [0, 0, 0];
 // is a round patch about the ship; the coarser ground is not drawn under it (cutGrid). So there is no edge to see,
 // no crack, and nothing pops: detail gathers under the ship as it comes.
 // TILES: for each fineness, how many tiles cross a face (each is 40 cells a side); how far round the ship it is
-// drawn; how many sizes of crater it can hold; between what heights of the ship it is given up; how fast its patch
-// may grow, units a frame.
-const TILES = [{ per: 16 * MOON_GREW, reach: 5.2, sizes: 1, high: [5, 9], grow: 0.05 }, { per: 64 * MOON_GREW, reach: 1.05, sizes: 3, high: [1.5, 3], grow: 0.03 }];
+// drawn; how many sizes of crater it can hold; under what height of the ship it is there at all (from); between
+// what heights it takes its own shape (high: none of it over the upper, all of it under the lower); how fast its
+// patch may grow, units a frame. over: its heights are over the ground under the ship (otherwise over the Moon's
+// datum).
+// A ring is there, and has had time to grow to its reach, before any of its own shape shows. So a ship coming down
+// sees all the ground of a ring take its shape together and by degrees, as its height falls through `high` (see
+// fineSoft): not at the ring's edge as that sweeps outward, one crater after another in a fifth of a second each.
+// The finest ring is for a ship close to the ground, and is gone well under the height the ship cruises at (which
+// dips as a boulder passes beneath). Its edge lies a unit ahead of the ship, a quarter of the way up the picture
+// from there, and at cruising speed every small crater that crossed it went from paint on flat ground to its full
+// depth in an eighth of a second.
+const TILES = [{ per: 16 * MOON_GREW, reach: 5.2, sizes: 1, from: 12, high: [5, 9], grow: 0.05 }, { per: 64 * MOON_GREW, reach: 1.05, sizes: 3, from: 0.5, high: [0.1, 0.35], over: true, grow: 0.03 }];
+const fineSoft = [0, 0];                               // for each ring: how much of the coarser ground's shape it keeps at the ship's height (0: none — it has all its own; 1: all of it)
 const fineTiles = [new Map(), new Map()], fineSeen = [[], []], fineR = [0, 0], fineAt = [0, 0, 1], fineMid = [fineAt, [0, 0, 1]], fineLead = [[0, 0, 0], [0, 0, 0]], fineCand = [];   // (fineMid: the middle of each ring, as a way from the Moon's centre; fineAt is the coarser ring's)
 let fineAge = 0, fineMs = 0;
 const MOON_P0 = pieces.findIndex(p => p.b === moon), MOON_SIDE = 2 * moon.half / CH;
@@ -6054,6 +6065,8 @@ function tendFine(busy){
   if (!moon.fx) { fineR[0] = fineR[1] = 0; return; }
   if (moonProg !== moonClose) return;                  // (a test has asked for the Moon as it was: nothing fine is drawn, and what is built is kept)
   const d = into(moon, sub(s.pos, moon.pos)), r = len(d), hgt = r - moon.R, q = [0, 0, 0];
+  const low = hgt < TILES[0].from ? r - groundR(moon, sub(s.pos, moon.pos)) : hgt, highOf = T => T.over ? low : hgt, there = T => highOf(T) < T.from ? T.reach : 0;   // (the ship's height as a ring goes by it; and how far that ring reaches at that height: all its reach, or none)
+  for (let L = 0; L < TILES.length; L++) fineSoft[L] = sstep(TILES[L].high[0], TILES[L].high[1], highOf(TILES[L]));
   // Each ring is laid about a place AHEAD of the ship, along its way over the ground (fineLead: from the place under
   // the ship to the ring's middle, in the Moon's own axes), so that ground takes its final shape far out in front,
   // where it is small on the screen, and not under the ship's nose. The finest ring only as far ahead as leaves the
@@ -6061,7 +6074,7 @@ function tendFine(busy){
   // ahead of that as still leaves the finest wholly on ground that has its own shape. None while the ship is still;
   // and the rings follow the ship's turning gently, so that they do not swing about.
   { const rel = sub(s.pos, moon.pos), v = into(moon, sub(sub(s.vel, moon.vel), cross(moon.spin, rel))), vu = dot(v, d) / (r * r), h = [v[0] - d[0] * vu, v[1] - d[1] * vu, v[2] - d[2] * vu], sp = len(h), go = sstep(0.2, 1.0, sp) / Math.max(sp, 1e-6);
-    const Ra = TILES[0].reach * (1 - sstep(TILES[0].high[0], TILES[0].high[1], hgt)), Rb = TILES[1].reach * (1 - sstep(TILES[1].high[0], TILES[1].high[1], hgt));
+    const Ra = there(TILES[0]), Rb = there(TILES[1]);
     const topB = Math.max(0, 0.60 * Rb - 0.3), topA = topB + Math.max(0, 0.60 * Math.min(Ra, (Ra - 1.5 * CELL) / CUT_M) - 1.46 * 2 * moon.half / TILES[1].per - Rb) * 0.94;
     for (let L = 0; L < 2; L++) { const lead = fineLead[L], top = L ? topB : topA, m = fineMid[L]; let ll = 0;
       for (let i = 0; i < 3; i++) { lead[i] += (h[i] * go * top - lead[i]) * 0.06; ll += lead[i] * lead[i]; }
@@ -6069,7 +6082,7 @@ function tendFine(busy){
       const a = d[0] / r + lead[0] / moon.R, b = d[1] / r + lead[1] / moon.R, c = d[2] / r + lead[2] / moon.R, al = Math.hypot(a, b, c); m[0] = a / al; m[1] = b / al; m[2] = c / al; } }
   let want = null, wantD = 1e9;
   for (let L = 0; L < TILES.length; L++) {
-    const T = TILES[L], size = 2 * moon.half / T.per, Rw = T.reach * (1 - sstep(T.high[0], T.high[1], hgt)), map = fineTiles[L], at = fineMid[L];
+    const T = TILES[L], size = 2 * moon.half / T.per, Rw = there(T), map = fineTiles[L], at = fineMid[L];
     if (Rw <= 0) { fineR[L] = 0; continue; }
     let lim = L ? Math.min(Rw, Math.max(0.60 * fineEdge(L - 1) / CUT_M - 1.46 * size - Math.hypot(at[0] - fineAt[0], at[1] - fineAt[1], at[2] - fineAt[2]) * moon.R, 0)) : Rw; fineCand.length = 0;   // (finer ground is drawn in whole tiles, and all of every one must lie where the ground under it still has its own shape, which is told from that ring's own middle: see moonVs)
     for (let f = 0; f < 6; f++) {
@@ -6140,7 +6153,7 @@ function drawFine(P, at, reach, box){                  // (at, reach: only the t
   gl.enableVertexAttribArray(4);
   for (let L = 0; L < TILES.length; L++) {
     if (!fineSeen[L].length) continue;
-    gl.uniform4f(P.u.fine, fineMid[L][0], fineMid[L][1], fineMid[L][2], fineEdge(L) / CUT_M); gl.uniform1f(P.u.cell, fineCell(L));
+    gl.uniform4f(P.u.fine, fineMid[L][0], fineMid[L][1], fineMid[L][2], fineEdge(L) / CUT_M); gl.uniform1f(P.u.cell, fineCell(L)); if (P.u.soft) gl.uniform1f(P.u.soft, fineSoft[L]);
     const under = L + 1 < TILES.length && fineSeen[L + 1].length;   // (ground with finer ground over part of it is drawn a hair behind that)
     if (under) { gl.enable(gl.POLYGON_OFFSET_FILL); gl.polygonOffset(1, 32); }
     gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, idxBuf);
@@ -6314,7 +6327,7 @@ function drawMoon(){
       gl.drawArrays(gl.TRIANGLES, 0, c.rockN);
     }
     if (close && fineSeen[0].length) {
-      gl.uniform4f(P.u.fine, fineAt[0], fineAt[1], fineAt[2], fineEdge(0) / CUT_M); gl.enableVertexAttribArray(4);
+      gl.uniform4f(P.u.fine, fineAt[0], fineAt[1], fineAt[2], fineEdge(0) / CUT_M); if (P.u.soft) gl.uniform1f(P.u.soft, fineSoft[0]); gl.enableVertexAttribArray(4);
       for (const t of fineSeen[0]) {
         if (!t.rocks) continue;
         onFace(P, t);
