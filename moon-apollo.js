@@ -71,7 +71,7 @@ const compass = (r, deg) => mad(r.north.map(v => v * Math.cos(deg * RAD)), r.eas
 for (const r of SITES) {
   r.d = ll(r.lat, r.lon); r.true = r.d.map(v => v * m.R);
   r.north = unit(sub(ll(r.lat + 0.05, r.lon), r.d)); r.east = unit(sub(ll(r.lat, r.lon + 0.05), r.d));
-  r.at = r.true; r.put = null; r.show = 0; r.last = -1; r.clear = 1; r.ring = 0; r.best = null; r.far = 1e9; r.fk = FLAG * (r.big || 1); r.buf = r.flag[3] + "/" + (r.droop || 0);
+  r.at = r.true; r.put = null; r.show = 0; r.last = -1; r.clear = 1; r.ring = 0; r.will = 0; r.best = null; r.far = 1e9; r.fk = FLAG * (r.big || 1); r.buf = r.flag[3] + "/" + (r.droop || 0);
 }
 
 // ── The model ────────────────────────────────────────────────────────────────────────────────────────────────────
@@ -346,24 +346,27 @@ function tryAt(r, x, z){
 }
 // The nearest clean, level ground to the true spot: tried ring by ring outward from it, a few places a frame, until
 // one will do (no made-up crater under a pad or the flag, its pads on one plane to an eighth of a metre of the model,
-// that plane no steeper than one in five) —
-// or, by FAR out, the best there was. Then it is stood there: its foot on the plane that fits that ground, tilted
+// that plane no steeper than one in five) — and taken at once if that plane is level (LEVEL: one in ten). If it leans
+// more, the search goes on a little further out (MORE rings) for a level place, and failing one takes the least
+// leaning of those that would do: a lander is not left canted on a hillside with flat ground a short walk away.
+// Or, by FAR out with none that will do, the best there was. Then it is stood there: its foot on the plane that fits that ground, tilted
 // as the ground is (to 12 degrees at the most), its ladder the way it faced; the flag upright at its own bearing
 // and distance, on the ground that is there.
 function spot(r, budget){
   if (r.put) return r.put;
-  const STEP = 0.005;                                  // (rings this far apart, and places this far apart round each: a third of a pad's width, so that no clean place among the made-up craters is stepped over)
+  const LEVEL = 0.1, MORE = 16, STEP = 0.005;          // (rings this far apart, and places this far apart round each: a third of a pad's width, so that no clean place among the made-up craters is stepped over)
   for (let tries = 0; tries < budget && !r.done; ) {
     const ring = r.ring, count = ring ? Math.round(2 * Math.PI * ring) : 1;
     for (let k = r.k || 0; k < count; k++) {
       if (tries >= budget) { r.k = k; return null; }
       const a = k / count * 2 * Math.PI, x = ring * STEP * Math.cos(a), z = ring * STEP * Math.sin(a), score = tryAt(r, x, z); tries++;
       const ok = score < 1 && fit.worst < 0.12 * K && fit.slope < 0.2;
-      if (ok || !r.best || score < r.best.score) r.best = { x, z, score, worst: fit.worst, slope: fit.slope };
-      if (ok) { r.done = true; break; }
+      if (ok ? !r.will || fit.slope < r.best.slope : !r.will && (!r.best || score < r.best.score)) r.best = { x, z, score, worst: fit.worst, slope: fit.slope };
+      if (ok && !r.will) r.will = ring + 1;            // (the first ring with a place that will do, counted from one)
+      if (ok && fit.slope < LEVEL) { r.done = true; break; }
     }
     r.k = 0; r.ring++;
-    if (r.ring * STEP > FAR) r.done = true;
+    if (r.ring * STEP > FAR || (r.will && r.ring >= r.will + MORE)) r.done = true;
   }
   if (!r.done) return null;
   const b = r.best; tryAt(r, b.x, b.z);
@@ -378,13 +381,14 @@ function spot(r, budget){
   return r.put = { O, U, F, R, FO, FU, FX, FZ, off: Math.hypot(b.x, b.z), east: b.x, north: b.z, worst: b.worst, slope: b.slope, tilt: Math.min(tilt, 12 * RAD) / RAD, holed: b.score >= 1 };
 }
 // Whether the sun's ray from a lander's top clears the land (a mountain's shadow, at a low sun, is long): looked
-// for a few times a second, with the ground's own heights, out to five units; eased, so nothing snaps dark.
+// for a few times a second, with the ground's own heights, out to five units (and as much further as the Moon is
+// larger than 64 / pi in radius: its heights, and so its shadows, are larger with it); eased, so nothing snaps dark.
 function clearOf(r, sunM, dt){
   r.since = (r.since || 0) + dt;
   if (r.want === undefined || r.since > 0.25) {
     r.since = 0; r.want = 1;
     const top = mad(r.put.O, r.put.U, 5 * K);
-    if (dot(unit(top), sunM) > -0.05) for (let t = 0.12; t < 5.2; t *= 1.37) { const q = mad(top, sunM, t); if (len(q) - ground(unit(q)) < -0.002) { r.want = 0; break; } }
+    if (dot(unit(top), sunM) > -0.05) for (let t = 0.12, far = 5.2 * Math.round(m.R * Math.PI / 64); t < far; t *= 1.37) { const q = mad(top, sunM, t); if (len(q) - ground(unit(q)) < -0.002) { r.want = 0; break; } }
     if (r.clear === undefined) r.clear = r.want;
   }
   r.clear += clamp(r.want - r.clear, -dt * 1.5, dt * 1.5);

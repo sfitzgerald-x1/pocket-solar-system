@@ -311,7 +311,8 @@ let trailT = 0, trailLive = 0;
 // and y its height, and the six maps lie side by side along x. Everything that makes the ground (islands, plants,
 // grass) works in a map, as on a plane, and the shaders do the wrapping.
 const PLANET_R = 288 / Math.PI;     // the planet's radius at sea level, 91.7: a quarter of the way round it is 144 units, eighteen chunks of ground; small enough to see it curve and to fly round in a minute and a half, big enough for islands with mountains and open sea between
-const MOON_R = 64 / Math.PI;        // the moon's, 20.4: a quarter of the way round it is 32 units
+const MOON_R = 128 / Math.PI;       // the moon's, 40.7: a quarter of the way round it is 64 units
+const MOON_GREW = Math.round(MOON_R * Math.PI / 64);   // how many times the size it is of the Moon whose ground's made-up parts were sized (1, or 2): those keep their sizes in units — craters, boulders, pits, the dust's roll — so a larger Moon has more of them, not larger ones
 const SEA = -0.60;                  // the height sea level is given in the maps: the sky's units, in which the cloud deck lies from BASE to TOP
 const PITCH = 192;                  // how far apart the six maps lie along x
 const FACES = [                     // each face's axes: the way its map's x runs, its z, and straight out of it
@@ -323,7 +324,7 @@ const FACE_M = FACES.map(F => new Float32Array([...F[0], ...F[1], ...F[2]]));
 const faceX = f => (f - 2.5) * PITCH;                // the middle of a face's map
 // g: how hard it pulls at its surface; mu: g R²; half: half the width of one of its maps; top: how high its ground can stand
 const planet = { name: "planet", R: PLANET_R, g: 1.2, mu: 1.2 * PLANET_R * PLANET_R, pos: [0, 0, 0], vel: [0, 0, 0], half: 72, top: 5.6, air: 1 };
-const moon = { name: "moon", R: MOON_R, g: 0.7, mu: 0.7 * MOON_R * MOON_R, pos: [0, 0, 0], vel: [0, 0, 0], half: 16, top: 0.8, air: 0, far: 420 };
+const moon = { name: "moon", R: MOON_R, g: 0.7, mu: 0.7 * MOON_R * MOON_R, pos: [0, 0, 0], vel: [0, 0, 0], half: 16 * MOON_GREW, top: 0.8 * MOON_GREW, air: 0, far: 420, up: MOON_GREW > 1 ? 23 : 14 };   // (up: how high over it the autopilot parks the ship. A Moon of twice the radius and the same pull is gone round at 4.6 a second where the smaller is at 2.9, and a ship leaving it for the Earth from its far side sheds that and sinks before it climbs: from 23 up it comes no nearer the ground than from 14 over the smaller, about nine)
 // The sun: near enough to fly to, and small enough from the planet to be a sun in its sky (2.6° across the half).
 // Its pull is Newton's, like the others'. Its surface is where it is drawn, at R (`floor`: how far above that the
 // ship is stopped, which is not at all); there is nothing there to stand on, and to touch it is to be destroyed.
@@ -512,14 +513,14 @@ function moonSmooth(f, x, z, M){
 function moonLand(p, f, mx, mz, plain){
   const l = Math.hypot(p[0], p[1], p[2]), x = p[0] / l, y = p[1] / l, z = p[2] / l;
   if (real === 1) {                                    // the real Moon: its own shape, and the fine roughness of its dust
-    const rough = vn3(x * 23, y * 23 + 4, z * 23) - 0.5;
+    const G = MOON_GREW, rough = vn3(x * 23 * G, y * 23 * G + 4, z * 23 * G) - 0.5;
     if (f !== undefined && (Math.abs(mx) > moon.half || Math.abs(mz) > moon.half)) { inMap(moon, p); f = inMap.f; mx = inMap.x - faceX(f); mz = inMap.z; }   // (a place past the edge of its map: on the map it is in)
-    let h = (f !== undefined && moonMaps ? moonSmooth(f, mx, mz, moonMaps) : terra.moon.height(x, y, -z)) * MOON_UP + 0.045 * rough + (plain ? 0 : 0.02 * (vn3(x * 61 + 3, y * 61, z * 61) - 0.5)), rim = 0, floor = 0;
+    let h = (f !== undefined && moonMaps ? moonSmooth(f, mx, mz, moonMaps) : terra.moon.height(x, y, -z)) * MOON_UP + 0.045 * rough + (plain ? 0 : 0.02 * (vn3(x * 61 * G + 3, y * 61 * G, z * 61 * G) - 0.5)), rim = 0, floor = 0;
     // …and small craters at and under the grain of the real thing's picture (it has a point every 7 km, and holds
     // a crater whole from some 20 km across): pits 7 to 14 km across the half, as the real Moon is covered with —
     // one to a cell of a grid, where a cell has one. The largest of them are as large as the smallest craters the
     // picture holds whole.
-    const S = 34, gx = x * S, gy = y * S, gz = z * S, ix = Math.floor(gx), iy = Math.floor(gy), iz = Math.floor(gz);
+    const S = 34 * G, gx = x * S, gy = y * S, gz = z * S, ix = Math.floor(gx), iy = Math.floor(gy), iz = Math.floor(gz);
     if (h3(ix, iy, iz) < 0.6) {
       const r0 = 0.14 + 0.13 * h3(ix + 7, iy + 3, iz + 11), room = 1 - 2 * r0;
       const q = Math.hypot(gx - ix - 0.5 - (h3(ix + 1, iy + 5, iz + 2) - 0.5) * room, gy - iy - 0.5 - (h3(ix + 4, iy + 1, iz + 9) - 0.5) * room, gz - iz - 0.5 - (h3(ix + 8, iy + 6, iz + 3) - 0.5) * room) / r0;
@@ -1287,6 +1288,7 @@ const DETAIL = [4.5, 2.2];                               // plants: no detail be
 const BORN = [14, 1.0];                              // plants: ground built in sight further off than the first distance has its plants come in over so many seconds from when it is built (see PLANT_VS); nearer ground has them at once
 const swardShare = d => SWARD.grow * Math.pow(SWARD.full / Math.max(d, SWARD.full), SWARD.power) * (1 - sstep(SWARD.fade, SWARD.far, d));
 const moonIdx = quads(NM);
+const NC = 8, coarseIdx = quads(NC + 2);                 // the moon's whole ball, coarsely, with a skirt round each chunk: see buildCoarse
 // The ground of one chunk of a world's map, n cells a side, from (x0, z0): null if it is all open sea. Each vertex:
 // its place in the map, its normal, how far inland, and its island's growth.
 // What grows on the real land, by its kind, for the plants and the grass (which know only islands): rainforest as
@@ -1361,6 +1363,29 @@ function buildGround(b, x0, z0, n, part){
   }
   const buf = gl.createBuffer(); gl.bindBuffer(gl.ARRAY_BUFFER, buf); gl.bufferData(gl.ARRAY_BUFFER, grid, gl.STATIC_DRAW);
   return { b, grid: buf, most, hts, ds, who, was, W, cell, n, x0, z0, veg: null, vegN: 0, grass: null, grassN: 0 };
+}
+// The moon's whole ball, coarsely: every chunk of its map with NC cells a side, all of them built before any of it
+// is drawn (tendLand), a few milliseconds' worth a frame — so that the Moon is whole from the first it is seen, not
+// a chunk at a time. Each chunk's ground proper takes its place as that is built. A corner here is a corner of that
+// finer ground too, at the same height; its normal is the lie of the ground over these wider cells, which from far
+// off is the same Moon with a smoother edge to its night. A skirt is let down all round each chunk's edge, so that
+// where it meets one built finer no sky shows between their edges. The vertices are the ground's own (buildGround).
+function buildCoarse(p){
+  const cell = CH / NC, W = NC + 3, grid = new Float32Array(W * W * 11), hts = new Float32Array(W * W), at = [0, 0, 0], drop = 0.02 * moon.R;
+  for (let j = 0; j < W; j++) for (let i = 0; i < W; i++) {
+    const q = (j * W + i) * 11; hts[j * W + i] = moonLand(onGlobe(moon, p.x0 + (i - 1) * cell, SEA, p.z0 + (j - 1) * cell, at));
+    grid[q + 6] = moonLand.rim; grid[q + 7] = moonLand.floor; grid[q + 8] = moonLand.mare; grid[q + 9] = moonLand.ray;
+  }
+  for (let j = 1; j <= NC + 1; j++) for (let i = 1; i <= NC + 1; i++) {
+    const k = j * W + i, q = k * 11, nx = hts[k - 1] - hts[k + 1], nz = hts[k - W] - hts[k + W], nl = Math.hypot(nx, 2 * cell, nz);
+    grid[q] = p.x0 + (i - 1) * cell; grid[q + 1] = hts[k]; grid[q + 2] = p.z0 + (j - 1) * cell; grid[q + 3] = nx / nl; grid[q + 4] = 2 * cell / nl; grid[q + 5] = nz / nl;
+  }
+  for (let j = 0; j < W; j++) for (let i = 0; i < W; i++) {   // the skirt: each corner of the edge again, lower
+    const jj = clamp(j, 1, NC + 1), ii = clamp(i, 1, NC + 1); if (jj === j && ii === i) continue;
+    const q = (j * W + i) * 11, k = (jj * W + ii) * 11; for (let c = 0; c < 11; c++) grid[q + c] = grid[k + c]; grid[q + 1] -= drop;
+  }
+  const buf = gl.createBuffer(); gl.bindBuffer(gl.ARRAY_BUFFER, buf); gl.bufferData(gl.ARRAY_BUFFER, grid, gl.STATIC_DRAW);
+  return { grid: buf };
 }
 // The boulders of one chunk of the moon's map: each a rough lump of twenty faces, squat and half sunk in the dust.
 // They are given to the GPU as ground is (see buildGround), so the moon's own shader lights them.
@@ -1696,6 +1721,7 @@ for (const b of [planet, moon]) for (let f = 0; f < 6; f++) for (let j = 0; j < 
   const x0 = faceX(f) - b.half + i * CH, z0 = -b.half + j * CH;
   pieces.push({ b, f, x0, z0, mid: onGlobe(b, x0 + CH / 2, SEA, z0 + CH / 2, [0, 0, 0]), far: undefined, near: null, d: 0 });
 }
+const moonPieces = pieces.filter(p => p.b === moon); let coarseMade = 0, moonOrder = null, moonAt = 0;   // (the moon's; and how many of them have their coarse ground — p.coarse: see buildCoarse)
 // One of the other planets' chunks (see /planets.js: b.ch is the width of one, a whole number of them to a face).
 // They are made when the camera comes into the planet's sphere with its real ground in, and let go when it leaves.
 function piecesOf(b){
@@ -1782,14 +1808,30 @@ function tendLand(busy){                              // busy: this frame has ha
     } else { nearQueue.shift(); busy = tendLand.rich = true; p.near = buildGround(p.b, p.x0, p.z0, N); if (p.near) { if (p.b === moon) buildRocks(p.near, p.f); p.near.hts = p.near.ds = p.near.who = null; } }
   }
   let made = busy ? 9 : 0;                            // (a frame that builds a chunk with everything on it builds nothing else)
+  if (coarseMade < moonPieces.length) {                // (the moon's whole ball, coarsely, before anything else of the bare ground: about three milliseconds' worth a frame)
+    for (const t0 = performance.now(); coarseMade < moonPieces.length && performance.now() - t0 < 3; coarseMade++) if (moonPieces[coarseMade].far === undefined) moonPieces[coarseMade].coarse = buildCoarse(moonPieces[coarseMade]);   // (not where the ground proper is there already)
+    made = 9;
+  }
+  // The moon's ground proper waits while the camera is far from it in another world's air: there the frames are that
+  // world's, and the moon is a disc in its sky that its coarse ball draws as well. It is built once the camera is out of
+  // that air, or near enough the moon that its land's own shadows are looked for (the coarse ball has none) — and then
+  // in a turn of its own, nearest the camera first, not in the line below with the Earth's far ground: at speed that
+  // line is begun again every few frames, and the pieces of the Earth out of reach would be looked through first.
+  const moonWaits = real === 1 && Math.hypot(camIn[0], camIn[1], camIn[2]) > 150 * MOON_GREW && (landAt || Math.hypot(camE[0], camE[1], camE[2]) < PLANET_R + AIR_TOP);
+  if (!moonWaits && made < 3 && moonAt >= 0) {
+    if (!moonOrder || (due && moonAt > 0)) { moonOrder = moonPieces.filter(p => p.far === undefined); for (const p of moonOrder) p.d = awayOf(p); moonOrder.sort((p, q) => p.d - q.d); moonAt = 0; }
+    while (moonAt < moonOrder.length && made < 3) { const p = moonOrder[moonAt++]; if (p.far !== undefined) continue; const c = buildGround(moon, p.x0, p.z0, NM); if (c) { c.hts = c.ds = c.who = null; made += 3 / MOON_GREW; } p.far = c; }   // (a chunk of the moon is three times the work of one of the Earth's far ground — and on a Moon with four times as many of them, two are built a frame)
+    if (moonAt >= moonOrder.length && !moonOrder.some(p => p.far === undefined)) moonAt = -1;   // (all of it is there)
+  }
   const far0 = performance.now();
   for (let tried = 0; farAt < farOrder.length && made < 3 && tried < 48 && (made === 0 || performance.now() - far0 < 2.5); tried++) {
     const p = farOrder[farAt++];
     if (p.far !== undefined) continue;
     if (p.b === planet && real === 1 && p.d > FAR_REACH) continue;
+    if (p.b === moon) continue;                      // (the moon's: in their own turn, above)
     if (p.b.sight && p.d > p.b.sight[0]) continue;      // (a world whose ground is seen only from near: no further than that)
     const c = buildGround(p.b, p.x0, p.z0, p.b === moon ? NM : fineHere(p) ? 2 * NF : NF);
-    if (c) { c.hts = c.ds = c.who = null; made += p.b === moon || p.fine ? 3 : p.b.ball ? 0.5 : 1; }   // (a chunk of the moon is three times the work; so is an island's; one of another planet's, half)
+    if (c) { c.hts = c.ds = c.who = null; made += p.b === moon ? 3 / MOON_GREW : p.fine ? 3 : p.b.ball ? 0.5 : 1; }   // (a chunk of the moon is three times the work — and on a Moon with four times as many of them, two are built a frame; so is an island's; one of another planet's, half)
     p.far = c; if (p.b.ball && p.b.todo > 0) p.b.todo--;
   }
   nearAge++;
@@ -3085,6 +3127,7 @@ uniform sampler2D u_moonTex; uniform float u_realMoon, u_far; uniform vec3 u_tin
 // (Fine ground slides its number to the coarser ground's with its shape — the coarser triangle's three corners are
 // looked from as well — so a shadow's edge does not step where fine ground meets coarse.)
 const MOON_REAL_TOP = 10300 * MOON_UP;   // the highest the Moon's real ground stands (its data's highest point is 10,288 m)
+moon.high = MOON_REAL_TOP + 0.1;         // (and the highest anything drawn of it stands: a boulder on that. What is over the horizon is judged by it — see gather; moon.top is the flight's bound, which has room)
 let landShadows = 1;                     // (a test may ask for the ground without them)
 // Light thrown back into the Moon's shadows by the sunlit ground about them (a crater's wall that faces away from the
 // sun looks at the wall the sun is full on). OFF: 0. It has not been asked for; 0.12 is the strength it was tried
@@ -3132,7 +3175,7 @@ float ${name}(vec3 up, vec3 sun){
 }
 `;
 }
-const LAND_CLEAR = landClearGlsl({ mirror: true, span: 0.1 * MOON_TALL / MOON_WAS, lift: 0.004 * MOON_TALL / MOON_WAS });   // (a tenth and 0.004 were for the Moon MOON_WAS times tall)
+const LAND_CLEAR = landClearGlsl({ mirror: true, span: 0.1 * MOON_TALL / MOON_WAS, lift: 0.004 * MOON_TALL / MOON_WAS * MOON_GREW, reach: 5.2 * MOON_GREW, looks: 10 + 2 * MOON_GREW });   // (a tenth and 0.004 were for the Moon MOON_WAS times tall)
 // The Moon's ground close to, once /airless.js is in (which see): the same real brightness and the same sunlight,
 // and on them the craters the real map is too coarse to hold — each a slope's tilt, a shadow of its own rim, a tone —
 // lit as dust with no air over it is: as bright seen aslant as seen square on (so a slope does not darken toward
@@ -3709,6 +3752,9 @@ gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, farIdx, gl.STATIC_DRAW);
 const moonIdxBuf = gl.createBuffer();
 gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, moonIdxBuf);
 gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, moonIdx, gl.STATIC_DRAW);
+const coarseIdxBuf = gl.createBuffer();
+gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, coarseIdxBuf);
+gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, coarseIdx, gl.STATIC_DRAW);
 
 // ── Flight ──────────────────────────────────────────────────────────────────
 // One simulation, Newton's: the ship has a place, a velocity and an attitude, in the planet's axes. Gravity pulls
@@ -3796,8 +3842,8 @@ function flyOf(b){                                   // a flying world against t
 }
 // The Moon flies low as the Earth does, too (one switch). Its ground stands tall for so small a world, so its flight
 // air is not scaled to its size but ends, as every flying world's may at the most, three quarters of the way up to the
-// orbit the autopilot leaves the ship in (14 up: at 10.5). And its pull is strong for its size (0.58 of the Earth's
-// on a world a fifth as wide), so under that top the air thins as slowly as its pull is strong (flyDeep: the height
+// orbit the autopilot left the ship in over a Moon of half this size (14 up: at 10.5; kept there now that it parks at 23). And its pull is strong for its size (0.58 of the Earth's
+// on a world two fifths as wide), so under that top the air thins as slowly as its pull is strong (flyDeep: the height
 // over which it thins is the Earth's times 0.58, not times 0.375) — as it does, near enough, on every planet, whose
 // size and pull go together: else a ship lifting off is out of the air its wings need before they have it, and what
 // holds a ship low over the Earth does not hold it there. It looks as airless as ever: only the flying is the Earth's.
@@ -4003,8 +4049,8 @@ setMoon(0);
 // circular orbit at each height, slower the higher, and √2 times it is escape. The worlds are small and heavy for
 // their size (as that game's are), so those speeds are several seconds of the engines apart.
 const SUN_REACH = [450, 900];                        // inside 450 of the sun's centre the ship feels the sun alone; beyond 900, the planet (and the moon) and only the sun's tide
-const MOON_REACH = [60, 100], MOON_FADE = 85;   // inside 60 of the moon's centre the ship falls round the planet just as the moon does; its own pull is whole out to 85 and gone at 100
-const MOON_HOLD = 90, PLANET_HOLD = 1e9, SUN_HOLD = 1100;   // whose gravity the ship is said to be in: the moon's, this near its centre; the planet's, this near its own; beyond both, open space
+const MOON_REACH = MOON_GREW > 1 ? [104, 174] : [60, 100], MOON_FADE = MOON_GREW > 1 ? 148 : 85;   // inside the first of the moon's centre the ship falls round the planet just as the moon does; its own pull is whole out to MOON_FADE and gone at the second. (Shares of how far from its middle its pull meets the planet's: 0.98, 1.39 and 1.64 of it. That point is 61 out for a Moon of 20.4 and 106.5 for one of twice the radius and the same pull at its ground: four times the mass, so it moves by the root of that against the two worlds' distance, not by the radius.)
+const MOON_HOLD = MOON_GREW > 1 ? 157 : 90, PLANET_HOLD = 1e9, SUN_HOLD = 1100;   // whose gravity the ship is said to be in: the moon's, this near its centre; the planet's, this near its own; beyond both, open space
 const SUN_G = sun.pos.map(v => v * sun.mu / (sun.far * sun.far * sun.far));
 function gravity(p, out){
   const r = len(p), k = -planet.mu / (r * r * r);
@@ -4303,7 +4349,7 @@ const refOf = p => planetAt(p) || (Math.hypot(p[0] - moon.pos[0], p[1] - moon.po
 // It keeps the way it was going. Any flying control, or C again, hands it straight back. It is one thing with the
 // load flight (which is cruise along the sunset, until the first touch) and with the ship left alone in the air
 // (which is cruise begun by nobody being there). At each world: how high over the ground, and how fast over it.
-const CRUISE_AT = { planet: [LOW, 1.9], moon: [0.70, 1.3], sun: [6.0, 3.5] };   // (at the Earth: well over the speed its wings need, so that handed back it has time in hand)
+const CRUISE_AT = { planet: [LOW, 1.9], moon: [0.70, MOON_GREW > 1 ? 1.8 : 1.3], sun: [6.0, 3.5] };   // (at the Earth: well over the speed its wings need, so that handed back it has time in hand)
 // From ?at=moon (which begins over the Moon's line of early morning, to show its ground in a low sun) a cruise over
 // the Moon keeps to that line: it is turned, gently and for as long as it is left alone, to go round the Moon where
 // the sun stands some six degrees up — a circle that is day all the way round. (Any other cruise goes straight on,
@@ -5054,6 +5100,7 @@ function stillLoading(){
       ground = groundIn();
     }
   }
+  if (ground && (MORNING || AT_APOLLO || WATCH === "moon") && real === 1 && window.airless && moonIn !== 2) { tendMoon(0, 10); ground = moonIn === 2; }   // (a page that begins on the Moon: its small craters too, ten milliseconds' worth a frame — they are ground, and the ship will be stood on them)
   // …and the Earth's own pictures (the kinds of country, the night lights, the rivers, the land's true colour: see
   // /earth-life.js). They are asked for as soon as the Earth's ground data has come, and made ready while there is
   // still nothing to see: the first frame waits for them, LIFE_WAIT seconds at the most after the ground is built
@@ -5371,7 +5418,7 @@ function step(dt){
   for (let a = 0; a < 3; a++) { const q = into(planet, L[a]); cam.localB[a * 3] = q[0]; cam.localB[a * 3 + 1] = q[1]; cam.localB[a * 3 + 2] = q[2]; }
   const toSun = norm(sub(sun.pos, camPos)), toMoon = sub(moon.pos, camPos);
   sky.sunDir = [dot(toSun, le), dot(toSun, lu), dot(toSun, ln)];
-  cam.moon = [dot(toMoon, le), dot(toMoon, lu), dot(toMoon, ln), MOON_R - 0.4];
+  cam.moon = [dot(toMoon, le), dot(toMoon, lu), dot(toMoon, ln), MOON_R - 0.4 * MOON_GREW];
   cam.sun = sun.R / Math.max(len(sub(sun.pos, camPos)), 1.02 * sun.R);
   cam.sunFx = sunReady() ? sstep(sky.layer.peak + 1.5, sky.layer.peak + 13, cam.alt) : 0;
   moonShadow(L);
@@ -5403,7 +5450,7 @@ function step(dt){
   readout();
   if (!catching) tendLand(tendChart(s.t < 0.5 ? 8000 : 20000) || s.t < 0.05);   // (the first frame has the page's own work to do)
   if (!catching) { tendMoon(len(toMoon), s.t < 0.5); tendFine(tendLand.rich); }
-  if (!apolloAsked && real === 1 && !catching && (len(toMoon) < 140 || AT_APOLLO)) { apolloAsked = true; fetchScript(SCRIPT_DIR + "moon-apollo.js").then(() => { if (window.moonApollo) window.moonApollo({ moon, kit: moonKit }); }).catch(() => {}); }   // (the Apollo landers: sent for the first time the ship comes near the real Moon — see moonKit)
+  if (!apolloAsked && real === 1 && !catching && (len(toMoon) < MOON_R + 120 || AT_APOLLO)) { apolloAsked = true; fetchScript(SCRIPT_DIR + "moon-apollo.js").then(() => { if (window.moonApollo) window.moonApollo({ moon, kit: moonKit }); }).catch(() => {}); }   // (the Apollo landers: sent for the first time the ship comes near the real Moon — see moonKit)
 
   // how deep in cloud the ship is, for the fade into it
   if ((s.look -= dt) <= 0) { s.look = 0.12; const q = into(planet, s.pos); s.fogWant = sky.density(q[0], q[1], q[2]); }
@@ -5500,7 +5547,7 @@ function moonRed(){
 // any ground the sun still reaches). So within RED_NEAR[0] of the Moon's middle all of the red is seen; from
 // RED_NEAR[1] off, moonRed's share of it, eased between — and the Earth is farther off than that, where the Moon in
 // eclipse is seen as it always was.
-const RED_NEAR = [60, 160];
+const RED_NEAR = [40 + 20 * MOON_GREW, 140 + 20 * MOON_GREW];   // (40 and 140 over the Moon's ground, whatever its size)
 function redSeen(eye){
   const r = moonRed();
   return r + (1 - r) * (1 - sstep(RED_NEAR[0], RED_NEAR[1], len(sub(eye, moon.pos))));
@@ -5576,7 +5623,7 @@ function moonShadow(L){
   if (c === moon) cam.ecl = { ax: [dot(a, L[0]), dot(a, L[1]), dot(a, L[2]), shade.on ? 1 : 0], k: shade.k, seen: shade.seen, moonlit: shade.moonlit, r: MOON_R };
   else {                                             // a planet: the sky is given it where it is given the Moon (the dark disc before the sun, and what is lit past it), with its shadow marked as one to be worked out exactly (2); and the worlds' own programs are told the same by the sign of k[2]
     const to = sub(c.pos, camPos);
-    cam.moon = [dot(to, L[0]), dot(to, L[1]), dot(to, L[2]), cR * (1 - 0.4 / MOON_R)];   // (a little inside its drawn ball, in the proportion the Moon's own mask is)
+    cam.moon = [dot(to, L[0]), dot(to, L[1]), dot(to, L[2]), cR * (1 - 0.4 * MOON_GREW / MOON_R)];   // (a little inside its drawn ball, in the proportion the Moon's own mask is)
     cam.ecl = { ax: [dot(a, L[0]), dot(a, L[1]), dot(a, L[2]), 2], k: [shade.k[0], shade.k[1], shade.k[2], shade.k[3]], seen: shade.seen, moonlit: shade.moonlit, r: cR };
     shade.k[2] = -shade.k[2];
   }
@@ -5683,17 +5730,17 @@ function lampTell(gl, U, origin, turn, size, gain){
   if (U.lampUp) { const up = turn(L.up); gl.uniform3f(U.lampUp, up[0], up[1], up[2]); }
 }
 // The chunks of a world's ground that are in sight: seen, those built with everything on them; bare, the rest.
-const seen = [], bare = [];
+const seen = [], bare = [], rough = [];              // (rough: the moon's chunks that have only their coarse ground yet — drawMoon draws them)
 function gather(b){
-  seen.length = bare.length = 0;
+  seen.length = bare.length = rough.length = 0;
   const e = into(b, sub(camPos, b.pos)), re = len(e), f = into(b, camView[2]);
-  const reach = Math.cos(Math.min(Math.PI, Math.acos(Math.min(1, b.R / re)) + Math.acos(b.R / (b.R + b.top)) + 0.75 * (b.ch || CH) / b.R)) * re * b.R;
+  const reach = Math.cos(Math.min(Math.PI, Math.acos(Math.min(1, b.R / re)) + Math.acos(b.R / (b.R + (b.high || b.top))) + 0.75 * (b.ch || CH) / b.R)) * re * b.R;
   for (const p of pieces) {
-    if (p.b !== b || !(p.far || (p.near && p.near.grid))) continue;
+    if (p.b !== b || !(p.far || p.coarse || (p.near && p.near.grid))) continue;
     const m = p.mid, dx = m[0] - e[0], dy = m[1] - e[1], dz = m[2] - e[2];
     if (m[0] * e[0] + m[1] * e[1] + m[2] * e[2] < reach) continue;               // over the horizon
     if (dx * f[0] + dy * f[1] + dz * f[2] < -(b.ch || CH)) continue;                       // behind the camera
-    if (p.near && p.near.grid) seen.push([p.near, Math.hypot(dx, dy, dz), p]); else if (p.far) bare.push(p);
+    if (p.near && p.near.grid) seen.push([p.near, Math.hypot(dx, dy, dz), p]); else if (p.far) bare.push(p); else if (coarseMade === moonPieces.length) rough.push(p);   // (none of the coarse ball is drawn until all of it is built)
   }
 }
 // Whether any of a world is in the frame.
@@ -5951,10 +5998,10 @@ const moonTint = [1, 1, 1], moonGlow = [0, 0, 0];
 // TILES: for each fineness, how many tiles cross a face (each is 40 cells a side); how far round the ship it is
 // drawn; how many sizes of crater it can hold; between what heights of the ship it is given up; how fast its patch
 // may grow, units a frame.
-const TILES = [{ per: 16, reach: 5.2, sizes: 1, high: [5, 9], grow: 0.05 }, { per: 64, reach: 1.05, sizes: 3, high: [1.5, 3], grow: 0.03 }];
+const TILES = [{ per: 16 * MOON_GREW, reach: 5.2, sizes: 1, high: [5, 9], grow: 0.05 }, { per: 64 * MOON_GREW, reach: 1.05, sizes: 3, high: [1.5, 3], grow: 0.03 }];
 const fineTiles = [new Map(), new Map()], fineSeen = [[], []], fineR = [0, 0], fineAt = [0, 0, 1], fineMid = [fineAt, [0, 0, 1]], fineLead = [[0, 0, 0], [0, 0, 0]], fineCand = [];   // (fineMid: the middle of each ring, as a way from the Moon's centre; fineAt is the coarser ring's)
 let fineAge = 0, fineMs = 0;
-const MOON_P0 = pieces.findIndex(p => p.b === moon);
+const MOON_P0 = pieces.findIndex(p => p.b === moon), MOON_SIDE = 2 * moon.half / CH;
 // Ground as a coarser mesh draws it: its heights at the mesh's own corners, c apart, and between them the flat
 // triangles the mesh joins them with (two to a square, cut from one corner to the other as quads() cuts them).
 // at(x, z): the ground at a corner — [its height as drawn, how much of a rim, of a floor, its height for the normal].
@@ -6031,10 +6078,10 @@ function tendFine(busy){
         const xc = (i + 0.5) * size - moon.half, zc = (j + 0.5) * size - moon.half; onGlobe(moon, faceX(f) + xc, SEA, zc, q);
         const dist = Math.hypot(q[0] / moon.R - at[0], q[1] / moon.R - at[1], q[2] / moon.R - at[2]) * moon.R - 0.75 * size;   // how near the ring's middle the nearest of the tile can be
         if (dist > Rw + size) continue;
-        const key = (f * 64 + j) * 64 + i; let t = map.get(key);
+        const key = (f * 64 * MOON_GREW + j) * 64 * MOON_GREW + i; let t = map.get(key);
         if (!t) { if (dist + L < wantD) { want = [L, f, i, j, key]; wantD = dist + L; } if (dist < lim) lim = Math.max(dist, 0); continue; }
         t.seen = fineAge;
-        if (!L) { const pc = pieces[MOON_P0 + (f * 4 + Math.floor((zc + moon.half) / CH)) * 4 + Math.floor((xc + moon.half) / CH)]; if (!pc.near || !pc.near.grid) { if (dist < lim) lim = Math.max(dist, 0); continue; } }   // (the chunk it lies in is not built yet)
+        if (!L) { const pc = pieces[MOON_P0 + (f * MOON_SIDE + Math.floor((zc + moon.half) / CH)) * MOON_SIDE + Math.floor((xc + moon.half) / CH)]; if (!pc.near || !pc.near.grid) { if (dist < lim) lim = Math.max(dist, 0); continue; } }   // (the chunk it lies in is not built yet)
         fineCand.push(t, dist);
       }
     }
@@ -6120,13 +6167,13 @@ function drawFine(P, at, reach, box){                  // (at, reach: only the t
 let shadeProg = null;                                 // the program that draws the boulders' shadows (made with moonClose)
 let moonIn = 0, moonJob = null, moonClose = null;     // 0: not begun; 1: being made; 2: in — or not to be had. moonClose: the program, once made
 const moonPlain = moonProg;
-function tendMoon(far, now){                          // far: how far off the Moon's middle is; now: all at once (the page is only beginning)
+function tendMoon(far, now){                          // far: how far off the Moon's middle is; now: all at once (the page is only beginning) — or, a number, so many milliseconds' worth at this call, the rest of it finished at once
   if (moonIn === 2) return;
   if (!moonIn) {
     if (!window.airless || real !== 1) { if (!loading) moonIn = 2; return; }   // (it did not come with the ground: not on this visit)
-    if (far > 260 && s.target !== moon && s.pilot !== moon) return;
+    if (far > 200 + 60 * MOON_GREW && s.target !== moon && s.pilot !== moon) return;
     let steep = 0; const p = [0, 0, 0], q = [0, 0, 0], high = (x, z) => terra.moon.height((onGlobe(moon, x, SEA, z, q), q[0]), q[1], -q[2]) * MOON_UP;
-    moonIn = 1; moonJob = { P: null, maps: moonGrid(), fx: window.airless.field({ R: moon.R, wide: 2 * moon.half, seed: 1969, levels: 8, solid: 3, deep: 0.2, age(f, u, v){
+    moonIn = 1; moonJob = { P: null, maps: moonGrid(), fx: window.airless.field({ R: moon.R, wide: 2 * moon.half, seed: 1969, levels: 8, solid: 3, deep: 0.2, cells: 64 * MOON_GREW, chart: 64 * MOON_GREW, rocks: { cells: MOON_GREW }, age(f, u, v){
       const x = faceX(f) + (u - 0.5) * 2 * moon.half, z = (v - 0.5) * 2 * moon.half; onGlobe(moon, x, SEA, z, p);
       let slope = 0;                                  // (the steepest the real ground is in this square, looked at in nine places)
       for (let k = 0; k < 9; k++) { const sx = x + (k % 3 - 1) * 0.17, sz = z + ((k / 3 | 0) - 1) * 0.17; slope = Math.max(slope, Math.hypot(high(sx + 0.08, sz) - high(sx - 0.08, sz), high(sx, sz + 0.08) - high(sx, sz - 0.08)) / 0.16); }
@@ -6136,7 +6183,7 @@ function tendMoon(far, now){                          // far: how far off the Mo
   }
   try {
     const j = moonJob;
-    if (!j.fx.fill(now ? undefined : 1.5)) return;
+    if (!j.fx.fill(now === true ? undefined : now || 1.5)) return;
     if (!j.P) { j.P = later(moonVs, moonFs(j.fx), ["a_p", "a_n", "a_d", "a_k", "a_c"]); j.S = later(SHADE_VS, SHADE_FS, ["a_p", "a_n", "a_d", "a_k", "a_c"]); if (!now) return; }
     const P = j.P.done(now), S = j.S.done(now);
     if (P === undefined || S === undefined) return;
@@ -6159,7 +6206,7 @@ function tendMoon(far, now){                          // far: how far off the Mo
 // craters are in; and its triangles near a place, drawn again with a program of the file's own that takes moonVs's
 // corners, for a shadow laid on them); and the light there.
 let apolloAsked = false;
-const moonTall = far => real === 1 ? 1 - (1 - 0.06 * MOON_WAS / MOON_TALL) * sstep(40, 150, far) : 1;   // how much of its relief the Moon is drawn with, by how far off its middle is (u_tall: from far off the real Moon's shape is 0.72 of life: 6% of what it was at MOON_WAS)
+const moonTall = far => real === 1 ? 1 - (1 - 0.06 * MOON_WAS / MOON_TALL) * sstep(40 * MOON_GREW, 150 * MOON_GREW, far) : 1;   // how much of its relief the Moon is drawn with, by how far off its middle is (u_tall: from far off the real Moon's shape is 0.72 of life: 6% of what it was at MOON_WAS)
 const moonKit = {
   later, groundR, outof, faceX, fine: FINE, glsl: { WORLD, HEAD, ECLIPSE, FS_HEAD },
   inMap: p => { inMap(moon, p); return inMap; },
@@ -6214,8 +6261,8 @@ function drawMoon(){
   moonTint[0] = 1; moonTint[1] = 1 - 0.26 * warm; moonTint[2] = 1 - 0.50 * warm;
   gl.uniform1i(moonProg.u.moonTex, 6);
   gl.uniform1f(moonProg.u.realMoon, real === 1 ? 1 : 0);
-  gl.uniform1f(moonProg.u.far, real === 1 ? sstep(40, 150, far) : 0);
-  if (moonProg.u.land) gl.uniform4f(moonProg.u.land, MOON_UP, MOON_REAL_TOP, real === 1 && far < 150 ? landShadows : 0, 0);   // (from far off they are not looked for: the far Moon is as it was)
+  gl.uniform1f(moonProg.u.far, real === 1 ? sstep(40 * MOON_GREW, 150 * MOON_GREW, far) : 0);
+  if (moonProg.u.land) gl.uniform4f(moonProg.u.land, MOON_UP, MOON_REAL_TOP, real === 1 && far < 150 * MOON_GREW ? landShadows : 0, 0);   // (from far off they are not looked for: the far Moon is as it was)
   gl.uniform1f(moonProg.u.tall, moonTall(far));
   gl.uniform3f(moonProg.u.tint, moonTint[0], moonTint[1], moonTint[2]);
   gl.uniform3f(moonProg.u.glow, moonGlow[0], moonGlow[1], moonGlow[2]);
@@ -6226,7 +6273,7 @@ function drawMoon(){
   const sunM = into(moon, sub(sun.pos, moon.pos)), earthM = into(moon, sub(planet.pos, moon.pos));
   const inPlanets = shade.on && shade.by !== moon && sunPast(moon.pos, shade.by) < 1 ? shade.by : null;   // (an inner planet's shadow on the Moon, as on the Earth beside it)
   gl.uniform1f(moonProg.u.shRed, redSeen(camPos));
-  if (moonProg.u.axFace) moon.fx.bind(gl, moonProg, 1, 2, 1 - sstep(40, 150, far));   // its craters (units 1 and 2 are the Earth's ground's, which takes them back each time it is drawn)
+  if (moonProg.u.axFace) moon.fx.bind(gl, moonProg, 1, 2, 1 - sstep(40 * MOON_GREW, 150 * MOON_GREW, far));   // its craters (units 1 and 2 are the Earth's ground's, which takes them back each time it is drawn)
   sunPast(moon.pos, planet);
   gl.uniform4f(moonProg.u.shSun, sunM[0], sunM[1], sunM[2], sun.R);
   const earthNear = eclipseAt.apart < eclipseAt.size + eclipseAt.sun + 0.12;
@@ -6245,6 +6292,11 @@ function drawMoon(){
   if (under) { gl.enable(gl.POLYGON_OFFSET_FILL); gl.polygonOffset(2, 64); }   // (and where the two lie together, at the fine ground's edge, they are drawn behind it: by enough that the two, which are one surface made of different triangles, never come out the other way round in the rounding)
   grounds(moonProg);
   if (under) gl.disable(gl.POLYGON_OFFSET_FILL);
+  if (rough.length) {                                  // (the chunks that have only their coarse ground yet — without the land's own shadows, which corners so far apart cannot place)
+    if (moonProg.u.land) gl.uniform4f(moonProg.u.land, MOON_UP, MOON_REAL_TOP, 0, 0);
+    gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, coarseIdxBuf); for (const p of rough) ground(moonProg, p.coarse, p, coarseIdx.length);
+    if (moonProg.u.land) gl.uniform4f(moonProg.u.land, MOON_UP, MOON_REAL_TOP, real === 1 && far < 150 * MOON_GREW ? landShadows : 0, 0);
+  }
   if (close) { drawFine(moonProg); gl.uniform4f(moonProg.u.fine, fineAt[0], fineAt[1], fineAt[2], 0); faceNow = -1; }
   // its boulders, near by: the chunks' (the old ones; or the close ground's large ones) and the fine ground's small ones — their shadows first, laid dark over the ground
   const rocks = (P, own) => {

@@ -32,7 +32,7 @@
 // A world with other numbers (Mercury) is another field; the table is shared.
 (function(){
 "use strict";
-const TAB = 256, CHART = 64;
+const TAB = 256;
 const RMIN = 0.16, RSPAN = 0.14;      // a crater's size, in cells: RMIN to RMIN + RSPAN
 const RIM_AT = 1.027;                 // its rim is a circle this many of those from its middle; what follows is measured out from the middle with the rim at 1
 const REACH = 1.45;                   // how far out its rim's flank runs: its cell holds it
@@ -48,6 +48,7 @@ const table = (() => {
 const offX = L => 37 * L + 11 & 255, offY = L => 91 * L + 53 & 255;      // each size reads the table from a place of its own
 
 function field(o){
+  const BASE = o.cells || 64, CHART = o.chart || 64;     // how many cells of the largest size there are across a face, and squares of its chart
   const R = o.R, WIDE = o.wide, LEVELS = o.levels || 7, SOLID = o.solid === undefined ? 4 : o.solid, DEEP = (o.deep || 0.2) / 0.2, FIRST = o.first | 0;
   // (each face reads the table from a place of its own too, by the world's seed)
   const fo = []; { let a = (o.seed | 0) * 2654435761 >>> 0; for (let f = 0; f < 6; f++) { a = Math.imul(a ^ a >>> 13, 0x5bd1e995) + 0x1234567 >>> 0; fo.push([a >>> 8 & 255, a >>> 16 & 255]); } }
@@ -80,7 +81,7 @@ function field(o){
     const m11 = (1 + ta * ta) / l * sx, m12 = -(1 + tb * tb) / l * dx * dy / sx, m22 = (1 + tb * tb) / (l * l) / sx;
     let h = 0;
     for (let L = FIRST, N = sizes === undefined ? SOLID : sizes; L < N; L++) {
-      const cells = 64 << L, gx = tx * cells, gz = tz * cells, i = Math.floor(gx), j = Math.floor(gz);
+      const cells = BASE << L, gx = tx * cells, gz = tz * cells, i = Math.floor(gx), j = Math.floor(gz);
       const q4 = ((j + offY(L) + fo[f][1] & 255) * TAB + (i + offX(L) + fo[f][0] & 255)) * 4, u = table[q4 + 3];
       if (u >= dens) continue;
       const b = table[q4 + 2], r = RMIN + RSPAN * (b >> 4) / 15, room = 2 * (0.5 - REACH * r);
@@ -104,7 +105,7 @@ function field(o){
   //   AX_alb   what the craters do to the ground's brightness (aprons, pale young walls, dark old floors)
   // Each size fades out before it is too fine to draw steadily.
   const STONES = [0, 0, 0, 0, 0.04, 0.09, 0.13, 0.13];                  // how many of the cells with no crater have a stone, size by size: none at the larger sizes (a stone that big is a boulder, and solid)
-  const lv = []; for (let L = FIRST; L < LEVELS; L++) lv.push(`  axLevel(${(64 << L).toFixed(1)}, vec2(${offX(L).toFixed(1)}, ${offY(L).toFixed(1)}), ${(STONES[L] || 0).toFixed(2)});`);
+  const lv = []; for (let L = FIRST; L < LEVELS; L++) lv.push(`  axLevel(${(BASE << L).toFixed(1)}, vec2(${offX(L).toFixed(1)}, ${offY(L).toFixed(1)}), ${(STONES[L] || 0).toFixed(2)});`);
   const glsl = `uniform sampler2D u_axTable, u_axAge;   // the table of craters; and how cratered each part of each face is
 uniform vec3 u_axFace;                  // the face being drawn: where it reads the table from, and which face it is
 uniform vec2 u_axWide;                  // the width of a face's map; and how close the eye is (1) or far (0: nothing of this is drawn)
@@ -177,7 +178,7 @@ ${lv.join("\n")}
 `;
   // The crater of a cell, if it has one: its middle in the face's map, its radius, its age 0..1 (L: its size, 0 the largest).
   function crater(f, L, i, j){
-    const cells = 64 << L;
+    const cells = BASE << L;
     if (!(i >= 0 && i < cells && j >= 0 && j < cells)) return null;
     const q4 = ((j + offY(L) + fo[f][1] & 255) * TAB + (i + offX(L) + fo[f][0] & 255)) * 4, dens = chart[((j * CHART / cells | 0) * 6 + f) * CHART + (i * CHART / cells | 0)], u = table[q4 + 3];
     if (u >= dens) return null;
@@ -190,7 +191,7 @@ ${lv.join("\n")}
   // the same table as the craters. The boulder of a cell, if it has one: its middle (x, z, in the face's map), its
   // size s (about its half-width), and n, a number of its own (for its shape).
   const ROCKS = [{ cells: 128, s0: 0.022, s1: 0.058, pow: 3, any: 0.006, fall: 0.16, ring: 0.50 }, { cells: 512, s0: 0.004, s1: 0.016, pow: 2, any: 0.005, fall: 0.10, ring: 0.80 }];
-  if (o.rocks) for (const K of ROCKS) { const m = o.rocks.many === undefined ? 1 : o.rocks.many, b = o.rocks.big === undefined ? 1 : o.rocks.big; K.any *= m; K.fall *= m; K.ring *= m; K.s0 *= b; K.s1 *= b; }
+  if (o.rocks) for (const K of ROCKS) { K.cells *= o.rocks.cells || 1; const m = o.rocks.many === undefined ? 1 : o.rocks.many, b = o.rocks.big === undefined ? 1 : o.rocks.big; K.any *= m; K.fall *= m; K.ring *= m; K.s0 *= b; K.s1 *= b; }
   function rock(f, size, i, j){
     const K = ROCKS[size], cells = K.cells;
     if (!(i >= 0 && i < cells && j >= 0 && j < cells) || rows < 6 * CHART) return null;
@@ -198,7 +199,7 @@ ${lv.join("\n")}
     const tx = (i + 0.15 + 0.7 * table[q4] / 255) / cells, tz = (j + 0.15 + 0.7 * table[q4 + 1] / 255) / cells, x = (tx - 0.5) * WIDE, z = (tz - 0.5) * WIDE;
     let likely = K.any + K.fall * strewn[((tz * CHART | 0) * 6 + f) * CHART + (tx * CHART | 0)] / 255;
     if (u < likely + K.ring) for (let L = FIRST; L < FIRST + 2; L++) {       // (a young crater here? of the two largest sizes)
-      const c = crater(f, L, Math.floor(tx * (64 << L)), Math.floor(tz * (64 << L)));
+      const c = crater(f, L, Math.floor(tx * (BASE << L)), Math.floor(tz * (BASE << L)));
       if (!c || c.age > 0.3) continue;
       const q = Math.hypot(x - c.x, z - c.z) / c.r;
       likely += K.ring * (1 - c.age / 0.3) * sstep(0.7, 0.95, q) * (1 - sstep(1.2, 2.5, q));
