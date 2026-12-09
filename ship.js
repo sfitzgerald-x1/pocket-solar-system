@@ -1370,6 +1370,8 @@ function buildGround(b, x0, z0, n, part){
 // finer ground too, at the same height; its normal is the lie of the ground over these wider cells, which from far
 // off is the same Moon with a smoother edge to its night. A skirt is let down all round each chunk's edge, so that
 // where it meets one built finer no sky shows between their edges. The vertices are the ground's own (buildGround).
+// A chunk's coarse ground is let go the moment its ground proper is there (shedCoarse): nothing draws it again, and
+// the moon's ground proper, once built, is kept for the visit.
 function buildCoarse(p){
   const cell = CH / NC, W = NC + 3, grid = new Float32Array(W * W * 11), hts = new Float32Array(W * W), at = [0, 0, 0], drop = 0.02 * moon.R;
   for (let j = 0; j < W; j++) for (let i = 0; i < W; i++) {
@@ -1387,6 +1389,7 @@ function buildCoarse(p){
   const buf = gl.createBuffer(); gl.bindBuffer(gl.ARRAY_BUFFER, buf); gl.bufferData(gl.ARRAY_BUFFER, grid, gl.STATIC_DRAW);
   return { grid: buf };
 }
+function shedCoarse(p){ if (p.far && p.coarse) { gl.deleteBuffer(p.coarse.grid); p.coarse = null; } }
 // The boulders of one chunk of the moon's map: each a rough lump of twenty faces, squat and half sunk in the dust.
 // They are given to the GPU as ground is (see buildGround), so the moon's own shader lights them.
 const ROCK_V = (() => { const t = 1.618, v = [[-1, t, 0], [1, t, 0], [-1, -t, 0], [1, -t, 0], [0, -1, t], [0, 1, t], [0, -1, -t], [0, 1, -t], [t, 0, -1], [t, 0, 1], [-t, 0, -1], [-t, 0, 1]]; return v.map(norm); })();
@@ -1808,7 +1811,7 @@ function tendLand(busy){                              // busy: this frame has ha
     } else { nearQueue.shift(); busy = tendLand.rich = true; p.near = buildGround(p.b, p.x0, p.z0, N); if (p.near) { if (p.b === moon) buildRocks(p.near, p.f); p.near.hts = p.near.ds = p.near.who = null; } }
   }
   let made = busy ? 9 : 0;                            // (a frame that builds a chunk with everything on it builds nothing else)
-  if (coarseMade < moonPieces.length) {                // (the moon's whole ball, coarsely, before anything else of the bare ground: about three milliseconds' worth a frame)
+  if (coarseMade < moonPieces.length && (!busy || loading)) {   // (the moon's whole ball, coarsely, before anything else of the bare ground: about three milliseconds' worth a frame — but none of a frame that has already built ground with everything on it, once the page is seen: while it loads, when nothing is seen, it is built with the rest, and so is whole before the first frame)
     for (const t0 = performance.now(); coarseMade < moonPieces.length && performance.now() - t0 < 3; coarseMade++) if (moonPieces[coarseMade].far === undefined) moonPieces[coarseMade].coarse = buildCoarse(moonPieces[coarseMade]);   // (not where the ground proper is there already)
     made = 9;
   }
@@ -1820,8 +1823,8 @@ function tendLand(busy){                              // busy: this frame has ha
   const moonWaits = real === 1 && Math.hypot(camIn[0], camIn[1], camIn[2]) > 150 * MOON_GREW && (landAt || Math.hypot(camE[0], camE[1], camE[2]) < PLANET_R + AIR_TOP);
   if (!moonWaits && made < 3 && moonAt >= 0) {
     if (!moonOrder || (due && moonAt > 0)) { moonOrder = moonPieces.filter(p => p.far === undefined); for (const p of moonOrder) p.d = awayOf(p); moonOrder.sort((p, q) => p.d - q.d); moonAt = 0; }
-    while (moonAt < moonOrder.length && made < 3) { const p = moonOrder[moonAt++]; if (p.far !== undefined) continue; const c = buildGround(moon, p.x0, p.z0, NM); if (c) { c.hts = c.ds = c.who = null; made += 3 / MOON_GREW; } p.far = c; }   // (a chunk of the moon is three times the work of one of the Earth's far ground — and on a Moon with four times as many of them, two are built a frame)
-    if (moonAt >= moonOrder.length && !moonOrder.some(p => p.far === undefined)) moonAt = -1;   // (all of it is there)
+    while (moonAt < moonOrder.length && made < 3) { const p = moonOrder[moonAt++]; if (p.far !== undefined) continue; const c = buildGround(moon, p.x0, p.z0, NM); if (c) { c.hts = c.ds = c.who = null; made += 3 / MOON_GREW; } p.far = c; shedCoarse(p); }   // (a chunk of the moon is three times the work of one of the Earth's far ground — and on a Moon with four times as many of them, two are built a frame)
+    if (moonAt >= moonOrder.length && !moonOrder.some(p => p.far === undefined)) { moonAt = -1; if (!moonPieces.some(p => p.coarse)) gl.deleteBuffer(coarseIdxBuf); }   // (all of it is there: and the coarse ball's one list of corners, which nothing will draw with again, is let go with the last of it)
   }
   const far0 = performance.now();
   for (let tried = 0; farAt < farOrder.length && made < 3 && tried < 48 && (made === 0 || performance.now() - far0 < 2.5); tried++) {
@@ -1830,8 +1833,8 @@ function tendLand(busy){                              // busy: this frame has ha
     if (p.b === planet && real === 1 && p.d > FAR_REACH) continue;
     if (p.b === moon) continue;                      // (the moon's: in their own turn, above)
     if (p.b.sight && p.d > p.b.sight[0]) continue;      // (a world whose ground is seen only from near: no further than that)
-    const c = buildGround(p.b, p.x0, p.z0, p.b === moon ? NM : fineHere(p) ? 2 * NF : NF);
-    if (c) { c.hts = c.ds = c.who = null; made += p.b === moon ? 3 / MOON_GREW : p.fine ? 3 : p.b.ball ? 0.5 : 1; }   // (a chunk of the moon is three times the work — and on a Moon with four times as many of them, two are built a frame; so is an island's; one of another planet's, half)
+    const c = buildGround(p.b, p.x0, p.z0, fineHere(p) ? 2 * NF : NF);
+    if (c) { c.hts = c.ds = c.who = null; made += p.fine ? 3 : p.b.ball ? 0.5 : 1; }   // (an island's chunk is three times the work; one of another planet's, half)
     p.far = c; if (p.b.ball && p.b.todo > 0) p.b.todo--;
   }
   nearAge++;
@@ -1850,7 +1853,7 @@ function tendLand(busy){                              // busy: this frame has ha
       if (p.far === undefined && awayOf(p) < NEAR_REACH + 30 && made < 4) {   // ground the camera has come to before its turn: now
         const c = buildGround(p.b, p.x0, p.z0, p.b === moon ? NM : fineHere(p) ? 2 * NF : NF);
         if (c) { c.hts = c.ds = c.who = null; made++; }
-        p.far = c; if (p.b.ball && p.b.todo > 0) p.b.todo--;
+        p.far = c; if (p.coarse) shedCoarse(p); if (p.b.ball && p.b.todo > 0) p.b.todo--;
       }
       if (!p.far && !(p.far === null && p.fine)) continue;   // (an island can be too small for its far ground to have found: its chunk is built all the same)
       p.d = awayOf(p);
@@ -3769,7 +3772,7 @@ const LOOK_DOWN = 0.10;             // the camera's resting tilt (rad), which pu
 const CAM_UP = 0.105;               // camera height above the ship's path
 const STEP = 1 / 120;               // the physics' step, seconds
 const MAIN = 0.9, RETRO = 0.9, LIFT = 2.0;         // what its engines can do, units/s²: the main engines, forward; the retro boosters, back; the lift engines, up
-const FAR_DRIVE = 2, FAR_MOST = 120, FAR_HOLD = 520;   // the autopilot's deep-space drive: how many times their push the main engines and the retro boosters give while the autopilot flies the ship far from every world; the most speed it then makes; and how far from the Earth's centre "far" begins — beyond the Moon's track and its hold, so that nothing flown between the Earth and the Moon ever has it (a planet's own hold is as far for it; and so near the sun, for a leg that ends there)
+const FAR_DRIVE = 2, FAR_MOST = 120, FAR_HOLD = 520;   // the autopilot's deep-space drive: how many times their push the main engines and the retro boosters give while the autopilot flies the ship far from every world; the most speed it then makes; and how far from the Earth's centre "far" begins — beyond the Moon's track, so that nothing flown between the Earth and the Moon ever has it (the Moon's own hold, which on its far side reaches past this, is as far for it; so is a planet's own hold; and so near the sun, for a leg that ends there)
 // The same drive lit BY HAND (an optional thrust for manual flight: "activating warp
 // drive"): F, or WARP by touch, lights it and cuts it. While it is lit Space and Shift still say WHEN the engines burn;
 // the drive says how hard: WARP times their whole push, main engines and retro boosters alike (a hand's engines out
@@ -4560,7 +4563,7 @@ function flyTo(dt){
   // everything is as it always was. (A flight on which the drive never comes on — any between the Earth and the
   // Moon — is flown, to the digit, as it always was.)
   const zone = (b.hold || (b === moon ? FAR_HOLD + moon.far : FAR_HOLD)) - standoff(b) + 1 * Math.max(dot(sub(s.vel, b.vel), dir), 0);   // (the Moon's zone is all of the Earth's, as the Moon sees it: the drive is gone wherever the Earth's begins. And a second's flying more, at the speed it is closing: so that the drive has gone by the time it is there)
-  if (flown) { const open = len(sub(s.pos, planet.pos)) > FAR_HOLD && PLANETS.every(w => len(sub(s.pos, w.pos)) > w.hold) && gap > zone,   // (by distance alone: outside the Earth's, and every other planet's hold — the sun's is the target's zone, or nothing)
+  if (flown) { const open = len(sub(s.pos, planet.pos)) > FAR_HOLD && len(sub(s.pos, moon.pos)) > MOON_HOLD && PLANETS.every(w => len(sub(s.pos, w.pos)) > w.hold) && gap > zone,   // (by distance alone: outside the Earth's, the moon's, and every other planet's hold — the sun's is the target's zone, or nothing. The moon's own: a moon whose hold reaches further out than FAR_HOLD has that hold kept clear of the drive on its far side too)
      to = open ? FAR_DRIVE : 1, by = (FAR_DRIVE - 1) * (dt || STEP); s.drive += clamp(to - s.drive, -by, by); } else s.drive = 1;
   const room = Math.abs(gap), speed = Math.min(most, flown && s.drive > 1 && room > zone ? Math.sqrt(2 * brake * Math.max(zone - 0.2, 0) + 2 * (brake + 0.7 * RETRO * (s.drive - 1)) * (room - zone)) : Math.sqrt(2 * brake * Math.max(room - 0.2, 0)), 0.8 * room, flown && s.drive > 1 && FAR_TURN > 0 ? (() => { const r = sub(s.vel, b.vel), a = dot(r, aim), off = Math.hypot(r[0] - aim[0] * a, r[1] - aim[1] * a, r[2] - aim[2] * a), cap = FAR_TURN * RETRO * s.drive * room / Math.max(off, 1); return cap / Math.max(Math.min(s.drive - 1, 1), 1e-3); })() : 1e9);   // (with the drive at 1 this is, to the digit, what it always was. The last of them: the turn guard, FAR_TURN — eased in and out with the drive itself)
   const rel = sub(s.vel, b.vel), out = dir.map(v => -v), fallIn = dot(rel, out);
@@ -7072,13 +7075,13 @@ let murk = false, murkCss = null, murkFor = 0; const MURK_REACH = 60;
 // Near a world's day side what is behind the words is bright — snow, sunlit grass and sand, cloud from over it, the
 // Moon's ground, Venus's cream deck: there the words have a whiter ink and a closer, darker edge. Not by night, not
 // out in space, and not with the sun as low as the opening has it. (Near: within MURK_REACH of the Earth's surface
-// or a planet's, 40 of the Moon's — as far as the world fills the foot of the picture. Day: the sun a little way up
+// or a planet's; of the Moon's, 40 for each time its first size that it is — as far as the world fills the foot of the picture. Day: the sun a little way up
 // over the place under the ship; it stays till the sun is lower than it came on at.)
 function daylit(){
   let b = typeof planetAt === "function" ? planetAt(s.pos) : null;
-  if (!b) b = len(sub(s.pos, moon.pos)) < MOON_R + 40 ? moon : planet;
+  if (!b) b = len(sub(s.pos, moon.pos)) < MOON_R + 40 * MOON_GREW ? moon : planet;
   const d = sub(s.pos, b.pos), r = len(d);
-  if (r > b.R + (b === moon ? 40 : MURK_REACH)) return false;
+  if (r > b.R + (b === moon ? 40 * MOON_GREW : MURK_REACH)) return false;
   return dot(d, norm(sub(sun.pos, b.pos))) / r > (murk ? 0.10 : 0.15);
 }
 // Under a world's cloud deck (Venus's) nothing beyond that world can be seen: no other is offered there, and a
@@ -7871,8 +7874,8 @@ if (WATCH === "moon") { const go = () => {
 const CORONA_UP = 0.25;
 if (WATCH === "sun" || WATCH === "corona") { const go = () => {
   if (!real || (typeof loading !== "undefined" && loading)) return setTimeout(go, 100);
-  const part = pieces.find(p => p.b === moon && p.far === undefined && p.mid[0] > -3);
-  if (part && real === 1) { const c = buildGround(moon, part.x0, part.z0, NM); if (c) c.hts = c.ds = c.who = null; part.far = c; return setTimeout(go, 0); }
+  // (Nothing of the moon is built for this: in the Earth's sky it is its whole coarse ball, as on every page — see
+  // buildCoarse and tendLand — and what an eclipse of the sun shows of it is its night side, a black disc.)
   if (WATCH === "corona") {
     const round = 6.283185307 / MOON_W, noon = (1.570796 - MOON_AT) / MOON_W, high0 = Math.sin(CORONA_UP);
     const under = t => { setMoon(t); const d = norm(sub(moon.pos, sun.pos)), b = dot(moon.pos, d); return add(moon.pos, d, -b - Math.sqrt(b * b - dot(moon.pos, moon.pos) + PLANET_R * PLANET_R)); };   // where the shadow's axis meets the Earth at a time (the worlds are set to that time: and to the time chosen, below)
