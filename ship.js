@@ -7070,7 +7070,7 @@ const lastTap = { rl: -1e9, rr: -1e9 };            // when each roll key last we
 const keyOf = e => KEYS[e.key.length === 1 ? e.key.toLowerCase() : e.key];
 const used = { fwd: 0, steer: 0, pitch: 0, up: 0, back: 0, lock: 0, engLock: 0, warp: 0, dbl: 0 };   // how often each thing has been done: a key is suggested only until it has been used
 let fwdSince = 0;                                    // since when the engines' key has been held down
-const note = k => { if (k === "fwd") { used.fwd++; fwdSince = performance.now(); } else if (k === "rl" || k === "rr" || k === "yl" || k === "yr") used.steer++; else if (k === "pu" || k === "pd") { used.pitch++; used.steer++; } else if (k === "up") used.up++; else if (k === "back") used.back++; };
+const note = k => { if (engOff === 0 && fromOpening && k !== "fwd") dialAt = -1;   /* (the first key after the opening: the prompt line is brought up to date at once, not at the readout's next beat) */ if (k === "fwd") { used.fwd++; fwdSince = performance.now(); if (engOff === 1) dialAt = -1; } else if (k === "rl" || k === "rr" || k === "yl" || k === "yr") used.steer++; else if (k === "pu" || k === "pd") { used.pitch++; used.steer++; } else if (k === "up") used.up++; else if (k === "back") used.back++; };
 let woke = 0;                                         // when a key, a button or the pointer was last touched (the cruise's quiet screen comes back at that)
 let watching = /[?&](?:eclipse|transit|volcano)=/.test(location.search);   // the page was opened to watch something (an eclipse, a transit, a volcano), and no control has been touched yet
 const stir = () => { s.idle = 0; s.away = false; s.stay = false; watching = false; woke = performance.now(); };
@@ -7440,6 +7440,7 @@ let gravOwed = null, grav0 = planet;
 // (And where they are of use the readout and the marks say their own: the brake when coming at the ground too fast,
 // T and the click on a world that can be locked, X and Enter on a locked one, C and V on the cruise's buttons.)
 let promptShown = null, holdSince = -1, spaceSince = -1, standSince = -1, leftGround = false;   // (leftGround: it has been off the ground in the visitor's hands since the page began)
+let engOff = 0, fromOpening = false;                 // the "engines off" prompt: 0 not yet, 1 up, 2 done with for this visit; and whether the ship, while nothing had been touched, was last seen flying in the opening's own keeping
 const promptFor = {};                                // how long each has been up, seconds
 // THE CARD OF THE CONTROLS, for whoever looks for them: at a desk H or ? opens it, and the last chip of the row; by
 // touch a ?. It opens only when asked for. Any key, a click or a tap closes it (a key then does what it does). The
@@ -7543,6 +7544,7 @@ function helpPlace(){                                 // where the ways in to th
 function promptNow(){
   const now = performance.now(), t2 = TOUCH2 && touchy;
   if (s.boom) return ["", ""];
+  if (!s.touched) fromOpening = s.mode === "auto" && !s.on && !placing;
   if (!s.touched && s.stood && s.on) return ["takeoff", touchy ? (t2 ? "HOLD TO TAKE OFF" : "HOLD ENGINES TO TAKE OFF") : "SPACE  TAKES OFF"];   // (standing where the page begins: the one thing to do, and R is not needed for it)
   if (!s.on && s.touched) leftGround = true;
   if (!s.touched) return ["fly", touchy ? (wide && STICK !== "0" ? (t2 ? "HOLD TO FLY   \u00b7   THE LEFT THUMB STEERS" : "ENGINES  DRIVES IT   \u00b7   THE LEFT THUMB STEERS") : "HOLD TO FLY: IT BANKS TO YOUR FINGER") : "SPACE  ENGINES   \u00b7   ARROWS OR W A S D  STEER   \u00b7   OR HOLD THE MOUSE TO FLY"];
@@ -7550,6 +7552,7 @@ function promptNow(){
   holdSince = s.hold ? (holdSince < 0 ? s.t : holdSince) : -1; spaceSince = s.fair < 0.02 && !s.on ? (spaceSince < 0 ? s.t : spaceSince) : -1;
   standSince = s.on ? (standSince < 0 ? s.t : standSince) : -1;
   if (s.on) {
+    if (engOff === 1) engOff = 2;
     if (t2) return s.t - standSince < 20 ? ["lift", "HOLD TO TAKE OFF"] : ["", ""];   // (by touch with few buttons: standing anywhere, the one way up)
     // On the ground. Where there is air a run along it takes off on the wings; where there is none (the Moon, the
     // other planets as they stand) only the lift engines do, and it must not promise otherwise. And it says what
@@ -7559,6 +7562,12 @@ function promptNow(){
     if (s.fair < 0.1) return used.up < 2 || stuck ? ["liftonly", touchy ? "NO AIR HERE FOR THE WINGS\nLIFT  RISES OFF THE GROUND" : "NO AIR HERE FOR THE WINGS   \u00b7   R  LIFTS OFF"] : ["", ""];
     return used.up < 2 || (stuck && now - fwdSince > 6000) ? ["lift", touchy ? "LIFT  RISES OFF THE GROUND\nENGINES  TAKES OFF ALONG IT" : "R  LIFT OFF   \u00b7   OR SPACE  TO TAKE OFF ALONG THE GROUND"] : ["", ""];
   }
+  // The opening flies the ship with its engines lit. A pilot whose first act is to steer (the arrows, W A S D, the
+  // rudder) has the ship from that frame, and its engines stop: it is barely over the speed its wings need, and is
+  // on the ground five seconds on. This line was blank then. It says what has happened and the key that mends it,
+  // until the engines are first asked for (by their key, or a held mouse), the lift engines are, or the ship is on
+  // the ground, where the ground's own prompt takes over. Once a visit; not by touch, where a held finger is the engines.
+  if (!touchy && engOff < 2) { if (fromOpening && used.steer > 0 && used.fwd < 1 && used.up < 1 && !s.lock) { engOff = 1; return ["engoff", "ENGINES OFF   \u00b7   HOLD SPACE  TO LIGHT THEM"]; } if (engOff === 1 || used.fwd > 0 || used.up > 0) engOff = 2; }
   if (s.keys.fwd && !s.lock && used.engLock < 1 && now - fwdSince > 5000) return ["englock", touchy ? "TAP ENGINES TWICE TO LOCK THEM ON" : "SPACE TWICE  LOCKS THE ENGINES ON"];
   if (flown < 45 && used.steer < 1) return ["steer", touchy ? (wide && STICK !== "0" ? "THE LEFT THUMB STEERS   \u00b7   A FLICK ROLLS" : "HOLD TO STEER   \u00b7   SWIPE TO ROLL") : "ARROWS OR W A S D  BANK AND PITCH   \u00b7   Q E  RUDDER"];
   if (touchy && flown < 45 && used.fwd < 1) return ["burn", t2 ? "HOLD TO FLY" : "ENGINES  DRIVES IT"];   // (with keys the engines' chip says it)
@@ -7995,7 +8004,7 @@ function readout(){
   let [id, said] = promptNow();
   if (id && id !== "fly" && id !== "lift") { promptFor[id] = (promptFor[id] || 0) + 0.2; if (promptFor[id] > 24) said = ""; }
   if (quiet) said = "";
-  if (said !== promptShown) { promptShown = said; if (said) hint.textContent = !touchy && innerWidth < 760 ? said.replace(/   \u00b7   /g, "\n") : said; }   // (a narrow window: each key on a line of its own)
+  if (said !== promptShown) { if (!said && engOff === 2 && promptShown && promptShown.startsWith("ENGINES OFF")) hint.textContent = "";   /* (the engines are lit: it is not left to fade saying they are off) */ promptShown = said; if (said) hint.textContent = !touchy && innerWidth < 760 ? said.replace(/   \u00b7   /g, "\n") : said; }   // (a narrow window: each key on a line of its own)
   const shown = said ? 0.86 : 0;
   if (shown !== hintShown) { hintShown = shown; hint.style.opacity = String(shown); }
   hintUp = touchy && !wide && shown > 0 ? (parseFloat(hint.style.bottom) || 0) + hint.offsetHeight : 0;   // (by touch, upright: how far up from the foot the prompt reaches while it shows — a world's words and the lock's buttons keep above it, as above the WARP button)
