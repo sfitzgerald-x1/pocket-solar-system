@@ -4119,7 +4119,7 @@ function reset(){
   s.ax = [right, cross(nose, right), nose]; s.rate = [0, 0, 0];
   s.mode = "intro"; s.pilot = null; s.drive = 1; s.held = false; s.drop = 0.62; s.touched = false; s.thr = 0; s.on = null; s.barrel = null; s.rolled = 0;
   s.hold = null; s.holdA = 0; s.free = false; s.pitched = false; s.arrived = null;
-  s.warp = false; s.warpCut = null; s.target = null; s.lock = false; s.idle = 0; s.away = false; s.cruise = false; s.stay = false; s.lit = 1; s.parked = 0; s.aloft = 0; s.seenTop = -9; s.boom = null; s.onN = null; s.splash = -9; s.caution = 0; s.mute = Object.keys(s.keys || {}).some(q => s.keys[q]) ? Object.assign({}, s.keys) : null; s.ptr = null; s.stick = null; s.acc = 0; trailLive = 0;   // (mute: the keys that are down as it is put here — held through a wreck, say: they mean nothing until they have been let go. See pilot())
+  s.warp = false; s.warpCut = null; s.target = null; s.lock = false; s.idle = 0; s.away = false; s.cruise = false; s.stay = false; s.lifted = false; s.lit = 1; s.parked = 0; s.aloft = 0; s.seenTop = -9; s.boom = null; s.onN = null; s.splash = -9; s.caution = 0; s.mute = Object.keys(s.keys || {}).some(q => s.keys[q]) ? Object.assign({}, s.keys) : null; s.ptr = null; s.stick = null; s.acc = 0; trailLive = 0;   // (mute: the keys that are down as it is put here — held through a wreck, say: they mean nothing until they have been let go. See pilot())
   gravity(s.pos, s.g);
   airNow(); s.v = 1.5 * CRUISE;
   camAx = [right, p, fwd];
@@ -5237,7 +5237,7 @@ function step(dt){
     s.lit += ((s.parked > 0.3 ? 0 : 1) - s.lit) * Math.min(1, dt * (s.parked > 0.3 ? 3 : 6));
     // The main engines are shut down while the retro boosters brake the ship, and while the lift engines carry it
     // with no thrust asked: their nozzles go dark, and stay dark until thrust is next asked of them.
-    if (want[2] > 0.01 || s.mode === "intro") s.mainsOn = true; else if (want[2] < -0.01 || want[1] > 0.01) s.mainsOn = false;
+    if (want[2] > 0.01 || s.mode === "intro") s.mainsOn = true; else if (want[2] < -0.01 || want[1] > 0.01 || s.parked > 0.3) s.mainsOn = false;   // (and while it is parked: lifted off a cold stand, its main nozzles do not glow for a moment first)
     s.mains = s.mains === undefined ? 1 : s.mains + ((s.mainsOn === false ? 0 : 1) - s.mains) * Math.min(1, dt * 4);
     s.aloft = b ? 0 : s.aloft + dt;
   }
@@ -6901,7 +6901,7 @@ addEventListener("keydown", e => {
   if (e.key === " " && !e.repeat && s.mode !== "intro" && !s.boom) {   // Space twice quickly: the main engines locked on; Space once lets them go
     e.preventDefault(); const now = performance.now();
     if (now - spaceTap < 320 && !spaceLetGo && !s.keys.back && !e.shiftKey) { spaceTap = -1e9; s.lock = true; used.engLock++; s.touched = true; s.pilot = null; s.held = false; dialAt = -1; return; }   // (twice quickly: the engines are locked on, and burn with the key let go. Not with the brake held, and not across a press of it — Space, Shift, Space is not a double tap: see below)
-    spaceTap = now; spaceLetGo = s.lock;
+    spaceTap = s.keys.back || e.shiftKey ? -1e9 : now; spaceLetGo = s.lock;   // (a tap with the brake held is not the first of two, whenever the brake is let go)
     if (s.lock) { s.lock = false; dialAt = -1; }       // (once, with them locked: let go)
   }
   if (k === "back") { spaceTap = -1e9; if (s.lock) { s.lock = false; dialAt = -1; } }   // (the brake: it lets a lock go, and a tap of the engines' key before it is not the first of two)
@@ -7201,7 +7201,7 @@ function stickRing(){                                // the stick's ring, where 
   const k = s.stick;
   if (!!k !== ringOn) { ringOn = !!k; ringEl.style.display = k ? "block" : "none"; }
   if (k) { ringEl.style.transform = "translate(" + k.x0.toFixed(0) + "px," + k.y0.toFixed(0) + "px)"; ringDot.style.transform = "translate(" + (50 * k.x).toFixed(1) + "px," + (-50 * k.y).toFixed(1) + "px)"; }
-  const top = barFoot + (titleOn ? 84 : 8);           // (sideways the readout is at the top left, under the site's bar — and under the title while that is there)
+  const top = barFoot + (titleOn ? 70 : 8);           // (sideways the readout is at the top left, under the site's bar — and under the title while that is there)
   if (wide && dial.topAt !== top) { dial.topAt = top; dial.style.top = top + "px"; }
 }
 let gravOwed = null, grav0 = planet;
@@ -7745,7 +7745,7 @@ function readout(){
 function put(pos, vel, nose, top){
   const up = top || norm(pos), f = norm(nose || vel), r = norm(cross(up, f));
   s.pos = pos.slice(); AW = planet; s.vel = len(pos) < PLANET_R + 12 ? add(vel, windAt(pos), 1) : vel.slice(); s.ax = [r, cross(f, r), f]; s.rate = [0, 0, 0];   // (in the planet's air, vel is its motion through the air)
-  s.mode = "manual"; s.touched = true; s.thr = 0; s.pilot = null; s.drive = 1; s.warp = false; s.held = false; s.on = null; s.acc = 0; s.barrel = null; s.rolled = 0; s.drop = 0; s.idle = 0; s.away = false; s.lock = false; s.boom = null; s.hold = null; s.holdA = 0; s.free = false; s.pitched = false; s.arrived = null; s.cruise = false; s.seenTop = -9; s.stay = false;
+  s.mode = "manual"; s.touched = true; s.thr = 0; s.pilot = null; s.drive = 1; s.warp = false; s.held = false; s.on = null; s.acc = 0; s.barrel = null; s.rolled = 0; s.drop = 0; s.idle = 0; s.away = false; s.lock = false; s.boom = null; s.lifted = false; s.hold = null; s.holdA = 0; s.free = false; s.pitched = false; s.arrived = null; s.cruise = false; s.seenTop = -9; s.stay = false;
   gravity(s.pos, s.g); airNow(); s.v = len(vel);
   camAx = s.ax.map(a => a.slice()); camYaw = 0; trailLive = 0; s.stood = false; washHere();
 }
