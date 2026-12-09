@@ -4171,7 +4171,7 @@ function reset(){
   s.ax = [right, cross(nose, right), nose]; s.rate = [0, 0, 0];
   s.mode = "intro"; s.pilot = null; s.drive = 1; s.held = false; s.drop = 0.62; s.touched = false; s.thr = 0; s.on = null; s.barrel = null; s.rolled = 0;
   s.hold = null; s.holdA = 0; s.free = false; s.pitched = false; s.arrived = null;
-  s.warp = false; s.warpCut = null; s.target = null; s.lock = false; s.idle = 0; s.away = false; s.cruise = false; s.stay = false; s.lit = 1; s.parked = 0; s.aloft = 0; s.seenTop = -9; s.boom = null; s.onN = null; s.splash = -9; s.caution = 0; s.mute = Object.keys(s.keys || {}).some(q => s.keys[q]) ? Object.assign({}, s.keys) : null; s.ptr = null; s.stick = null; s.acc = 0; trailLive = 0;   // (mute: the keys that are down as it is put here — held through a wreck, say: they mean nothing until they have been let go. See pilot())
+  s.warp = false; s.warpCut = null; s.target = null; s.lock = false; s.idle = 0; s.away = false; s.cruise = false; s.stay = false; s.land = null; s.lit = 1; s.parked = 0; s.aloft = 0; s.seenTop = -9; s.boom = null; s.onN = null; s.splash = -9; s.caution = 0; s.mute = Object.keys(s.keys || {}).some(q => s.keys[q]) ? Object.assign({}, s.keys) : null; s.ptr = null; s.stick = null; s.acc = 0; trailLive = 0;   // (mute: the keys that are down as it is put here — held through a wreck, say: they mean nothing until they have been let go. See pilot())
   gravity(s.pos, s.g);
   airNow(); s.v = 1.5 * CRUISE;
   camAx = [right, p, fwd];
@@ -4266,7 +4266,7 @@ function fallingAt(){
 // COAST_SPARE seconds besides.
 const COAST_MORE = 1.5, COAST_SPARE = 10;
 function coastStrikes(){
-  if (s.mode !== "manual" || s.on || s.boom || s.fair > 0.004) return null;
+  if (s.mode !== "manual" || s.on || s.boom || s.land || s.fair > 0.004) return null;
   let hit = null;
   for (const b of typeof WORLDS !== "undefined" ? WORLDS : [planet, moon, sun]) {
     if (b.of && !b.mu) continue;
@@ -4467,6 +4467,86 @@ function cruisePowered(dt){
   steer(norm(add(fwd, up, Math.tan(slope))), up, 3.0 * ease, 0.6);
   thrustFor(acc); want[1] *= ease; want[2] *= ease;
   return true;
+}
+// LANDING (B). Pressed once, low over a world the ship can stand on, it is SET DOWN where it is: stilled against the
+// ground under it, held level, its lift engines carrying what its wings do not, and let down — slower as the
+// ground comes up, and all but stopped at the touch. (The only ways down had been to let everything go — from a
+// hover on the lift key that is a drop: 1.8 a second into the Earth's ground — or to fly it on.) From FAST low
+// flight it brakes first, keeping its height over whatever is ahead, and then comes down. It is flown for the
+// pilot as the cruise is, and like the cruise it gives the ship back to any flying control at once: a key or a
+// touch PRESSED after B (one that was already down when B was pressed means nothing until it is let go and
+// pressed again: B is pressed with the lift key still held, from a hover). Higher than LAND_LOW over the ground,
+// out of the air, at the sun, or beside something too small to stand on, B declines, and says why.
+// A landing keeps the WORLD it was begun over. (It took it each frame from the world whose air the ship is in;
+// braking over rising ground on a small world it can climb out of the top of that air, and its "down" was then
+// the Earth's: it rolled over and flew off.) And a ship that B has set down is LEFT STANDING until a control is
+// touched, as one stood somewhere to watch is: it is not taken and flown on for being left alone, as a ship left
+// in the air is; nor is a landing "left alone" while it lasts.
+const LAND_LOW = 4, LAND_SLOW = 1.5;                 // B acts anywhere in a flying world's air. Under LAND_LOW over the ground (units) it sets the ship down as it is: the cruise, the lift key's hover at 2.5, low flight; from higher it comes down first. Under LAND_SLOW against the ground (units/s) it is a hover or a drift, which B simply lets down; faster than that B brakes first. (The wings carry the ship from 1.2 at the Earth's sea level.)
+const LAND_KEYS = ["fwd", "back", "up", "pu", "pd", "rl", "rr", "yl", "yr", "match"], LAND_SHOW = 0.93;   // the keys that fly the ship: with one of them down, B is not offered. And how high its chip comes on: under that share of the air's top (it goes off only where B stops acting, at the top itself, so that a ship near the top does not blink it)
+const LAND_DOWN = 2.5, LAND_FALL = 6, LAND_DIVE = 0.5;   // from higher than LAND_LOW: the height over the highest ground ahead that it comes down to (the lift key's hover), the fastest it comes down (units/s), and the steepest it noses down to do it with way on (the slope of the dive)
+const LAND_RATE = 0.6, LAND_LAST = 0.05, LAND_KEEP = 0.9, LAND_BESIDE = 6;   // how fast it comes down (units/s, and that share of its height a second once under a unit), and at the least; the least height it brakes at; how near a thing too small to stand on B says so
+function landNow(w){                                    // the world it is over, how high over what it would stand on, and how fast against that ground
+  const b = w || AW, d = b === planet ? s.pos : sub(s.pos, b.pos), r = len(d), up = d.map(v => v / r);
+  const base = b === planet ? windAt(s.pos) : b.spin ? add(b.vel, cross(b.spin, d), 1) : b.vel, rel = sub(s.vel, base);
+  return { b, d, r, up, rel, h: r - standR(b, d) - REST, v: len(rel) };
+}
+function landBar(){                                   // why B cannot set the ship down here: a line, or "" where it can
+  for (const o of WORLDS) if ((station(o) || o.ghost) && len(sub(s.pos, o.pos)) < o.R + LAND_BESIDE) return "TOO SMALL TO LAND ON\nX  HOLDS YOU BESIDE IT";
+  const at = sphereOf(s.pos);
+  if (!at) return "NO WORLD HERE TO LAND ON";
+  if (at === sun) return "THE SUN IS NOT FOR LANDING ON";
+  if (!FLIES(at)) return "NOTHING TO LAND ON HERE";
+  if (at !== AW || refOf(s.pos) !== AW || !(s.fair > 0)) return "B  LANDS FROM A WORLD'S AIR\nFLY DOWN INTO IT FIRST";
+  return "";
+}
+function landKey(){
+  if (s.mode === "intro" || s.boom || s.on || s.land) return "";
+  let says = s.pilot ? "THE AUTOPILOT IS FLYING\nTAKE THE SHIP BACK FIRST" : landBar();
+  if (says) { cue.textContent = says; cueUntil = s.t + 4; return says; }
+  if (s.cruise) setCruise(false);                    // (B takes the ship, as a flying key does: from the cruise, from the hand's drive, from the engines' lock)
+  s.warp = false; s.lock = false; s.pilot = null; s.held = false; s.arrived = null; s.stay = false; s.touched = true; s.idle = 0; s.away = false;
+  s.land = { down: Object.assign({}, s.keys), ptr: s.ptr, stick: s.stick, h0: landNow().h > LAND_LOW ? LAND_DOWN : landNow().h, high: landNow().h > LAND_LOW, coming: false, dive: false, b: AW, braking: false }; dialAt = -1;
+  return "landing";
+}
+function landFly(dt){
+  const L = s.land, q = landNow(L.b), b = q.b, up = q.up, vr = dot(q.rel, up), hz = sub(q.rel, up.map(v => v * vr)), hs = len(hz), g = b.mu / (q.r * q.r);
+  L.braking = hs > (L.braking ? 0.7 : 1) * LAND_SLOW;   // (fast: it brakes first; and it does not go back to braking for a breath of way)
+  const nose0 = sub(s.ax[2], up.map(v => v * dot(s.ax[2], up))), lvl = len(nose0) > 0.1 ? norm(nose0) : norm(cross(up, s.ax[0]));
+  // Its nose — or its tail, whichever is nearer — along the way it is going, for as long as it has way on: its
+  // main engines and its retro boosters are what take that off. Nearly still, it points as it pointed.
+  const way = hs > 0.25 ? hz.map(v => v * (dot(hz, lvl) < 0 ? -1 : 1) / hs) : lvl;
+  // Begun high (L.high), it has height to lose first, and loses it as fast as its lift engines can stop again by
+  // the height it is coming down to (fall: units/s, with x units still to lose), LAND_FALL at the most.
+  const fall = x => Math.min(LAND_FALL, Math.sqrt(2 * 0.7 * Math.max(LIFT * handAt(s.pos) - g, 0.15) * Math.max(x, 0)));
+  let vz, over = 0;
+  if (L.braking) {                                    // level, at the height it had (LAND_KEEP at the least) over the highest ground it will cross before it has stopped
+    const alt = q.r - b.R, go = hz.map(v => v / hs), p = [0, 0, 0]; let floor = standR(b, q.d) + REST - b.R;
+    for (let k = 0, tt = 0.1; k < 14; k++, tt *= 1.32) { for (let i = 0; i < 3; i++) p[i] = q.d[i] + go[i] * tt * hs; floor = Math.max(floor, groundR(b, p) - b.R); }
+    const keep = Math.max(L.h0, LAND_KEEP); over = alt - floor - keep;
+    vz = clamp(1.5 * (floor + keep - alt), -Math.max(0.6, L.high ? fall(over) : 0), 1.6);
+  } else { over = q.h - L.h0; vz = -Math.max(clamp(LAND_RATE * q.h, LAND_LAST, LAND_RATE), L.high ? fall(over) : 0); }   // down, slower as the ground comes up, and all but stopped at the touch
+  // the weight its lift engines must carry: gravity, less what going round the world takes off it, less (in air) what its wings carry
+  const tang = b === planet ? s.vel : sub(s.vel, b.vel), tu = dot(tang, up), vf = Math.max(dot(q.rel, s.ax[2]), 0);
+  const wing = s.fair > 0 ? Math.min(planet.g * s.fair * vf * vf / (WING_V * WING_V), 2.6 * planet.g) : 0;
+  const carry = Math.max(g - (dot(tang, tang) - tu * tu) / q.r - wing, 0);
+  L.coming = !!L.high && over > 0.3;
+  // Coming down with way on, in air, it goes where it points: so it points its nose down the way it means to go
+  // (no steeper than LAND_DIVE), its retro boosters still slowing it, and levels as the height runs out.
+  const dive = L.coming && L.braking && hs > (L.dive ? 1 : 2) && s.fair > 0.01 && dot(hz, way) > 0 ? clamp(-vz / hs, 0, LAND_DIVE) : 0;   // (with way on, its wings are carrying it. With little, it is quicker to stop and fall level)
+  L.dive = dive > 0;
+  if (dive > 0) {
+    steer(norm(add(way, up, -dive)), up, 3.0, 0.6);
+    want[2] = clamp(-1.1 * dot(hz, s.ax[2]) / (RETRO * s.drive), -1, 0); want[1] = clamp((carry + 2.2 * (vz - vr)) / LIFT, 0, 1);
+  } else if (L.coming && s.fair <= 0.01 && (hs > LAND_SLOW || vr > 0.5)) {   // above the air to speak of, with way on or still rising: its nose (or its tail) along ALL its way, so that what slows it takes its rising off too (a ship going faster than a small world can hold rises out of its air as it slows)
+    const e = add(hz, up, Math.max(vr, 0)), el = len(e), f = e.map(v => v * (dot(e, s.ax[2]) < 0 ? -1 : 1) / el);
+    steer(f, up, 3.0, 0.6);
+    thrustFor(add(e.map(v => -1.1 * v), up, carry + 2.2 * (vz - vr)));
+  } else {
+    steer(way, up, 3.0, 0.6);
+    thrustFor(add(hz.map(v => -(L.coming ? 3 : 1.1) * v), up, carry + 2.2 * (vz - vr)));   // (coming down, what way it has left is taken off smartly: with way on, its wings turn its fall into more)
+  }
+  want[1] = clamp(want[1] / handAt(s.pos), 0, 1);     // (it is flown in the pilot's keeping, where the lift engines push as a hand's do: see handAt)
 }
 function thrustFor(a){
   const A = s.ax, z = dot(a, A[2]);
@@ -4675,7 +4755,7 @@ const DRIVE_LOW = 3;                                 // under this height over a
 const CARRY_BANK = 32 * 0.0174532925, CARRY_NOSE = [12, 8, 0].map(d => d * 0.0174532925);   // how far a bank key banks a ship its lift engines are carrying; and how far a pitch key raises its nose, lowers it while they carry it, and lowers it once they have let it go
 const TOUCH2 = true;   // (flying by touch with few buttons — see where a held touch is read, in pilot — is the game by touch. The pad of buttons a touch screen had before is not reached any more: what is still written for it, wherever TOUCH2 is asked, waits to be taken out)
 const DRIVE_SAYS = "BOOST";            // the word a pilot reads for the hand's drive, wherever it is said: the chip, the cue by touch, the readout while it burns, and where it is refused
-const TOUCH_BTN = { cruise: true, lamps: true, brake: false };   // the buttons that way of flying keeps: CRUISE; LIGHTS, where the lamps are offered; BRAKE, out of the air (without it a thumb slows the ship there by turning it round, its engines lit by the hold, or by the autopilot)
+const TOUCH_BTN = { cruise: true, lamps: true, brake: false, land: false };   // the buttons that way of flying keeps: CRUISE; LIGHTS, where the lamps are offered; BRAKE, out of the air (without it a thumb slows the ship there by turning it round, its engines lit by the hold, or by the autopilot)
 const bankNow = () => { const u = norm(sub(s.pos, refOf(s.pos).pos)); return Math.atan2(-dot(s.ax[0], u), dot(s.ax[1], u)); };
 const noseLevel = () => 1 - sstep(0.7, 0.95, Math.abs(dot(s.ax[2], norm(sub(s.pos, refOf(s.pos).pos)))));   // (1 with its nose near level, 0 with it straight up or down, where banking means nothing)
 function pilot(dt){
@@ -4789,6 +4869,20 @@ function pilot(dt){
     if (al > 0.08) steer(a.map(v => v * Math.sign(dot(a, s.ax[2]) || 1) / al), s.ax[1], 3.0, 1);
     thrustFor(a.map(v => v * 3)); hands = true;
   }
+  // Being set down (B: see landFly): a flying key or a touch PRESSED since B takes the ship back, as it does from
+  // the cruise; one that was down when B was pressed is nothing, until it is let go.
+  if (s.land) {
+    const L = s.land; let back = !!s.barrel;
+    for (const q in L.down) if (!k[q]) delete L.down[q];
+    for (const q in k) if (k[q] && !L.down[q]) back = true;
+    if (!s.ptr) L.ptr = null; else if (s.ptr !== L.ptr) back = true;
+    if (!s.stick) L.stick = null; else if (s.stick !== L.stick) back = true;
+    if (back || s.pilot || s.cruise || !FLIES(AW)) s.land = null;
+    else {
+      if (s.on) { for (const q in L.down) (s.mute || (s.mute = {}))[q] = true; if (s.ptr && s.ptr === L.ptr) s.ptr = null; s.land = null; s.set = s.t + 2.5; s.stay = true; }   // (down. A key still held from before B goes on meaning nothing until it is let go: the lift key held through a landing does not lift it off again)
+      want[0] = want[1] = want[2] = 0; turn[0] = turn[1] = turn[2] = 0; hands = false; s.matching = false; s.carried = false; s.carry = false; s.idle = 0;
+    }
+  }
   // The ship is the visitor's from the first touch of a flying control, and for good: after that nothing flies it
   // but their hands — and the autopilot, while they have it engaged, which any flying control takes it back from.
   if (hands && s.mode !== "intro") { s.touched = true; s.pilot = null; s.held = false; s.idle = 0; s.arrived = null; if (s.cruise) setCruise(false); }
@@ -4817,6 +4911,7 @@ function pilot(dt){
   s.mode = s.pilot ? "pilot" : s.cruise ? "cruise" : !s.touched ? "auto" : s.away ? "away" : "manual";
   if (s.mode === "manual" || s.mode === "pilot") s.seenTop = -9;   // (in a hand's keeping, or the autopilot's: what was seen ahead is forgotten)
   if (s.mode === "pilot") { flyTo(dt); if (!s.pilot) { s.mode = "manual"; s.drive = 1; } return; }
+  if (s.land) { if (s.mode !== "manual") s.land = null; else { s.hold = null; s.holdA = 0; s.free = false; s.pitched = false; s.hover = s.winged = false; s.idle = 0; landFly(dt); return; } }   // (B: set down, for as long as no flying control is pressed)
   if (s.mode === "manual") { holdHeight(turn[0] !== 0 || !!s.barrel); return; }   // its hands' commands, and what the air and the worlds' pull do with them: nothing else (but its wings keep its height)
   s.hold = null; s.holdA = 0; s.free = false; s.pitched = false;
   if (s.mode === "cruise" || (s.mode === "away" && s.fell)) {   // (…or caught falling, with no hand on it: the same way)
@@ -4967,7 +5062,7 @@ function tick(h){
   for (let i = 0; i < 3; i++) s.rate[i] += (turn[i] * TURN[i] - s.rate[i]) * Math.min(1, h * 6);
   let w = [0, 0, 0];
   for (let i = 0; i < 3; i++) w[i] = (-s.rate[0] * A[0][i] + s.rate[1] * A[1][i] - s.rate[2] * A[2][i]) * h;
-  if (s.on && s.onN) { const c = cross(A[1], want[1] > 0 ? norm(sub(p, s.on.pos)) : s.onN), k = (want[1] > 0 ? 8.0 : 4.0) * h; for (let i = 0; i < 3; i++) w[i] += c[i] * k + (s.on.spin ? s.on.spin[i] * h : 0); }   // standing on a surface it settles level on it, on its belly — until its lift engines burn: then it rights itself, top to the sky (see below)
+  if (s.on && s.onN) { const c = cross(A[1], want[1] > 0 ? norm(sub(p, s.on.pos)) : s.onN), k = (want[1] > 0 ? 8.0 : s.t < s.set ? 1.0 : 4.0) * h;   /* (set down by B a moment ago: it is laid onto the lie of the ground slowly — on a slope the quicker settling was a lurch, of the ship and of the camera behind it) */ for (let i = 0; i < 3; i++) w[i] += c[i] * k + (s.on.spin ? s.on.spin[i] * h : 0); }   // standing on a surface it settles level on it, on its belly — until its lift engines burn: then it rights itself, top to the sky (see below)
   // In air the ship keeps its attitude to the ground under it as it goes round the world.
   // (The air turns with the planet: everything the air does to the ship, it does by the ship's motion through it.)
   const blow = s.fair > 0 ? windAt(p) : ZERO3, va = [v[0] - blow[0], v[1] - blow[1], v[2] - blow[2]];
@@ -4983,7 +5078,7 @@ function tick(h){
   // …and its fins swing its nose to the way it is going, as a weathervane's — whichever way it is pointing: coming
   // into the air tail first or flat on, as it may from orbit, it is turned nose to its way (and then its wings bite).
   // (Lifted on its lift engines alone — see R ALONE — they answer only to its way across the ground: not to the climb.)
-  const hov = hovering(), vv = hov ? add(va, pw, -dot(va, pw) / (r0 * r0)) : va, spv = hov ? len(vv) : sp0;
+  const hov = hovering(), flat = hov || !!(s.land && !s.land.dive), vv = flat ? add(va, pw, -dot(va, pw) / (r0 * r0)) : va, spv = flat ? len(vv) : sp0;   // (flat: a landing too, unless it is nosing down its way)
   const vane = wing * Math.max(sstep(0.2, 1.2, Math.abs(dot(vv, A[2]))), sstep(2.5 * flyOf(AW).g, 5.0 * flyOf(AW).g, spv));   // (going forward at all; or going fast any way up — not while it is lifted slowly straight up on its lift engines)
   if (vane > 0 && spv > 1e-4) {
     let c = cross(A[2], vv), cl = len(c) / spv;
@@ -5006,7 +5101,7 @@ function tick(h){
   // (Under a hand the main engines take half a second to come up to full, so that a tap is a touch of speed.)
   const T = s.push;
   s.thr = s.mode === "manual" ? s.thr + clamp(want[2] - s.thr, -h / 0.12, h / 0.5) : want[2];
-  const breath0 = s.mode === "pilot" ? s.drive : s.mode === "cruise" ? 1 : breathAt(s.fair, sp0 / flyOf(AW).v), breath = s.mode === "manual" && s.drive > 1 && !(s.warpNear && s.thr > 0) ? breath0 + (s.drive - breath0) * Math.min((s.drive - 1) / (WARP - 1), 1) : breath0;   /* (under a hand that has lit the drive: the drive's push, in place of a hand's quarter) */   // (flown for the visitor, its engines run on their reserve: their whole push anywhere — and, on the autopilot's way far from every world, more: see FAR_DRIVE)
+  const breath0 = s.mode === "pilot" ? s.drive : s.mode === "cruise" || s.land ? 1 : breathAt(s.fair, sp0 / flyOf(AW).v), breath = s.mode === "manual" && s.drive > 1 && !(s.warpNear && s.thr > 0) ? breath0 + (s.drive - breath0) * Math.min((s.drive - 1) / (WARP - 1), 1) : breath0;   /* (under a hand that has lit the drive: the drive's push, in place of a hand's quarter) */   // (flown for the visitor, its engines run on their reserve: their whole push anywhere — and, on the autopilot's way far from every world, more: see FAR_DRIVE)
   const hk = s.mode === "manual" ? handAt(p) : 1;   // (under a hand, at a flying world: see handAt)
   let ease1 = 1;
   if (hov) { const over = r0 - groundR(AW, pw), vr = dot(vw, pw) / r0, most = Math.min(HOVER[1], Math.sqrt(2 * (AW.mu / (r0 * r0)) * Math.max(HOVER[0] - over, 0))); ease1 = clamp((most - vr) / 0.5, 0, 1); }   // (R alone: no faster up than the world's pull can stop by the height it is carried to — as fast as ever near the ground, not at all at the top)
@@ -5079,7 +5174,7 @@ function tick(h){
     // being flown for the visitor: the autopilots keep within these, and are not punished if they should not.)
     const lim = b === sun ? CRASH.sun : sea ? CRASH.sea : CRASH.land, speed = len(rel);
     if (!s.boom && (b === sun || ((-vn > lim[0] || (was !== b && speed > lim[1])) && (s.mode === "manual" || -vn > 2.5 * lim[0])))) {   // (the sun: at any speed)
-      s.boom = { t: 0, b, at: into(b, d.map(x => x * gr / r)) };
+      s.boom = { t: 0, b, at: into(b, d.map(x => x * gr / r)) }; s.land = null;
       for (let i = 0; i < 3; i++) { p[i] = b.pos[i] + d[i] * gr / r; v[i] = base[i]; }
       s.on = b; s.lock = false; s.pilot = null; s.held = false; s.away = false;
       break;
@@ -5245,7 +5340,7 @@ function comeBack(away){
   const lose = more => { s.t += more; setMoon(s.t); reset(); if (onReset) onReset(); lostAway = true; };
   if (left <= AWAY_REAL) fly(left);
   else {
-    s.lock = false; s.keys = {}; s.ptr = null; s.stick = null; s.idle += left;
+    s.lock = false; s.keys = {}; s.ptr = null; s.stick = null; s.land = null; s.idle += left;
     if (s.mode === "intro") left -= fly(Math.min(left, 12), () => s.mode !== "intro");
     if (s.boom) { s.t += left; setMoon(s.t); reset(); if (onReset) onReset(); left = 0; }   // (an explosion it was hidden from: the page has begun again)
     if (s.pilot && left > 0) {                         // the autopilot: flown through to its orbit (it has never been more than a few minutes getting there)
@@ -5529,7 +5624,7 @@ function step(dt){
 // it flies nothing. A world it is merely going by does not count, nor one more than 45 s off, nor the Earth unless
 // it is coming very fast (the air and the wings do the stopping there).
 function closingOn(){
-  if (s.mode !== "manual" || s.on || s.boom || s.fair > 0.004) return null;
+  if (s.mode !== "manual" || s.on || s.boom || s.land || s.fair > 0.004) return null;
   const mine = VAC * RETRO;
   for (const b of [planet, moon, sun].concat(typeof PLANETS !== "undefined" ? PLANETS : [])) {
     if (b.ghost) continue;
@@ -6993,7 +7088,7 @@ function warpKey(){
   const bar = warpOut();
   if (bar) { cue.textContent = DRIVE_SAYS + " IS NOT FOR BESIDE " + bar.the; cueUntil = s.t + 4; return; }
   if (s.cruise) setCruise(false);                    // (F takes the ship, as any flying key does)
-  s.pilot = null; s.held = false; s.arrived = null; s.stay = false;
+  s.pilot = null; s.held = false; s.arrived = null; s.stay = false; s.land = null;
   s.warp = true; s.touched = true; s.idle = 0; s.away = false; used.warp++; dialAt = -1;
 }
 planet.warp = () => { warpKey(); return s.warp; }; planet.warpOut = warpOut; planet.WARP = WARP;   // (for tests)
@@ -7011,6 +7106,7 @@ addEventListener("keydown", e => {
   if (!e.repeat && !e.metaKey && !e.ctrlKey && !e.altKey && (e.key === "h" || e.key === "H" || e.key === "?")) { stir(); helpShow(!helpOn); return; }
   if (helpOn && !e.repeat) helpShow(false);
   if (!e.repeat && (e.key === "z" || e.key === "Z" || e.key === "l" || e.key === "L") && !e.metaKey && !e.ctrlKey && !e.altKey) { s.lamps = !s.lamps; return; }   // (the lamps: a light, not a flying key — it takes the ship from nothing)
+  if (!e.repeat && (e.key === "b" || e.key === "B") && !e.metaKey && !e.ctrlKey && !e.altKey) { stir(); landKey(); return; }   // (B: set the ship down — see landFly)
   const k = keyOf(e);
   if (!k || e.metaKey || e.ctrlKey || e.altKey) return;
   stir();
@@ -7352,6 +7448,7 @@ const CARD_SAYS = {
     ["GO", "click a world (or T) to lock on   \u00b7   ENTER: the autopilot flies you there   \u00b7   X matches its speed"],
     ["CRUISE", "C: it flies low over the ground by itself   \u00b7   V for the side view"],
     ["LIGHTS", "Z, at night"],
+    ["LAND", "B: it sets the ship down gently, from anywhere in a world's air"],
     ["YOURS", "any flying key takes the ship back from cruise or the autopilot"],
     null,
     ["ROLLS", "a barrel roll: flick the mouse sideways while it is held, or double tap A or D (\u2190 or \u2192)"]], "H, ANY KEY OR A CLICK CLOSES THIS"],
@@ -7361,7 +7458,7 @@ const CARD_SAYS = {
     ["BOOST", "double tap and hold"],
     ["GO", "tap a world, then AUTOPILOT"],
     ["CRUISE", "it flies low by itself"],
-    ["LIGHTS", "at night"],
+    ["LIGHTS", "at night"], ...(TOUCH_BTN.land ? [["LAND", "it sets the ship down, when it is low"]] : []),
     null,
     ["ROLLS", "flick finger sideways"]], "TAP TO CLOSE"],
 };
@@ -7390,6 +7487,33 @@ const helpChip = document.createElement("div");      // at a desk: the last chip
 helpChip.setAttribute("role", "button"); helpChip.style.cssText = viewBtn.style.cssText; helpChip.style.display = "none"; helpChip.textContent = "?  CONTROLS"; helpChip.title = "? or H: the controls";
 helpChip.addEventListener("pointerdown", e => { e.preventDefault(); e.stopPropagation(); stir(); helpShow(!helpOn); });
 cruiseBar.appendChild(helpChip);
+// B  LAND: a chip that is in the row wherever B would set the ship down and nothing is flying it: anywhere in a
+// flying world's air over a world it can stand on (see landBar), at any speed and any height there (from high, B
+// brings it down first), with no flying key held, the engines not locked on, no mouse or finger down; in the
+// pilot's keeping, the cruise's, or flying itself after being left alone. Not while the game is flying its own
+// opening, nor under the autopilot or the boost, and not until half a second after the last flying key or finger has let go, so
+// that it does not flash between two touches of a key; nor in the last of a hop, under the height a take-off rises
+// to and slower than its wings carry it, when it is on the ground within the second anyway. Its reach is the air's,
+// which is a height over the world's datum and not over the ground: so it does not come and go as the ground rolls
+// under the ship. It is the LAST in the row, after the card's, so that no other chip moves when it comes and goes.
+// By touch it would be a LAND button under the same rule, if TOUCH_BTN.land said so: it does not yet.
+const landBtn = document.createElement("div");
+landBtn.setAttribute("role", "button"); landBtn.style.cssText = viewBtn.style.cssText; landBtn.style.display = "none"; landBtn.title = "B: land. It sets the ship down here, gently; any flying key takes it back"; landBtn.shown = false;
+landBtn.addEventListener("pointerdown", e => { e.preventDefault(); e.stopPropagation(); stir(); landKey(); });
+landBtn.addEventListener("contextmenu", e => e.preventDefault());
+cruiseBar.appendChild(landBtn);
+let landSince = -1, landNear = false;
+function landOffer(few){
+  let ok = false;
+  if (!(few && !TOUCH_BTN.land) && (s.mode === "manual" || s.mode === "cruise" || s.mode === "away") && !s.pilot && !s.warp && !s.on && !s.boom && !s.land && landBar() === "") {
+    const q = landNow();
+    landNear = landNear || s.falt < LAND_SHOW * AIR_TOP * flyOf(AW).air;
+    ok = landNear && !(q.h < RISE && q.v < WING_V) && !s.ptr && !s.stick && !s.lock && !LAND_KEYS.some(k => s.keys[k]);
+  } else landNear = false;
+  if (!ok) { landSince = -1; return false; }
+  if (landSince < 0) landSince = s.t;
+  return s.t - landSince >= 0.5;
+}
 const helpBtn = document.createElement("div");       // by touch: a ? at the right, level with CRUISE, when the phone is upright; in the left corner at the foot when it is sideways
 helpBtn.setAttribute("role", "button"); helpBtn.setAttribute("aria-label", "The controls");
 helpBtn.style.cssText = "position:fixed;z-index:3;display:none;width:44px;height:44px;box-sizing:border-box;align-items:center;justify-content:center;border:1px solid rgba(255,255,255,.4);border-radius:5px;background:rgba(8,12,28,.5);transition:opacity .8s;" + TEXT.replace("pointer-events:none", "pointer-events:auto") + ";touch-action:none";
@@ -7566,7 +7690,8 @@ function layout(ev){
   hint.style.bottom = wide ? padB + "px" : touchy ? padUp + "px" : narrow ? "44px" : "18px"; hintFoot = 0;
   cue.style.left = wide ? Math.round(0.25 * W) + "px" : "0"; cue.style.right = wide ? (padR + 163) + "px" : "0"; cue.style.bottom = wide ? (padB + 26) + "px" : "auto";
   cruiseShown = "";
-  for (const b of [cruiseBtn, viewBtn, lampBtn]) { b.style.padding = wide ? "0" : t2 ? "13px 9px" : touchy ? "7px 9px" : "1px 8px"; b.style.width = wide ? "72px" : ""; b.style.height = wide ? "46px" : ""; b.style.boxSizing = wide ? "border-box" : ""; b.style.alignItems = b.style.justifyContent = wide ? "center" : ""; b.style.textAlign = wide ? "center" : ""; }
+  for (const b of [cruiseBtn, viewBtn, lampBtn, landBtn]) { b.style.padding = wide ? "0" : t2 ? "13px 9px" : touchy ? "7px 9px" : "1px 8px"; b.style.width = wide ? "72px" : ""; b.style.height = wide ? "46px" : ""; b.style.boxSizing = wide ? "border-box" : ""; b.style.alignItems = b.style.justifyContent = wide ? "center" : ""; b.style.textAlign = wide ? "center" : ""; }
+  landBtn.style.position = wide ? "fixed" : ""; landBtn.style.right = wide ? (padR + 79) + "px" : ""; landBtn.style.bottom = wide ? (padB + 53) + "px" : "";
   lampBtn.style.position = wide ? "fixed" : ""; lampBtn.style.right = wide ? (padR + 79) + "px" : ""; lampBtn.style.bottom = wide ? (padB + 106) + "px" : "";
   chips.match.textContent = touchy ? "MATCH" : "X  MATCH VELOCITY"; chips.lock.textContent = touchy ? "UNLOCK" : "T  UNLOCK";
   for (const k in chips) { const c = chips[k].style; c.padding = flat ? "0 11px" : t2 ? "13px 9px" : touchy ? "7px 9px" : "1px 8px"; c.height = flat ? "44px" : ""; c.display = flat ? "flex" : ""; c.alignItems = flat ? "center" : ""; c.textAlign = flat ? "center" : ""; c.lineHeight = flat ? "1.3" : ""; }
@@ -7750,7 +7875,7 @@ function readout(){
     // the lowest and highest points of the path it is on — which is all that its speed and its height decide.
     if (at !== in0 && station(at) && s.t < cueUntil && cue.textContent.indexOf("ENTERING") === 0) cue.textContent = "ALONGSIDE " + at.the + "\n" + fig(high) + (at.ghost ? " OFF" : " OFF ITS GROUND");
     const ob = station(at) ? at.of : at, od = ob === at ? d : sub(s.pos, ob.pos), orr = ob === at ? r : len(od), orate = ob === at ? rate : dot(sub(s.vel, ob.vel), od) / orr;   // (ob: the world its orbit is round — beside a moon too small to pull, that moon's planet)
-    orbiting = flown > 0 && !s.on && !s.pilot && (!FLIES(ob) || s.fair < 0.004);   // (not while the autopilot flies: it is for the visitor's own burns)
+    orbiting = flown > 0 && !s.on && !s.pilot && !s.land && (!FLIES(ob) || s.fair < 0.004);   // (not while the autopilot flies: it is for the visitor's own burns)
     if (orbiting) {
       const rv = sub(s.vel, ob.vel), v2 = dot(rv, rv), across = Math.sqrt(Math.max(v2 - orate * orate, 0)), e = 0.5 * v2 - ob.mu / orr, l2 = v2 * orr * orr - (orate * orr) * (orate * orr);
       let path = "ESCAPING " + ob.the + "   \u00b7   " + (touchy ? (TOUCH2 && !TOUCH_BTN.brake ? "TURN ROUND TO SLOW" : "BRAKE TO SLOW") : "HOLD SHIFT TO SLOW") + ", OR LOCK ON AND " + (touchy ? "TAP AUTOPILOT" : "PRESS ENTER");
@@ -7780,12 +7905,12 @@ function readout(){
   if (s.t < cueUntil !== (cue.style.opacity === "1")) cue.style.opacity = s.t < cueUntil ? "1" : "0";
   if (t2 && holding) { going += "  HOLD " + fig(s.hold.h); holding = holding.indexOf("ORBITAL SPEED") > 0 ? "ORBITAL SPEED: EASE UP TO CLIMB OUT" : ""; }
   const brief = d => d.indexOf("CRUISE") === 0 ? "" : d.replace("ANY FLYING CONTROL TAKES IT BACK", "HOLD TO TAKE IT BACK").replace("TOUCH ANY CONTROL TO FLY", "HOLD TO FLY").replace(brakeOn ? /$^/ : /   \u00b7   BRAKE$/, "");   // (few buttons: the cruise's own row says that it cruises; and no button is named that is not there)
-  const say = [t2 ? brief(doing) : doing, s.warp && (touchy || innerWidth < 700) ? "" : holding].filter(x => x).join("   \u00b7   ");   // (with the drive lit on a narrow screen the height hold's words give way: its first row ran to two)
+  const say = [s.land ? (s.land.coming ? "LANDING   \u00b7   COMING DOWN" : s.land.braking ? "LANDING   \u00b7   BRAKING FIRST" : touchy ? "LANDING   \u00b7   A TOUCH TAKES IT BACK" : "LANDING   \u00b7   ANY KEY TAKES IT BACK") : t2 ? brief(doing) : doing, s.warp && (touchy || innerWidth < 700) ? "" : holding].filter(x => x).join("   \u00b7   ");   // (with the drive lit on a narrow screen the height hold's words give way: its first row ran to two)
   dial.textContent = wide ? (going + (say ? "\n" + say : "")).replace(/ {3}/g, "  ").replace(/([A-Z]) (\d)/g, "$1\u00a0$2") : touchy || innerWidth < 900 ? (say ? say + "\n" : "") + going : going + (say ? "   " + say : "");   // (sideways on a phone: the row of the world first, then the orbit, then what it is doing; set a little closer, and no row broken between a word and its number)   // (a narrow window: what it is doing on a line of its own, as on a touch screen)
   footClear = (dialOn ? dial.offsetHeight || 36 : 0) + 26; dialBox = wide && dialOn && !quiet ? dial.getBoundingClientRect() : null; markH = mark.note.offsetHeight || 112;   // (the lock's panel, as tall as it is just now, keeps above the readout's rows, as many as there are just now)
   // Coming at a surface too fast to land on it (see CRASH): the readout says so, in amber, while there is time to act.
   let warn = 0;
-  if (at && at !== sun && !s.on && !s.boom && s.mode === "manual") {   // (the sun has its own caution, below)
+  if (at && at !== sun && !s.on && !s.boom && s.mode === "manual" && !s.land) {   // (the sun has its own caution, below. And none while B is setting the ship down: it comes down faster than a hand should, and means to)
     const d = sub(s.pos, at.pos), r = len(d), rv = sub(sub(s.vel, at.vel), at.spin ? cross(at.spin, d) : ZERO3), sink = -dot(rv, d) / r, over = Math.max(at === sun ? r - sun.R - sun.floor : r - groundR(at, d) - REST, 0);
     landingLimits(len(rv));   // (the caution goes by the limits in force at the speed it has: see DROP)
     const lim = at === sun ? CRASH.sun : at === planet && (groundR(at, d) < at.R + 1e-6 ? !onIce(d) : lakeAt(d) === 1) ? CRASH.sea : CRASH.land;
@@ -7839,6 +7964,7 @@ function readout(){
       cruiseBtn.textContent = (touchy ? "" : "C  ") + (s.cruise ? two("LEAVE CRUISE") : "CRUISE"); cruiseBtn.style.display = can ? disp : "none"; viewBtn.textContent = (touchy ? "" : "V  ") + two(view); viewBtn.style.display = can && s.cruise ? disp : "none";
       lampBtn.textContent = (touchy ? "" : "Z  ") + (s.lamps ? two("LIGHTS OFF") : "LIGHTS"); lampBtn.style.display = lamps ? disp : "none";
     }
+    { const land = landOffer(few); if (land !== landBtn.shown || touchy !== landBtn.touchy) { landBtn.shown = land; landBtn.touchy = touchy; landBtn.textContent = touchy ? "LAND" : "B  LAND"; landBtn.style.display = land ? (wide ? "flex" : "block") : "none"; } }
     if (can || lamps || chip || eng) { const foot = wide ? (TOUCH2 ? padB + (TOUCH_BTN.brake ? 53 : 0) : padB + 106 + (lamps || warpShown ? 53 : 0)) : Math.max(Math.round(innerHeight - dial.getBoundingClientRect().top + 8), touchy ? padUp : 0); if (foot !== cruiseBar.foot) { cruiseBar.foot = foot; cruiseBar.style.bottom = foot + "px"; } }
   }
   const barUp = cruiseBar.style.display !== "none" && (touchy || innerWidth < 1180) ? (touchy ? (TOUCH2 ? 56 : 44) : 30) : 0;   // (where the hint is on the left, it keeps above the cruise button too)
@@ -7881,7 +8007,7 @@ function readout(){
 function put(pos, vel, nose, top){
   const up = top || norm(pos), f = norm(nose || vel), r = norm(cross(up, f));
   s.pos = pos.slice(); AW = planet; s.vel = len(pos) < PLANET_R + 12 ? add(vel, windAt(pos), 1) : vel.slice(); s.ax = [r, cross(f, r), f]; s.rate = [0, 0, 0];   // (in the planet's air, vel is its motion through the air)
-  s.mode = "manual"; s.touched = true; s.thr = 0; s.pilot = null; s.drive = 1; s.warp = false; s.held = false; s.on = null; s.acc = 0; s.barrel = null; s.rolled = 0; s.drop = 0; s.idle = 0; s.away = false; s.lock = false; s.boom = null; s.hold = null; s.holdA = 0; s.free = false; s.pitched = false; s.arrived = null; s.cruise = false; s.seenTop = -9; s.stay = false;
+  s.mode = "manual"; s.touched = true; s.thr = 0; s.pilot = null; s.drive = 1; s.warp = false; s.land = null; s.held = false; s.on = null; s.acc = 0; s.barrel = null; s.rolled = 0; s.drop = 0; s.idle = 0; s.away = false; s.lock = false; s.boom = null; s.hold = null; s.holdA = 0; s.free = false; s.pitched = false; s.arrived = null; s.cruise = false; s.seenTop = -9; s.stay = false;
   gravity(s.pos, s.g); airNow(); s.v = len(vel);
   camAx = s.ax.map(a => a.slice()); camYaw = 0; trailLive = 0; s.stood = false; washHere();
   if (placing) { placed = true; placedFor = 0; dialAt = -1; }   // (a link's page: the ship has been put — see `placing`. The readout is read whole at the next frame, so that it knows where the ship is before the veil lifts)
@@ -8277,6 +8403,7 @@ function atApollo(tries){
 }
 if (AT_APOLLO) atApollo();
 sky.pilot.exhaust = () => ({ vapour: trailAir[0], hot: trailHot[0], glow: 0.30 * s.lit * (s.mains === undefined ? 1 : s.mains) + 1.6 * s.boost, blows: 0.55 * s.lit + 0.75 * s.boost });   // (for tests: what the engines are laying behind the ship and showing in its nozzles this frame)
+sky.pilot.land = landKey; sky.pilot.landOffer = few => landOffer(!!few);   // (for tests: B, and whether its chip, or by touch its button, would be shown)
 sky.pilot.worlds = WORLDS; sky.pilot.planets = PLANETS; sky.pilot.planetAt = planetAt; sky.pilot.adoptPlanets = adoptPlanets;   // (for tests: every world, the other planets among them once they have come)
 sky.pilot.shadeOf = b => { const r = shadeOf(b); return r ? { red: r.red, seen: sunPast(b.pos, planet) } : null; };   // (for tests: one of the other planets in the Earth's shadow — how much of the red is seen on it, and the share of the sun seen from its centre)
 sky.pilot.lamp = { glsl: LAMP, tell: lampTell };   // (for the other files' shaders: the lamps' light as GLSL — u_lamp, u_lampTo, lamp(P, n) — and what sets its uniforms)
