@@ -1796,7 +1796,7 @@ function tendLand(busy){                              // busy: this frame has ha
   if (due) {
     nearFrom = camL.slice(); nearAge = 0; nearQueue = [];
     if (real === 1) {                                 // (the Earth: ground left far behind is let go, to be built again if the camera comes back)
-      for (const p of pieces) if ((p.b === planet ? FAR_REACH : p.b.sight ? p.b.sight[0] : 1e9) + 18 < awayOf(p) && p.far !== undefined && !p.near) { if (p.far) gl.deleteBuffer(p.far.grid); p.far = undefined; }   // (…and so with a world built only within its `sight`)
+      for (const p of pieces) if ((p.b === planet ? FAR_REACH : p.b.sight ? p.b.sight[0] : 1e9) + 18 < awayOf(p) && p.far !== undefined && !p.near && !p.brew) { if (p.far) gl.deleteBuffer(p.far.grid); p.far = undefined; }   // (…and so with a world built only within its `sight`. A piece with a chunk built, or half built, keeps its far ground this once: the chunk is let go first, below, and the far ground the next time round.)
       if (landAt && landAt.fresh) { landAt.fresh = false; landAt.todo = 0; for (const p of landAt.pieces) if (p.far === undefined && awayOf(p) < landAt.sight[0]) landAt.todo++; }   // (what of it must be built before it is shown: what is within sight, this once)
       const rest = pieces.filter(p => p.far === undefined); for (const p of rest) p.d = awayOf(p);
       farOrder = rest.sort((p, q) => p.d - q.d); farAt = 0;
