@@ -1749,7 +1749,7 @@ function tendPlanets(){
   if (!stationAsked && !loading && s.t > 1 && window.planetsFx.station) { stationAsked = true; window.planetsFx.station(planet); }
   for (const b of window.planetsFx.late.splice(0)) { b.move(s.t); PLANETS.push(b); WORLDS.push(b); OTHERS.push(b); HAILS.push(b); if (AT_PLANET === b.name) atPlanet(); }   // (worlds that come late: Mars's moons, with Mars's data)
   for (const b of PLANETS) {
-    if (!b.land) continue;
+    if (!b.land || b.ghost) continue;               // (b.ghost: the space station has no ground to build or to let go)
     const e = b.eye = into(b, sub(camPos, b.pos)), far = len(e);
     if (b.terra && !b.solid && len(sub(s.pos, b.pos)) > b.R + b.top + 1.5) b.solid = true;   // (its real ground has come: it takes the smooth ball's place — but never under a ship that is down among where its hills will be)
     const from = b.sight ? b.R + b.sight[1] : b.reach[1];                // (how near the camera must be for its ground to be built: one seen only under its cloud, not before the camera is nearly in it)
@@ -4855,6 +4855,13 @@ function pilot(dt){
   // anywhere near leaves the ship in an orbit like the station's, sinking nowhere; lower than the station it then creeps
   // ahead of it, higher it falls behind, which is how it is closed on.)
   const roundWith = b => { const d = sub(s.pos, b.of.pos); return add(b.of.vel, norm(cross(b.spin, d)), Math.sqrt(b.of.mu / len(d))); };
+  // (…and only IN SPACE ROUND ITS OWN WORLD — roundAt: the ship off the ground, above all but the thin top of the air
+  // (where a ship turning onto the station's way may dip, and must not be let fall), in that world's sphere
+  // and not on the pole of the station's track, where "the way it goes round" is no way at all. Anywhere else — standing
+  // on the Earth, flying low in its air, out at the Moon with the lock kept — a round orbit going the station's way
+  // is nothing to be pushed toward: there X does what it does with nothing locked, and stills the ship against
+  // the world it is at.)
+  const roundAt = b => !!b.circle && !s.on && s.fair < 0.02 && sphereOf(s.pos) === b.of && len(cross(b.spin, sub(s.pos, b.of.pos))) > 1e-3;
   // (…and from an orbit going the OTHER way round — otherWay — X does not try: it would have to turn the ship right about,
   // with nothing holding it up meanwhile, and the ship comes down. It pushes nothing then, and the cue says why.)
   const otherWay = b => dot(norm(cross(b.spin, sub(s.pos, b.of.pos))), sub(s.vel, b.of.vel)) < 0;
@@ -4863,9 +4870,10 @@ function pilot(dt){
   // and burns. Gravity is not answered: stilled over a world, it starts to fall.
   s.matching = !!k.match && !hands && s.mode !== "intro";
   if (!k.match) s.matchNo = false;
-  else if (s.matching && s.target && s.target.circle && sphereOf(s.pos) !== s.target && otherWay(s.target)) { s.matching = false; if (!s.matchNo) { s.matchNo = true; cue.textContent = "IT GOES THE OTHER WAY ROUND\n" + (touchy ? "MATCH" : "X") + " CANNOT TURN THE SHIP ABOUT"; cueUntil = s.t + 4; } }   // (once to a press)
+  else if (s.matching && s.target && roundAt(s.target) && otherWay(s.target)) { s.matching = false; if (!s.matchNo) { s.matchNo = true; cue.textContent = "IT GOES THE OTHER WAY ROUND\n" + (touchy ? "MATCH" : "X") + " CANNOT TURN THE SHIP ABOUT"; cueUntil = s.t + 4; } }   // (once to a press)
   if (s.matching) {
-    const mb = s.target || refOf(s.pos), a = sub(mb === AW && s.fair > 0 ? windAt(s.pos) : mb.circle && sphereOf(s.pos) !== mb ? roundWith(mb) : mb.vel, s.vel), al = len(a);   // (in the planet's air, it is the air — and the ground — that it stills itself against. The space station, from outside its hold: see roundWith)
+    const near = s.target && s.target.circle && sphereOf(s.pos) !== s.target && !roundAt(s.target) ? null : s.target;   // (the station locked, and the ship neither beside it nor in space round its world: as with nothing locked — see roundAt)
+    const mb = near || refOf(s.pos), a = sub(mb === AW && s.fair > 0 ? windAt(s.pos) : mb.circle && sphereOf(s.pos) !== mb ? roundWith(mb) : mb.vel, s.vel), al = len(a);   // (in the planet's air, it is the air — and the ground — that it stills itself against. The space station, from outside its hold: see roundWith)
     if (al > 0.08) steer(a.map(v => v * Math.sign(dot(a, s.ax[2]) || 1) / al), s.ax[1], 3.0, 1);
     thrustFor(a.map(v => v * 3)); hands = true;
   }
@@ -7237,6 +7245,7 @@ let murk = false, murkCss = null, murkFor = 0; const MURK_REACH = 60;
 // over the place under the ship; it stays till the sun is lower than it came on at.)
 function daylit(){
   let b = typeof planetAt === "function" ? planetAt(s.pos) : null;
+  if (b && b.ghost) b = b.of;                          // (beside the space station: it is the Earth whose day or night the ship is over, not a thing half a unit across)
   if (!b) b = len(sub(s.pos, moon.pos)) < MOON_R + 40 * MOON_GREW ? moon : planet;
   const d = sub(s.pos, b.pos), r = len(d);
   if (r > b.R + (b === moon ? 40 * MOON_GREW : MURK_REACH)) return false;
