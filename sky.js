@@ -933,22 +933,22 @@ function climAt(e, ch){                             // the climate's picture at 
   const i = Math.floor(x), j = Math.min(62, Math.floor(y)), fx = x - i, fy = y - j, a = ((i % 128) + 128) % 128, b = (a + 1) % 128, o = j * 512 + ch;
   return ((clim[o + a * 4] * (1 - fx) + clim[o + b * 4] * fx) * (1 - fy) + (clim[o + 512 + a * 4] * (1 - fx) + clim[o + 512 + b * 4] * fx) * fy) / 255;
 }
-function weatherAt(u){
+function weatherAt(u, W0, K0){                      // (W0, K0: the wind's turn and the climate's share to work with, for a search that holds them: left out, they are the present ones)
   const ax = [0.35, 0.90, 0.26], m = (sky.radius + 2.5) * FLY.cldScale, P = u.map(v => v * m), vn = (p, f, o) => vnoise3(p[0] * f + o, p[1] * f + o, p[2] * f + o);
   const w = [vn(P, 0.045, 31.0) - 0.5, vn(P, 0.045, 47.0) - 0.5, vn(P, 0.045, 59.0) - 0.5];
   for (let i = 0; i < 3; i++) P[i] += 5.0 * w[i];
   const dz = (P[0] * ax[0] + P[1] * ax[1] + P[2] * ax[2]) * 0.8, Z = P.map((v, i) => v + ax[i] * dz), lat = u[0] * ax[0] + u[1] * ax[1] + u[2] * ax[2];
-  const W = climK > 0 ? wind : wxWind;               // (the wind's turn the weather's map was drawn with: the present one while the climate steers it, the first one till then)
+  const K = K0 === undefined ? climK : K0, W = W0 || (K > 0 ? wind : wxWind);   // (the wind's turn the weather's map was drawn with: the present one while the climate steers it, the first one till then)
   const e = [W[0] * u[0] + W[1] * u[1] + W[2] * u[2], W[3] * u[0] + W[4] * u[1] + W[5] * u[2], W[6] * u[0] + W[7] * u[1] + W[8] * u[2]];   // the same place, on the ground
   const n = 1.25 * (0.50 * vn(P, 0.17, 55.6) + 0.32 * vn(Z, 0.07, 12.5) + 0.18 * vn(P, 0.37, 3.3) - 0.5);
   const b0 = (lat - 0.06) / 0.10, b1 = (Math.abs(lat) - 0.42) / 0.16, b2 = (Math.abs(lat) - 0.78) / 0.14;
   let wx = 0.5 + n + 0.07 * Math.exp(-b0 * b0) - 0.05 * Math.exp(-b1 * b1) + 0.05 * Math.exp(-b2 * b2);
-  if (climK > 0) {
+  if (K > 0) {
     const ice = sstep(0.899, 0.951, Math.abs(e[1])), f = Math.max(climAt(e, 0), 0.5 * ice), low = Math.max(1 - sstep(0.15, 0.40, climAt(e, 1)), ice);
     const wet = sstep(0.75, 0.95, f);
     let s = 0.5 + n * (1 - 0.62 * sstep(0.60, 0.95, f) - 0.25 * (1 - sstep(0.2, 0.6, f))) - 0.44 + 0.56 * Math.pow(f, 0.75) + 0.04 * wet;
     s += 0.08 * (1 - 0.6 * wet) * (1 - low) * sstep(0.52, 0.64, s) - 0.85 * low * Math.max(s - 0.56, 0);
-    wx += (s - wx) * climK;
+    wx += (s - wx) * K;
   }
   const lon = Math.atan2(e[2], e[0]), way = 0.85 * (1 - sstep(0.09, 0.17, Math.abs(e[1] - 0.3746))) * sstep(1.17, 1.31, lon) * (1 - sstep(2.09, 2.23, lon));   // (the opening flight's way)
   return wx + (0.57 + 0.35 * (wx - 0.5) - wx) * way;
@@ -991,10 +991,17 @@ function cloudDensity(px, py, pz){
 // sky.storms(): every thunderhead on the globe, the biggest first: [{ at, size, top }], at the way out from the
 // planet's centre to its middle IN THE CLOUDS' OWN FRAME, size and top as sky.storm gives them. Found once and kept
 // while the weather is its own; once the Earth's climate steers it, storms grow and fail as the wind carries them
-// from wet places to dry, and the list is made afresh when asked for after 5 seconds, or when the climate has come
-// further in since it was made (so a list made before the climate came is never handed back after it).
-function stormIn(u){
-  const [heap, bank, s, w] = weatherOf(weatherAt(u));
+// from wet places to dry, and the list is made afresh once it is 5 seconds old, or when the climate has come
+// further in since it was made.
+// The search is 6000 workings-out of the weather, which in one frame is a frame lost on a slow processor. So the
+// list is not made when it is asked for: it is kept. A search is begun when the list has grown old, a few places
+// of it are done each frame of a flight and then its sorting out a little a frame (tendStorms), and sky.storms()
+// hands back the last list finished. Each search holds the wind and the climate's share as they were when it
+// began, so a finished list is exactly the one a single search at that moment gives. It is kept only while
+// something asks for it (within STORMS_KEEP). The first search is begun at the first frame of a flight; if the
+// list is asked for before one is finished, the rest of that search is done there and then.
+function stormIn(u, W0, K0){
+  const [heap, bank, s, w] = weatherOf(weatherAt(u, W0, K0));
   storm.base = FLY.cldBase; storm.top = w <= -0.40 ? FLY.cldBase : FLY.cldBase + 0.55 + 0.25 * bank + heap;
   return s;
 }
@@ -1002,18 +1009,36 @@ function storm(px, py, pz){
   const r = Math.hypot(px, py, pz), x = px / r, y = py / r, z = pz / r;
   return stormIn([wind[0] * x + wind[3] * y + wind[6] * z, wind[1] * x + wind[4] * y + wind[7] * z, wind[2] * x + wind[5] * y + wind[8] * z]);
 }
-let stormList = null, stormsAt = 0, stormsK = -1;
-function storms(){
-  if (stormList && stormsK === climK && (climK <= 0 || performance.now() - stormsAt < 5000)) return stormList;
-  stormsAt = performance.now(); stormsK = climK;
-  const N = 6000, found = [];                       // (points spread evenly over the globe, 4 units apart)
-  for (let i = 0; i < N; i++) {
-    const y = 1 - (2 * i + 1) / N, rr = Math.sqrt(1 - y * y), a = i * 2.399963229728653, at = [rr * Math.cos(a), y, rr * Math.sin(a)], size = stormIn(at);
-    if (size > 0.25) found.push({ at, size, top: storm.top });
+const STORMS_N = 6000, STORMS_STEP = 50, STORMS_OLD = 5000, STORMS_KEEP = 30000;   // the places a search looks at (spread evenly over the globe, 4 units apart); how many of them a frame; how long after one search began the next may, and how long after the list was last asked for it is still kept, ms
+let stormList = null, stormsAt = 0, stormsK = -1, stormsAsked = -1e9, stormsNow = null;
+function stormsSome(n){                              // the next n places of the search in hand, or of its sorting out (n = STORMS_N: all that is left of both)
+  const sc = stormsNow, N = STORMS_N, all = n >= N;
+  if (sc.i < N) {
+    for (const end = Math.min(N, sc.i + n); sc.i < end; sc.i++) {
+      const i = sc.i, y = 1 - (2 * i + 1) / N, rr = Math.sqrt(1 - y * y), a = i * 2.399963229728653, at = [rr * Math.cos(a), y, rr * Math.sin(a)], size = stormIn(at, sc.W, sc.K);
+      if (size > 0.25) sc.found.push({ at, size, top: storm.top });
+    }
+    if (!all) return;
   }
-  found.sort((p, q) => q.size - p.size);
-  stormList = [];                                   // (one to a system: the strongest point within 8 degrees, 13 units)
-  for (const f of found) if (!stormList.some(g => g.at[0] * f.at[0] + g.at[1] * f.at[1] + g.at[2] * f.at[2] > 0.9903)) stormList.push(f);
+  if (!sc.list) { sc.found.sort((p, q) => q.size - p.size); sc.list = []; sc.j = 0; if (!all) return; }
+  for (const end = all ? sc.found.length : Math.min(sc.found.length, sc.j + n); sc.j < end; sc.j++) {   // (one to a system: the strongest point within 8 degrees, 13 units)
+    const f = sc.found[sc.j]; if (!sc.list.some(g => g.at[0] * f.at[0] + g.at[1] * f.at[1] + g.at[2] * f.at[2] > 0.9903)) sc.list.push(f);
+  }
+  if (sc.j < sc.found.length) return;
+  stormList = sc.list; stormsAt = sc.at; stormsK = sc.K; stormsNow = null;
+}
+function stormsBegin(){ stormsNow = { i: 0, j: 0, found: [], list: null, W: Array.from(climK > 0 ? wind : wxWind), K: climK, at: performance.now() }; }
+function tendStorms(){                               // each frame of a flight
+  if (!stormsNow) {
+    const now = performance.now();
+    if (stormList && (now - stormsAsked > STORMS_KEEP || now - stormsAt < STORMS_OLD || (stormsK === climK && climK <= 0))) return;
+    stormsBegin();
+  }
+  stormsSome(STORMS_STEP);
+}
+function storms(){
+  stormsAsked = performance.now();
+  if (!stormList) { if (!stormsNow) stormsBegin(); stormsSome(STORMS_N); }
   return stormList;
 }
 
@@ -1138,7 +1163,7 @@ function frame(ts){
   let dots = SKY.cldDot * dotScale;
   if (cam) {
     setWind();
-    tendWeather(dt);
+    tendWeather(dt); tendStorms();
     const p = cam.posB || cam.pos, l = cam.local, lb = cam.localB || l, rot = new Float32Array(9);   // (posB, localB: in the planet's own axes, which turn with it — and its clouds with them)
     for (let c = 0; c < 3; c++) for (let r = 0; r < 3; r++) rot[c * 3 + r] = wind[r] * lb[c * 3] + wind[3 + r] * lb[c * 3 + 1] + wind[6 + r] * lb[c * 3 + 2];
     gl.uniformMatrix3fv(U.cam, false, cam.m);
