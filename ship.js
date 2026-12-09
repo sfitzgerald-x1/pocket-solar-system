@@ -4286,6 +4286,7 @@ const CRUISE_AT = { planet: [LOW, 1.9], moon: [0.70, 1.3], sun: [6.0, 3.5] };   
 const MORNING = /[?&]at=moon\b/.test(location.search) ? 0.10 : 0;   // the sun's height it keeps to, in radians (0: it does not)
 let cruiseView = "chase";                            // how it is watched while it cruises: "chase", from behind, or "side", from abeam (V, or its button); kept for the visit
 try { if (sessionStorage.getItem("pocket-solar-system-view") === "side") cruiseView = "side"; } catch (e) {}
+let leanAt = null, leanRate = 0, leanOut = false, leanBack = 1;   // the chase camera's lean: how the nose stood over the horizon a frame ago; how fast it has lately been swinging up or down (radians a second); whether it has swung right out of the lean and is still swinging; and how much of the lean is back since
 let camSwing = -9;                                  // when the camera was last sent round to another place (it goes briskly for a moment)
 // (For a watch — the Moon's shadow followed across the Earth, say — the Earth's cruise can be asked for at another
 // height over the ground and another speed through the air: setCruise(true, { height, speed }). It is the same
@@ -5228,7 +5229,14 @@ function step(dt){
     // (With a hand on the ship too, once it is out of the air and flying across the world, not at it or away from
     // it: a ship in orbit is seen over what it is in orbit of. It is the camera that leans, not the ship.)
     const rr = len(sub(s.pos, at.pos)), edge = at === planet ? Math.min(rr, PLANET_R + TOP - SEA) : at.R, across = Math.sqrt(Math.max(0, 1 - dot(wantF, up) * dot(wantF, up)));
-    const lean = level ? 1 : (1 - sstep(0.02, 0.10, s.fair)) * sstep(0.30, 0.65, across);
+    // (…and not all the way round a flip end over end. The lean goes by where the nose points, and fades as the nose
+    // swings up or down away from across the world; in a flip it came back on and went off again twice a turn, so
+    // the picture ran ahead of the ship with the world behind, hung with it in view, and twice a turn stood still or
+    // went back. Once the nose has swung right out of it the lean now stays off for as long as the nose goes on
+    // swinging up or down, and comes back, eased, when it is held. A dive, a climb, a roll, a yaw: as before.)
+    { const pa = Math.asin(clamp(dive, -1, 1)); if (leanAt !== null && dt > 1e-4) leanRate += (Math.abs(pa - leanAt) / dt - leanRate) * Math.min(1, dt / 0.35); leanAt = pa;
+      if (across < 0.30) leanOut = true; else if (leanRate < 0.20) leanOut = false; leanBack = leanOut ? 0 : Math.min(1, leanBack + dt / 0.8); }
+    const lean = level ? 1 : (1 - sstep(0.02, 0.10, s.fair)) * sstep(0.30, 0.65, across) * leanBack;
     const tilt = 0.8 * Math.acos(Math.min(1, edge / rr)) * (1 - sstep(2 * at.R, 5 * at.R, rr - at.R)) * lean;
     if (tilt > 1e-4 && across > 0.05) wantF = spin(wantF, norm(cross(up, wantF)).map(v => v * tilt));
   }
