@@ -1317,15 +1317,18 @@ function frame(ts){
     // sun, which goes in with the worlds beyond: seen from the far side of it, its body is before the planet and hides
     // it, and must hide its clouds too. So where the whole of the planet's air stands before the eye (seen from out in
     // space), the clouds are tested against the depths the worlds have drawn, at the depth of the nearest of that air,
-    // and write none: what is nearer than all of the cloud hides it, and nothing else is any different.
+    // and write none: what is nearer than all of the cloud hides it, and nothing else is any different. They pass at
+    // an equal depth too: from far off a depth buffer of 16 bits cannot tell the nearest of the air from the planet's
+    // own surface behind it, and the planet must not hide its own clouds (so LEQUAL, and a hair nearer than reckoned,
+    // for the last digit of the arithmetic). The sun, where it hides them, is whole steps of the buffer nearer.
     let hid = false;
     if (sky.pilot.cam) {                             // (the pilot's depth planes: without them, the pass as it was)
       const c = sky.pilot.cam(), n = c.near, f = c.far;
-      const near = -(sky.radius + cam.alt - sky.sea) * cam.m[7] - (sky.radius - sky.sea + sky.layer.peak + 13), z = (f + n) / (f - n) - 2 * f * n / ((f - n) * near);
-      if (near > 1 && z > -1 && z < 1) { hid = true; gl.enable(gl.DEPTH_TEST); gl.depthMask(false); gl.uniform1f(U.z, z); }
+      const near = -(sky.radius + cam.alt - sky.sea) * cam.m[7] - (sky.radius - sky.sea + sky.layer.peak + 13), z = (f + n) / (f - n) - 2 * f * n / ((f - n) * near) - 1e-6;
+      if (near > 1 && z > -1 && z < 1) { hid = true; gl.enable(gl.DEPTH_TEST); gl.depthFunc(gl.LEQUAL); gl.depthMask(false); gl.uniform1f(U.z, z); }
     }
     gl.drawArrays(gl.TRIANGLES, 0, 3);
-    if (hid) { gl.uniform1f(U.z, 0); gl.depthMask(true); gl.disable(gl.DEPTH_TEST); }
+    if (hid) { gl.uniform1f(U.z, 0); gl.depthMask(true); gl.depthFunc(gl.LESS); gl.disable(gl.DEPTH_TEST); }   // (LESS: the depth test the worlds are drawn with)
     gl.disable(gl.BLEND);
     gl.uniform1f(U.pass, 0.0);
     sky.pilot.drawWorld(1); sky.pilot.draw(); mine();
