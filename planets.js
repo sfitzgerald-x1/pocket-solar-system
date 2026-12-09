@@ -178,6 +178,11 @@ let moonsAsked = null; const late = [];
 const needMoons = m => moonsAsked || (moonsAsked = fetch(SCRIPT_DIR + "planets-moons.js").then(r => { if (!r.ok) throw new Error("planets-moons.js: " + r.status); return r.arrayBuffer(); })
   .then(buf => { new Function(new TextDecoder().decode(buf))(); for (const b of window.planetsMoons({ len, dot, clamp, sstep, head: HEAD, frame: F0, mars: m, compile, lamp: tools && tools.lamp })) late.push(b); })
   .catch(() => { moonsAsked = null; }));
+// The space station (/earth-iss.js): ship.js sends for it once the game has begun, with the Earth as it has it; the world it makes waits in `late` too.
+let issAsked = null;
+const station = earth => issAsked || (issAsked = fetch(SCRIPT_DIR + "earth-iss.js").then(r => { if (!r.ok) throw new Error("earth-iss.js: " + r.status); return r.arrayBuffer(); })
+  .then(buf => { new Function(new TextDecoder().decode(buf))(); late.push(window.earthIss({ len, dot, clamp, sstep, head: HEAD, frame: F0, earth, compile, lamp: tools && tools.lamp })); })
+  .catch(() => {}));
 // Mars's rovers (/planets-rovers.js): fetched with Mars's data too. It puts on the Mars world what draws them (after) and says where they are (rover, placeAt).
 let roversAsked = null;
 const needRovers = m => roversAsked || (roversAsked = fetch(SCRIPT_DIR + "planets-rovers.js").then(r => { if (!r.ok) throw new Error("planets-rovers.js: " + r.status); return r.arrayBuffer(); })
@@ -577,5 +582,5 @@ function one(gl, b, eB, R, kind, real, share, veil, Rpx, side, cell, time, bare)
   gl.drawElements(gl.TRIANGLES, idxN, gl.UNSIGNED_SHORT, 0);
 }
 
-window.planetsFx = { worlds, init, draw, spec: SPEC, made, late, ground: () => ground };   // (ground: for tests)
+window.planetsFx = { worlds, init, draw, spec: SPEC, made, late, station, ground: () => ground };   // (ground: for tests)
 })();

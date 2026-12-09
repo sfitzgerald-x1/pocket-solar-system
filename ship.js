@@ -1743,8 +1743,10 @@ function leaveLand(b){
   b.pieces = null; b.todo = 0; b.rise = 0;
 }
 let landAt = null;                                    // the one of the other planets whose ground the camera is at, if any
+let stationAsked = false;                             // the space station (/earth-iss.js): sent for once, a second after the game has begun (so that T finds it from the first)
 function tendPlanets(){
   landAt = null;
+  if (!stationAsked && !loading && s.t > 1 && window.planetsFx.station) { stationAsked = true; window.planetsFx.station(planet); }
   for (const b of window.planetsFx.late.splice(0)) { b.move(s.t); PLANETS.push(b); WORLDS.push(b); OTHERS.push(b); HAILS.push(b); if (AT_PLANET === b.name) atPlanet(); }   // (worlds that come late: Mars's moons, with Mars's data)
   for (const b of PLANETS) {
     if (!b.land) continue;
@@ -4517,7 +4519,7 @@ function meet(b){
   // how far behind it round the track the moon is when it sets off; `push`, how fast it then gathers speed (rad/s²)
   const o = meetAt, A = a - standoff(b) - 0.5, at = (M, t) => {   // (A: the place is not on the moon's track but under it, nearer the planet by half a unit more than the ship keeps from the moon: so the moon comes in over the ship, never through where it waits — and the ship then has only to climb to it, which by a planet its lift engines do; it has no engine that pushes it down)
     const u = M.run ? t - M.tc : 0, rate = M.w + M.push * u, ang = M.f + M.w * (t - M.t0) + 0.5 * M.push * u * u, c = Math.cos(ang), sn = Math.sin(ang);
-    for (let i = 0; i < 3; i++) { const out = c * M.x[i] + sn * M.y[i], on = c * M.y[i] - sn * M.x[i]; o.pos[i] = m.pos[i] + A * out; o.vel[i] = m.vel[i] + A * rate * on; o.acc[i] = m.acc[i] - A * rate * rate * out + (M.run ? A * M.push * on : 0); }
+    for (let i = 0; i < 3; i++) { const out = c * M.x[i] + sn * M.y[i], on = c * M.y[i] - sn * M.x[i]; o.pos[i] = m.pos[i] + A * out; o.vel[i] = m.vel[i] + A * rate * on; o.acc[i] = (m.acc ? m.acc[i] : 0) - A * rate * rate * out + (M.run ? A * M.push * on : 0); }   // (m.acc: the Earth has none: everything here is as the Earth sees it)
     return o; };
   if (M && !M.run && s.t >= M.tc) { at(M, s.t); if (len(sub(s.pos, o.pos)) < 2.5 && len(sub(s.vel, o.vel)) < 0.6) M.run = true; else M = null; }   // the moon is `lead` behind the place: it sets off — or the ship is not there and at rest yet, and another place is chosen
   if (M && M.run && s.t - M.tc >= 2 * M.lead / (n - M.w)) {   // caught up: the place is the moon — or the ship did not keep up with it, and it is begun again
@@ -4527,7 +4529,10 @@ function meet(b){
   if (!M) {
     const x = rel.map(q => q / a), y = norm(sub(b.vel, m.vel)), w = a < 2.6 * m.R ? dot(cross(m.spin, x), y) : 0, lead = a * (n - w) * (n - w) / (2 * MEET_PUSH), push = (n - w) * (n - w) / (2 * lead), place = g => add(x.map(q => q * a * Math.cos(g)), y, a * Math.sin(g));
     let f = 0;
-    for (let k = 2; k <= 35 && !f; k++) { const g = k * 0.1745, p = place(g), far = Math.max(len(sub(p, me)), Math.acos(clamp(dot(p, me) / (a * len(me)), -1, 1)) * a), slow = Math.min(far, 2 * a); if ((g - lead) / (n - w) >= slow / 2.4 + 2 * Math.sqrt((far - slow) / 0.6) + 16) f = g; }   // (far: the way there, which goes round the planet if the planet is between; and how long it takes: slowly beside the planet, and across open space as the autopilot does, gathering speed and shedding it)
+    // (b.rounds: the space station's place may be looked for a second time round its track. It comes round every
+    // minute and a half, and a ship half the Earth away cannot be waiting ahead of its next passing: it waits for the
+    // one after.)
+    for (let k = 2; k <= 36 * (b.rounds || 1) - 1 && !f; k++) { const g = k * 0.1745, p = place(g), far = Math.max(len(sub(p, me)), Math.acos(clamp(dot(p, me) / (a * len(me)), -1, 1)) * a), slow = Math.min(far, 2 * a); if ((g - lead) / (n - w) >= slow / 2.4 + 2 * Math.sqrt((far - slow) / 0.6) + 16) f = g; }   // (far: the way there, which goes round the planet if the planet is between; and how long it takes: slowly beside the planet, and across open space as the autopilot does, gathering speed and shedding it)
     M = s.meet = f ? { b, x, y, w, lead, push, f, t0: s.t, tc: s.t + (f - lead) / (n - w), run: false } : { b, x, y, w, lead, push, f: 3.14159, t0: s.t, tc: s.t + 1 + Math.min(len(me) / 60, 20), run: false };   // (too far off to say which: toward the far side of its track for now, and chosen again soon)
   }
   return at(M, s.t);
@@ -4538,7 +4543,7 @@ function flyTo(dt){
   let aim = gap >= 0 ? dir : dir.map(v => -v), most = flown && s.drive > 1 ? FAR_MOST : 60;
   const with_ = s.meet && s.meet.run ? s.pilot : null;   // (a moon the ship is being brought alongside: not a thing in its way)
   for (const o of WORLDS) {
-    if (o === b || o === with_) continue;
+    if (o === b || o === with_ || o.ghost) continue;   // (o.ghost: a thing that is not solid — the space station: nothing steers round it)
     const oc = sub(o.pos, s.pos), od = len(oc), least = o.R + CLEAR(o), out = oc.map(v => -v / od);
     const clear = od < 1.2 * standoff(o) ? Math.max(least, Math.min(od, standoff(o)) / 1.12) : least;   // (leaving a world it is in orbit round, or low over: its way is not bent down under where it is)
     if (od < clear) {                                 // inside what is to be kept clear of: out of it first, and only then along
@@ -4600,7 +4605,7 @@ function flyTo(dt){
   {
     const others = typeof WORLDS !== "undefined" ? WORLDS : [planet, moon, sun], clearOf = typeof CLEAR === "function" ? CLEAR : o => o === planet ? 18 : o === sun ? 14 : 5;
     for (const o of others) {
-      if (o === b || o === with_ || (o === at && near)) continue;
+      if (o === b || o === with_ || (o === at && near) || o.ghost) continue;
       const oc = sub(o.pos, s.pos), od = len(oc), keep = 1.15 * (o.R + clearOf(o));
       if (od < keep * 1.02) continue;                 // (inside it: seen to above)
       const rv = sub(s.vel, o.vel), w = [0, 1, 2].map(i => rv[i] + dv[i]), wv = len(w), v = len(rv);
@@ -4644,7 +4649,7 @@ function flyTo(dt){
   } else {                                            // by a world: level over it, top away from it, nose (or tail) to whatever is wanted across it
     const flat = sub(push, away.map(v => v * dot(push, away))), fl = len(flat);
     let nose = sub(s.ax[2], away.map(v => v * dot(s.ax[2], away)));
-    const east = b === meetAt && s.meet && s.meet.w ? norm(cross(s.pilot.of.spin, away)) : null;   // (waiting for a moon, at rest over its planet's ground, and setting off ahead of it: nose the way the planet turns, and never more than a quarter turn from it. Taken back by a key there and left, the ship falls and is carried that way over the ground as it falls: nose to that it comes down whole, tail to it it is lost)
+    const east = b === meetAt && s.meet && s.meet.w && at === s.pilot.of ? norm(cross(s.pilot.of.spin, away)) : null;   // (waiting for a moon, at rest over its planet's ground, and setting off ahead of it: nose the way the planet turns, and never more than a quarter turn from it. Taken back by a key there and left, the ship falls and is carried that way over the ground as it falls: nose to that it comes down whole, tail to it it is lost)
     if (fl > 0.06 && len(nose) > 0.1) nose = flat.map(v => v * Math.sign(dot(flat, east || nose) || 1));
     else if (east) nose = east;
     steer(len(nose) > 0.1 ? norm(nose) : s.ax[0], away, 2.5, 0.8);
@@ -4763,12 +4768,24 @@ function pilot(dt){
     if (s.pitchKept) turn[0] = clamp(((s.pitchKept === 2 ? 0 : pitchAsk > 0 ? CARRY_NOSE[0] : -CARRY_NOSE[s.carried ? 1 : 2]) - nose) * 3.0, -1, 1);
     s.noseOff = free && !s.carried && pitchAsk < 0 && (!!s.noseOff || (low && nose > -0.05)); if (s.noseOff) turn[0] = 0;
     s.noseOffP = !s.on && !s.barrel && !!(s.stick || s.ptr) && turn[0] < 0 && (!!s.noseOffP || (low && nose > -0.05)); if (s.noseOffP) turn[0] = 0; }
+  // (roundWith: for a small thing going round its world close in — the space station, b.circle — and from outside its hold, what X matches is
+  // not its own velocity, which on so tight a circle is another way a few units off: a ship matching that from 25 behind
+  // it flies on straight and down into the Earth. It is the velocity of a round orbit AT THE SHIP'S OWN PLACE AND HEIGHT,
+  // turning the way the station's does: the circle's speed there, across the line from its world's middle. So X held
+  // anywhere near leaves the ship in an orbit like the station's, sinking nowhere; lower than the station it then creeps
+  // ahead of it, higher it falls behind, which is how it is closed on.)
+  const roundWith = b => { const d = sub(s.pos, b.of.pos); return add(b.of.vel, norm(cross(b.spin, d)), Math.sqrt(b.of.mu / len(d))); };
+  // (…and from an orbit going the OTHER way round — otherWay — X does not try: it would have to turn the ship right about,
+  // with nothing holding it up meanwhile, and the ship comes down. It pushes nothing then, and the cue says why.)
+  const otherWay = b => dot(norm(cross(b.spin, sub(s.pos, b.of.pos))), sub(s.vel, b.of.vel)) < 0;
   // Match velocity: while the key is held the ship works to still itself against the locked world (or, with none
   // locked, the world it is at): it turns its nose — or its tail, whichever is nearer — to the way it is drifting,
   // and burns. Gravity is not answered: stilled over a world, it starts to fall.
   s.matching = !!k.match && !hands && s.mode !== "intro";
+  if (!k.match) s.matchNo = false;
+  else if (s.matching && s.target && s.target.circle && sphereOf(s.pos) !== s.target && otherWay(s.target)) { s.matching = false; if (!s.matchNo) { s.matchNo = true; cue.textContent = "IT GOES THE OTHER WAY ROUND\n" + (touchy ? "MATCH" : "X") + " CANNOT TURN THE SHIP ABOUT"; cueUntil = s.t + 4; } }   // (once to a press)
   if (s.matching) {
-    const mb = s.target || refOf(s.pos), a = sub(mb === AW && s.fair > 0 ? windAt(s.pos) : mb.vel, s.vel), al = len(a);   // (in the planet's air, it is the air — and the ground — that it stills itself against)
+    const mb = s.target || refOf(s.pos), a = sub(mb === AW && s.fair > 0 ? windAt(s.pos) : mb.circle && sphereOf(s.pos) !== mb ? roundWith(mb) : mb.vel, s.vel), al = len(a);   // (in the planet's air, it is the air — and the ground — that it stills itself against. The space station, from outside its hold: see roundWith)
     if (al > 0.08) steer(a.map(v => v * Math.sign(dot(a, s.ax[2]) || 1) / al), s.ax[1], 3.0, 1);
     thrustFor(a.map(v => v * 3)); hands = true;
   }
@@ -5034,6 +5051,7 @@ function tick(h){
   const was = s.on;
   s.on = null;
   for (const b of WORLDS) {
+    if (b.ghost) continue;                           // (not solid: there is nothing of it to stand on)
     let d = sub(p, b.pos), r = len(d);
     if (r > b.R + b.top + 0.4) continue;
     let gr = standR(b, d) + REST;
@@ -5213,6 +5231,7 @@ function coast(seconds){
     const r = len(p);
     if (r < PLANET_R + AIR_TOP - 6) { coast.left = left; return planet; }
     for (const b of OTHERS) {
+      if (b.ghost) continue;
       const d = sub(p, b.pos), rb = len(d);
       if (rb < b.R + b.top + 0.4 && rb < (b === sun ? sun.R + sun.floor : groundR(b, d)) + REST) { coast.left = left; return b; }
     }
@@ -5415,6 +5434,7 @@ function step(dt){
   camLift += (Math.min(lift, 3) - camLift) * Math.min(1, dt * 5);
   if (camLift > 1e-4) camPos = add(camPos, up, camLift);
   for (const b of WORLDS) {              // the camera does not go into the ground either
+    if (b.ghost) continue;
     const d = sub(camPos, b.pos), r = len(d);
     if (r < b.R + b.top + 0.3) { const gr = Math.max(groundR(b, d), standR(b, d)) + 0.06; if (r < gr) camPos = add(b.pos, d, gr / r); }   // (over the ground as it is drawn, too)
   }
@@ -5512,6 +5532,7 @@ function closingOn(){
   if (s.mode !== "manual" || s.on || s.boom || s.fair > 0.004) return null;
   const mine = VAC * RETRO;
   for (const b of [planet, moon, sun].concat(typeof PLANETS !== "undefined" ? PLANETS : [])) {
+    if (b.ghost) continue;
     const d = sub(s.pos, b.pos), r = len(d), rv = sub(s.vel, b.vel), along = -dot(rv, d) / r;
     if (along < (FLIES(b) ? 15 * flyOf(b).v : 4)) continue;
     const v = len(rv), reach = b.R + (b === sun ? sun.floor : b.top || 0), by = Math.sqrt(Math.max(r * r - (along * r / v) * (along * r / v), 0)), room = r - reach;
@@ -6393,6 +6414,7 @@ function drawSun(){
     seen *= sstep(size - wide, size + wide, apart);
   }
   for (const b of PLANETS) {                         // (and one of the other planets, should it come before the sun)
+    if (b.ghost) continue;                           // (not the space station: it is a speck before the sun)
     const w = sub(b.pos, camPos), wl = len(w);
     if (wl > far) continue;
     const size = Math.asin(Math.min(1, b.R / wl)), apart = Math.acos(clamp(dot(w, d) / (wl * far), -1, 1));
@@ -6598,7 +6620,7 @@ function underSun(){
 function drawPlanets(front, under){
   if (planetsOk !== true) return;
   const rc = len(camPos), list = planetP.list; list.length = 0;
-  for (const b of PLANETS) if (under ? b.under : !b.under && (len(sub(b.pos, camPos)) < rc) === !!front) list.push(b);
+  for (const b of PLANETS) if (under ? b.under : !b.under && (len(sub(b.pos, camPos)) < rc && !(b.of === planet && rc < PLANET_R + AIR_TOP)) === !!front) list.push(b);   // (the space station, seen from inside the air, is beyond the clouds though it is nearer than the Earth's middle: it is drawn before them)
   if (!list.length) return;
   planetP.grounded = null;                             // (one with air whose ground has been drawn: its sky is still to draw, round that ground — Venus)
   for (let i = list.length - 1; i >= 0; i--) if (list[i].pieces && planetGround(list[i])) { if (list[i].hid) planetP.grounded = list[i]; else list.splice(i, 1); }   // (one whose real ground is built round the camera is drawn as ground, not as a ball)
@@ -6926,7 +6948,11 @@ function draw(){
 const KEYS = { " ": "fwd", Shift: "back", w: "pu", s: "pd", r: "up", f: "warp", ArrowUp: "pu", ArrowDown: "pd", ArrowLeft: "rl", ArrowRight: "rr", a: "rl", d: "rr", q: "yl", e: "yr", x: "match", t: "lock", Enter: "go", c: "cruise", v: "view" };
 // (By a planet that has moons of its own — in its reach, or by one of them — T comes to those moons FIRST, before
 // the Earth's Moon and the rest: from Mars's orbit Phobos was seven presses away, behind every other world.)
-const lockOrder = () => { const at = sphereOf(s.pos), home = at && at.of ? at.of : at, mine = home ? HAILS.filter(b => b.of === home) : []; return mine.length ? mine.concat(HAILS.filter(b => b.of !== home)) : HAILS; };
+// (A thing too small to be seen from far — the space station, b.seen — is in T's round, and can be clicked or marked,
+// only within that distance of its world's middle. At the Earth it comes second: the first T at home is still the Moon,
+// which the worlds' list begins with.)
+const offered = b => !b.seen || len(sub(s.pos, b.of.pos)) < b.seen;
+const lockOrder = () => { const at = sphereOf(s.pos), home = at && at.of ? at.of : at, mine = home ? HAILS.filter(b => b.of === home && offered(b)) : [], rest = HAILS.filter(b => b.of !== home && offered(b)); return !mine.length ? rest : home === planet ? rest.slice(0, 1).concat(mine, rest.slice(1)) : mine.concat(rest); };
 const nextLock = back => { const L = lockOrder(), i = L.indexOf(s.target), n = L.length; return back ? (i < 0 ? L[n - 1] : i ? L[i - 1] : null) : i + 1 < n ? L[i + 1] : null; };   // T goes round them: the moon, the planet, the sun (then Mercury, Venus and Mars, where the page has them), none; Shift + T, the other way
 function lock(b){ s.target = b; dialAt = -1; if (!b && s.pilot) { s.pilot = null; s.held = false; } if (b && b.wake) b.wake(); }   // (b.wake: one of the other planets, locked on to, sends for its real ground)
 function engage(){
@@ -7093,6 +7119,7 @@ function worldAt(x, y, raw){
   const ray = norm(toWorld(camView, [((x - box.left) / box.width * 2 - 1) / sx, 2 * (v.cy - (y - box.top) / box.height) / sy, 1]));
   let best = null, near = 1e9;
   for (const b of HAILS) {
+    if (!offered(b)) continue;                         // (not there to be clicked: it must not take a click meant for what is behind it)
     const d = sub(b.pos, camPos), along = dot(d, ray), miss2 = dot(d, d) - along * along, R = Math.max(b.R, (TOUCH2 && touchy ? 30 : 26) * along / (0.5 * sy * box.height));
     if (along <= 0 || miss2 > R * R) continue;
     const hit = along - Math.sqrt(R * R - miss2);
@@ -7122,7 +7149,7 @@ function daylit(){
 // Under a world's cloud deck (Venus's) nothing beyond that world can be seen: no other is offered there, and a
 // click does not find one. (T still goes round them all: the autopilot can take the ship out to one unseen.)
 const unseen = b => { const w = typeof planetAt === "function" ? planetAt(s.pos) : null; return !!w && w !== b && !!w.veiled && w.veiled(sub(camPos, w.pos)); };
-const lockable = b => b !== planet || len(s.pos) - PLANET_R > 1.4 * AIR_TOP;
+const lockable = b => (b !== planet || len(s.pos) - PLANET_R > 1.4 * AIR_TOP) && offered(b);
 // The marks. On the locked world: brackets round it, its name, how far off its surface is and how fast the ship is
 // closing with it (or drawing away), and its controls. On a world that could be locked — one near the middle of the
 // view, or under the pointer — fainter brackets, its name and how far, and the word that a click will lock it.
@@ -7699,7 +7726,7 @@ function readout(){
   if (hailing) hail.note.textContent = hailing.label + "  \u00b7  " + far(hailing) + "\n" + (touchy ? "TAP" : used.lock < 2 ? "CLICK, OR T," : "CLICK") + " TO LOCK ON";
   const want = !touchy && over && performance.now() - over.t < 6000 && hailing && worldAt(over.x, over.y) === hailing ? "pointer" : "";
   if (cv.style.cursor !== want) cv.style.cursor = want;
-  const in0 = sphere, at = sphere = sphereOf(s.pos), ref = at || planet, doing = s.boom ? "" : s.mode === "pilot" ? (station(s.pilot) ? "AUTOPILOT   \u00b7   TO A STATION BY " + s.pilot.the + meeting() : "AUTOPILOT   \u00b7   " + (s.drive > 1.05 ? DRIVE_SAYS + "   \u00b7   " : "") + "TO ORBIT ROUND " + s.pilot.the) : s.arrived && s.t - s.arrived.t < 20 && sphereOf(s.pos) === s.arrived.b ? (station(s.arrived.b) ? "KEEPING STATION BY " + s.arrived.b.the + "   \u00b7   " + fig(Math.max(len(sub(s.pos, s.arrived.b.pos)) - s.arrived.b.R, 0)) + " OFF" : "IN ORBIT ROUND " + s.arrived.b.the + "   \u00b7   " + fig(len(sub(s.pos, s.arrived.b.pos)) - s.arrived.b.R) + " UP") + "   \u00b7   AUTOPILOT OFF" : s.mode === "cruise" ? "CRUISE   \u00b7   ANY FLYING CONTROL TAKES IT BACK" : s.mode === "away" ? "AUTOPILOT   \u00b7   TOUCH ANY CONTROL TO FLY" : s.matching ? "MATCHING VELOCITY" + (s.target && s.target === at && s.target !== sun && !station(at) && !s.on && s.fair < 0.004 ? "   \u00b7   THIS STOPS IT GOING ROUND " + at.the + ", AND IT WILL FALL" : "") :   /* (matching velocity with the world it is in orbit round stops it going round, and nothing then holds it up: said while X is held, out of that world's air) */ s.warp ? DRIVE_SAYS + (s.warpNear ? "   \u00b7   THIS NEAR " + s.warpNear.the + " IT ONLY BRAKES   \u00b7   " + (touchy ? "BRAKE" : "SHIFT") : (touchy ? (s.lock ? "   \u00b7   ENGINES LOCKED" : "") : (s.lock ? "   \u00b7   ENGINES LOCKED" : "") + "   \u00b7   F  CUTS IT"))   /* (by touch the word alone: the longer words ran to a second row) */ : s.warpCut && s.t - s.warpCut.t < 5 ? DRIVE_SAYS + " CUT   \u00b7   " + (s.warpCut.b.of && !s.warpCut.b.mu ? "TOO NEAR " + s.warpCut.b.the : "") : s.lock ? "ENGINES LOCKED   \u00b7   " + (touchy ? "TAP ENGINES" : "SPACE OR SHIFT") + " TO RELEASE" : "";
+  const in0 = sphere, at = sphere = sphereOf(s.pos), ref = at || planet, doing = s.boom ? "" : s.mode === "pilot" ? (station(s.pilot) ? "AUTOPILOT   \u00b7   " + (s.pilot.ghost ? "TO " : "TO A STATION BY ") + s.pilot.the + meeting() : "AUTOPILOT   \u00b7   " + (s.drive > 1.05 ? DRIVE_SAYS + "   \u00b7   " : "") + "TO ORBIT ROUND " + s.pilot.the) : s.arrived && s.t - s.arrived.t < 20 && sphereOf(s.pos) === s.arrived.b ? (station(s.arrived.b) ? (s.arrived.b.ghost ? "ALONGSIDE " : "KEEPING STATION BY ") + s.arrived.b.the + "   \u00b7   " + fig(Math.max(len(sub(s.pos, s.arrived.b.pos)) - s.arrived.b.R, 0)) + " OFF" : "IN ORBIT ROUND " + s.arrived.b.the + "   \u00b7   " + fig(len(sub(s.pos, s.arrived.b.pos)) - s.arrived.b.R) + " UP") + "   \u00b7   AUTOPILOT OFF" : s.mode === "cruise" ? "CRUISE   \u00b7   ANY FLYING CONTROL TAKES IT BACK" : s.mode === "away" ? "AUTOPILOT   \u00b7   TOUCH ANY CONTROL TO FLY" : s.matching ? "MATCHING VELOCITY" + (s.target && s.target === at && s.target !== sun && !station(at) && !s.on && s.fair < 0.004 ? "   \u00b7   THIS STOPS IT GOING ROUND " + at.the + ", AND IT WILL FALL" : "") :   /* (matching velocity with the world it is in orbit round stops it going round, and nothing then holds it up: said while X is held, out of that world's air) */ s.warp ? DRIVE_SAYS + (s.warpNear ? "   \u00b7   THIS NEAR " + s.warpNear.the + " IT ONLY BRAKES   \u00b7   " + (touchy ? "BRAKE" : "SHIFT") : (touchy ? (s.lock ? "   \u00b7   ENGINES LOCKED" : "") : (s.lock ? "   \u00b7   ENGINES LOCKED" : "") + "   \u00b7   F  CUTS IT"))   /* (by touch the word alone: the longer words ran to a second row) */ : s.warpCut && s.t - s.warpCut.t < 5 ? DRIVE_SAYS + " CUT   \u00b7   " + (s.warpCut.b.of && !s.warpCut.b.mu ? "TOO NEAR " + s.warpCut.b.the : "") : s.lock ? "ENGINES LOCKED   \u00b7   " + (touchy ? "TAP ENGINES" : "SPACE OR SHIFT") + " TO RELEASE" : "";
   let holding = "";
   if (s.hold && s.mode === "manual" && !s.on) { const q = AW === planet ? s.pos : sub(s.pos, AW.pos), rv = AW === planet ? s.vel : sub(s.vel, AW.vel), up = norm(q), vo = dot(rv, up), across = Math.sqrt(Math.max(dot(rv, rv) - vo * vo, 0)); holding = "HOLDING HEIGHT " + fig(s.hold.h) + (across >= Math.sqrt(AW.mu / len(q)) ?   /* (the world it is flying over: its own orbital speed, about its own centre) */ "   \u00b7   ORBITAL SPEED: EASE UP TO CLIMB OUT" : ""); }
   let going = "SPEED " + fig(ref === AW && s.fair > 0 ? s.v : len(sub(s.vel, ref.vel)));   // (in the air: its speed through the air)
@@ -7721,7 +7748,7 @@ function readout(){
     // (Beside a moon too small to pull the ship is not in its gravity but alongside it: the words on coming to it say so,
     // and the orbit told of is the one round its planet.)
     // the lowest and highest points of the path it is on — which is all that its speed and its height decide.
-    if (at !== in0 && station(at) && s.t < cueUntil && cue.textContent.indexOf("ENTERING") === 0) cue.textContent = "ALONGSIDE " + at.the + "\n" + fig(high) + " OFF ITS GROUND";
+    if (at !== in0 && station(at) && s.t < cueUntil && cue.textContent.indexOf("ENTERING") === 0) cue.textContent = "ALONGSIDE " + at.the + "\n" + fig(high) + (at.ghost ? " OFF" : " OFF ITS GROUND");
     const ob = station(at) ? at.of : at, od = ob === at ? d : sub(s.pos, ob.pos), orr = ob === at ? r : len(od), orate = ob === at ? rate : dot(sub(s.vel, ob.vel), od) / orr;   // (ob: the world its orbit is round — beside a moon too small to pull, that moon's planet)
     orbiting = flown > 0 && !s.on && !s.pilot && (!FLIES(ob) || s.fair < 0.004);   // (not while the autopilot flies: it is for the visitor's own burns)
     if (orbiting) {
