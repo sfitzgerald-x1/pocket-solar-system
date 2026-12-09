@@ -1813,7 +1813,7 @@ function tendLand(busy){                              // busy: this frame has ha
     } else { nearQueue.shift(); busy = tendLand.rich = true; p.near = buildGround(p.b, p.x0, p.z0, N); if (p.near) { if (p.b === moon) buildRocks(p.near, p.f); p.near.hts = p.near.ds = p.near.who = null; } }
   }
   let made = busy ? 9 : 0;                            // (a frame that builds a chunk with everything on it builds nothing else)
-  if (coarseMade < moonPieces.length && (!busy || loading)) {   // (the moon's whole ball, coarsely, before anything else of the bare ground: about three milliseconds' worth a frame — but none of a frame that has already built ground with everything on it, once the page is seen: while it loads, when nothing is seen, it is built with the rest, and so is whole before the first frame)
+  if (coarseMade < moonPieces.length && (!busy || loading || placing)) {   // (the moon's whole ball, coarsely, before anything else of the bare ground: about three milliseconds' worth a frame — but none of a frame that has already built ground with everything on it, once the page is seen: while it loads, or a link's picture is held, when nothing is seen, it is built with the rest, and so is whole before the first frame)
     for (const t0 = performance.now(); coarseMade < moonPieces.length && performance.now() - t0 < 3; coarseMade++) if (moonPieces[coarseMade].far === undefined) moonPieces[coarseMade].coarse = buildCoarse(moonPieces[coarseMade]);   // (not where the ground proper is there already)
     made = 9;
   }
@@ -5382,7 +5382,7 @@ function comeBack(away){
 }
 function step(dt){
   if (hiddenAt !== null && !catching) return;        // (hidden: nothing is flown; it is made up when the page is seen again)
-  if (owed > 0 && !catching && !loading) { const away = owed; owed = 0; comeBack(away); }
+  if (owed > 0 && !catching && !loading) { const away = owed; owed = 0; if (!placing) comeBack(away); }   // (a page hidden while a link's picture was held has nothing to make up: nothing was flying, and the place opens as it was set — see `placing`)
   if (!catching) frames++;
   if (stillLoading() || placing) dt = 1e-6;          // (…or a link's picture is held — see `placing`: nothing moves under the veil, so the place opens as it was set)
   const W = innerWidth, H = innerHeight;
@@ -8023,6 +8023,10 @@ function put(pos, vel, nose, top){
   s.mode = "manual"; s.touched = true; s.thr = 0; s.pilot = null; s.drive = 1; s.warp = false; s.land = null; s.held = false; s.on = null; s.acc = 0; s.barrel = null; s.rolled = 0; s.drop = 0; s.idle = 0; s.away = false; s.lock = false; s.boom = null; s.hold = null; s.holdA = 0; s.free = false; s.pitched = false; s.arrived = null; s.cruise = false; s.seenTop = -9; s.stay = false;
   gravity(s.pos, s.g); airNow(); s.v = len(vel);
   camAx = s.ax.map(a => a.slice()); camYaw = 0; trailLive = 0; s.stood = false; washHere();
+  if (LINKED && !placing && !loading) {               // (put AGAIN, the first hold over: the page has begun again and its link's placing is run again — or a link's files have come after the hold's limit. The picture is held again, dark at once, until the ground there is built: see `placing`)
+    placing = true; placeTicks = 0; placeFrom = -1; placeMore = false;
+    veilOn = true; veilEl.style.transitionDuration = "0s"; veilEl.style.opacity = "1"; veilEl.style.pointerEvents = "auto";
+  }
   if (placing) { placed = true; placedFor = 0; dialAt = -1; }   // (a link's page: the ship has been put — see `placing`. The readout is read whole at the next frame, so that it knows where the ship is before the veil lifts)
 }
 // ?eclipse=moon: once the Moon's real ground is in, the ship is stood on the Moon where the Earth is low over the horizon — on the most level ground there is round that ring of places — its nose to the Earth: to watch the sun go behind the Earth, and the ground, the ship and the Earth's edge turn red. (It stands there as long as it is left.)
