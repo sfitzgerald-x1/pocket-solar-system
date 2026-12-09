@@ -1120,7 +1120,37 @@ function fillCloudBuffer(CLD_S, dots, part){         // (part: flying, which of 
 }
 
 let last = null, frameNo = 0;
+// A steady pace on a fast screen under a finger, once it is wanted. A phone's screen may refresh 120 times a second,
+// and its browser then asks for a frame every 8.3 ms. A phone that keeps that up is left to: every refresh is drawn.
+// One that cannot does not look slow: a frame that takes longer than a refresh and less than two is late every other
+// time, or every third, which is felt as a stutter. So, where the main pointer is a finger and the screen has been seen
+// to refresh 105 times a second or more, the frames that come a refresh or more late are counted; and once a quarter
+// of the last 600 frames have (a chip that is short, some three seconds of it: not a hitch, of which a visit has a
+// few, nor a slow start: the loading and the first three seconds of flight are not counted), a frame is drawn at
+// every other refresh from then on: half as many, all of them on time. For the rest of the visit: it does not go back.
+// The flight is stepped by the time between the frames that are drawn, before and after, as on any screen: it flies
+// no slower and no more coarsely at every other refresh than on a screen that refreshes 60 times a second, and
+// nothing jumps in the frame the pace changes. A mouse's screen, however fast, is left as it is; so is a phone's at
+// 60 or at 90, where no refresh is ever seen to come under 9.6 ms after the one before.
+const FINGER = !!(window.matchMedia && matchMedia("(pointer: coarse)").matches);
+const lateWas = new Uint8Array(600);                // the last 600 frames counted: 1 where the frame came a refresh or more late
+let seenAt = null, quick = 0, quickSum = 0, fast = 0, lateAt = 0, lateN = 0, flownAt = null, every = 0;   // fast: the screen's refresh in ms, once thirty have come under 9.6 ms apart; every: the same, once the pace is every other refresh (0: every refresh is drawn)
 function frame(ts){
+  if (FINGER && !every && seenAt !== null) {
+    const gap = ts - seenAt;
+    if (!fast) { if (gap > 1 && gap < 9.6) { quickSum += gap; if (++quick >= 30) fast = quickSum / quick; } }
+    else {
+      const flying = !!sky.pilot && !(sky.pilot.loading && sky.pilot.loading());
+      if (!flying) flownAt = null; else if (flownAt === null) flownAt = ts;
+      if (flownAt !== null && ts - flownAt > 3000 && gap < 400) {   // (a gap of 400 ms and more is the page having been away, not a late frame)
+        const late = gap > 1.5 * fast ? 1 : 0;
+        lateN += late - lateWas[lateAt]; lateWas[lateAt] = late; lateAt = (lateAt + 1) % 600;
+        if (lateN >= 150) every = fast;
+      }
+    }
+  }
+  seenAt = ts;
+  if (every && last !== null && ts - last < 1.5 * every) { requestAnimationFrame(frame); return; }   // (the refresh between two drawn frames: nothing is done in it, and the frame's clock does not move)
   if (last === null) last = ts;
   const dt = Math.max(0.001, ts - last) / 1000; last = ts;
   frameNo++;
