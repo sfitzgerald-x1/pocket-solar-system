@@ -255,12 +255,12 @@ void main(){
 // rises, however coarsely that ground is being drawn. v_o: the point of ground, from the lander's foot, in the
 // lander's own axes, metres.
 const SVS = `attribute vec3 a_p; attribute vec3 a_n; attribute float a_d; attribute vec4 a_k; attribute vec4 a_c;
-uniform float u_tall; uniform vec4 u_fine; uniform float u_cell;
+uniform float u_tall; uniform vec4 u_fine; uniform float u_cell, u_soft;
 uniform vec3 u_at; uniform mat3 u_inv;
 varying vec3 v_o;
 ` + G.WORLD + G.HEAD + `void main(){
   vec3 e, n, dir = onGlobe(vec3(a_p.x, u_sea, a_p.z), e, n) / u_R;
-  float far = length(dir - u_fine.xyz) * u_R, f = u_fine.w > 0.0 ? smoothstep(0.60 * u_fine.w, 0.82 * u_fine.w, far) : 0.0, y = mix(a_p.y, a_c.w, f);
+  float far = length(dir - u_fine.xyz) * u_R, f = u_fine.w > 0.0 ? max(smoothstep(0.60 * u_fine.w, 0.82 * u_fine.w, far), u_soft) : 0.0, y = mix(a_p.y, a_c.w, f);
   vec3 P = dir * (u_R + (y - u_sea) * u_tall);
   v_o = u_inv * (P - u_at);
   gl_Position = project((P - u_eye) * u_cam * 0.9992);   // (a hair nearer the eye than the ground it is laid on, and in the same place in the picture)
