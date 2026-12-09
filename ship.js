@@ -5275,7 +5275,7 @@ function step(dt){
   sideOn += ((s.mode === "cruise" && cruiseView === "side" ? 1 : 0) - sideOn) * Math.min(1, dt * 2.5);
   const slim = clamp((0.9 - W / H) / 0.45, 0, 1), near = 0.22 - 0.5 * slim;   // (on a tall narrow screen: further off, so that the whole ship is in it)
   camPos = [0, 1, 2].map(i => s.pos[i] - s.lag[i] - dist * camFar * (1 - near * sideOn) * boomF[i] + CAM_UP * (1 - 0.35 * sideOn) * vuT[i] - 0.03 * (1 - slim) * dist * sideOn * vr[i]);
-  if (deepFx && deepFx.lurch) camPos = sub(camPos, window.driveFx.lag(A[2], vf, dist, up, len(sub(s.pos, at.pos)) - at.R));   // (the deep-space drive lights: the ship leaps away along its nose and the camera is left behind, for a moment: see /drive.js. It is before the lines that keep the camera out of the ground)
+  if (deepFx && deepFx.lurch) { const high = len(sub(s.pos, at.pos)) - at.R, lg = window.driveFx.lag(A[2], vf, dist, up, high); camPos = sub(camPos, lg); if (deepFx.lurch > 0) camPos = add(camPos, up, 0.16 * len(lg) * (1 - sstep(3, 10, high))); }   // (low over a world the camera also rises as it is left behind, a sixth as far: left at its own height among trees or behind a rise, they stood between it and the ship)   // (the deep-space drive lights: the ship leaps away along its nose and the camera is left behind, for a moment: see /drive.js. It is before the lines that keep the camera out of the ground)
   // Standing off to one side, ground may rise between the camera and the ship: the camera is lifted until it sees over it.
   let lift = 0;
   if (Math.abs(camYaw + camSide) > 0.3 && at !== sun) for (const tt of [0.25, 0.5, 0.75]) {
