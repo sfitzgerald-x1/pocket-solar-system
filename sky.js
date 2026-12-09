@@ -1151,7 +1151,7 @@ function frame(ts){
       else if ((quick -= 0.05) <= 0) quick = quickN = quickSum = 0;
     }
     else {
-      const flying = !!sky.pilot && !(sky.pilot.loading && sky.pilot.loading());
+      const flying = !!sky.pilot && !(sky.pilot.loading && sky.pilot.loading()) && !(sky.pilot.placing && sky.pilot.placing());   // (…nor while a link's picture is held: its ground is built whole chunks a frame under the veil)
       if (!flying) flownAt = null; else if (flownAt === null) flownAt = ts;
       if (flownAt !== null && ts - flownAt > 3000 && gap < 400) {   // (a gap of 400 ms and more is the page having been away, not a late frame)
         let late = 0;
