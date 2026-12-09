@@ -1130,17 +1130,19 @@ let last = null, frameNo = 0;
 // every other refresh from then on: half as many, all of them on time. For the rest of the visit: it does not go back.
 // Two things are not mistaken for that. A screen is seen to be fast by thirty refreshes that come under 9.6 ms after
 // the one before, and they must come thick: each refresh that does not takes a twentieth of one back, so that a slower
-// screen whose clock slips now and then is never counted up to thirty over a long visit. And a late frame is counted
-// only amid frames on time. More than eight late ones in a row are not a stutter but a steady slower pace, which is
-// even already and which drawing every other refresh would not change: a screen that slows itself to save its
-// battery while nothing touches it, or a chip that is late at every frame alike.
+// screen whose clock slips now and then is never counted up to thirty over a long visit. And late frames that follow
+// one another for three quarters of a second, with none on time among them, are not a stutter but a steady slower
+// pace, which is even already and which drawing every other refresh would not change: a screen that slows itself to
+// save its battery while nothing touches it, or a chip that is late at every frame alike. Every late frame is
+// counted as it comes, so a burst of them counts whole; but when a run has lasted that long its marks are taken back
+// out of the count, and no more of it is counted until a frame comes on time.
 // The flight is stepped by the time between the frames that are drawn, before and after, as on any screen: it flies
 // no slower and no more coarsely at every other refresh than on a screen that refreshes 60 times a second, and
 // nothing jumps in the frame the pace changes. A mouse's screen, however fast, is left as it is; so is a phone's at
 // 60 or at 90, where no refresh is ever seen to come under 9.6 ms after the one before.
 const FINGER = !!(window.matchMedia && matchMedia("(pointer: coarse)").matches);
 const lateWas = new Uint8Array(600);                // the last 600 frames counted: 1 where the frame came a refresh or more late
-let seenAt = null, quick = 0, quickN = 0, quickSum = 0, fast = 0, lateAt = 0, lateN = 0, lateRun = 99, flownAt = null, every = 0;   // fast: the screen's refresh in ms, once thirty have come under 9.6 ms apart; lateRun: how many late frames have come one after another; every: the screen's refresh, once the pace is every other one (0: every refresh is drawn)
+let seenAt = null, quick = 0, quickN = 0, quickSum = 0, fast = 0, lateAt = 0, lateN = 0, lateRun = 0, onTimeAt = 0, flownAt = null, every = 0;   // fast: the screen's refresh in ms, once thirty have come under 9.6 ms apart; lateRun: how many late frames have come one after another and are in the count (-1: the run is a steady pace, and out of it), since the frame on time at onTimeAt; every: the screen's refresh, once the pace is every other one (0: every refresh is drawn)
 function frame(ts){
   if (FINGER && !every && seenAt !== null) {
     const gap = ts - seenAt;
@@ -1152,11 +1154,16 @@ function frame(ts){
       const flying = !!sky.pilot && !(sky.pilot.loading && sky.pilot.loading());
       if (!flying) flownAt = null; else if (flownAt === null) flownAt = ts;
       if (flownAt !== null && ts - flownAt > 3000 && gap < 400) {   // (a gap of 400 ms and more is the page having been away, not a late frame)
-        lateRun = gap > 1.5 * fast ? lateRun + 1 : 0;
-        const late = lateRun > 0 && lateRun <= 8 ? 1 : 0;
+        let late = 0;
+        if (gap <= 1.5 * fast) { lateRun = 0; onTimeAt = ts; }
+        else if (lateRun >= 0) {
+          if (ts - onTimeAt < 750) { late = 1; lateRun++; }
+          else { for (let k = 1; k <= lateRun; k++) lateWas[(lateAt + 600 - k) % 600] = 0; lateN -= lateRun; lateRun = -1; }   // (the run's own marks are the last it put in)
+        }
         lateN += late - lateWas[lateAt]; lateWas[lateAt] = late; lateAt = (lateAt + 1) % 600;
         if (lateN >= 150) every = fast;
       }
+      else { lateRun = 0; onTimeAt = ts; }
     }
   }
   seenAt = ts;
