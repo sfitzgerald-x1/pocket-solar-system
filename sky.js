@@ -1128,22 +1128,32 @@ let last = null, frameNo = 0;
 // of the last 600 frames have (a chip that is short, some three seconds of it: not a hitch, of which a visit has a
 // few, nor a slow start: the loading and the first three seconds of flight are not counted), a frame is drawn at
 // every other refresh from then on: half as many, all of them on time. For the rest of the visit: it does not go back.
+// Two things are not mistaken for that. A screen is seen to be fast by thirty refreshes that come under 9.6 ms after
+// the one before, and they must come thick: each refresh that does not takes a twentieth of one back, so that a slower
+// screen whose clock slips now and then is never counted up to thirty over a long visit. And a late frame is counted
+// only amid frames on time. More than eight late ones in a row are not a stutter but a steady slower pace, which is
+// even already and which drawing every other refresh would not change: a screen that slows itself to save its
+// battery while nothing touches it, or a chip that is late at every frame alike.
 // The flight is stepped by the time between the frames that are drawn, before and after, as on any screen: it flies
 // no slower and no more coarsely at every other refresh than on a screen that refreshes 60 times a second, and
 // nothing jumps in the frame the pace changes. A mouse's screen, however fast, is left as it is; so is a phone's at
 // 60 or at 90, where no refresh is ever seen to come under 9.6 ms after the one before.
 const FINGER = !!(window.matchMedia && matchMedia("(pointer: coarse)").matches);
 const lateWas = new Uint8Array(600);                // the last 600 frames counted: 1 where the frame came a refresh or more late
-let seenAt = null, quick = 0, quickSum = 0, fast = 0, lateAt = 0, lateN = 0, flownAt = null, every = 0;   // fast: the screen's refresh in ms, once thirty have come under 9.6 ms apart; every: the same, once the pace is every other refresh (0: every refresh is drawn)
+let seenAt = null, quick = 0, quickN = 0, quickSum = 0, fast = 0, lateAt = 0, lateN = 0, lateRun = 99, flownAt = null, every = 0;   // fast: the screen's refresh in ms, once thirty have come under 9.6 ms apart; lateRun: how many late frames have come one after another; every: the screen's refresh, once the pace is every other one (0: every refresh is drawn)
 function frame(ts){
   if (FINGER && !every && seenAt !== null) {
     const gap = ts - seenAt;
-    if (!fast) { if (gap > 1 && gap < 9.6) { quickSum += gap; if (++quick >= 30) fast = quickSum / quick; } }
+    if (!fast) {
+      if (gap > 1 && gap < 9.6) { quickSum += gap; quickN++; if (++quick >= 30) fast = quickSum / quickN; }
+      else if ((quick -= 0.05) <= 0) quick = quickN = quickSum = 0;
+    }
     else {
       const flying = !!sky.pilot && !(sky.pilot.loading && sky.pilot.loading());
       if (!flying) flownAt = null; else if (flownAt === null) flownAt = ts;
       if (flownAt !== null && ts - flownAt > 3000 && gap < 400) {   // (a gap of 400 ms and more is the page having been away, not a late frame)
-        const late = gap > 1.5 * fast ? 1 : 0;
+        lateRun = gap > 1.5 * fast ? lateRun + 1 : 0;
+        const late = lateRun > 0 && lateRun <= 8 ? 1 : 0;
         lateN += late - lateWas[lateAt]; lateWas[lateAt] = late; lateAt = (lateAt + 1) % 600;
         if (lateN >= 150) every = fast;
       }
