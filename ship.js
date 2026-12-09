@@ -4169,7 +4169,7 @@ function reset(){
   s.ax = [right, cross(nose, right), nose]; s.rate = [0, 0, 0];
   s.mode = "intro"; s.pilot = null; s.drive = 1; s.held = false; s.drop = 0.62; s.touched = false; s.thr = 0; s.on = null; s.barrel = null; s.rolled = 0;
   s.hold = null; s.holdA = 0; s.free = false; s.pitched = false; s.arrived = null;
-  s.warp = false; s.warpCut = null; s.target = null; s.lock = false; s.idle = 0; s.away = false; s.cruise = false; s.stay = false; s.lifted = false; s.lit = 1; s.parked = 0; s.aloft = 0; s.seenTop = -9; s.boom = null; s.onN = null; s.splash = -9; s.caution = 0; s.mute = Object.keys(s.keys || {}).some(q => s.keys[q]) ? Object.assign({}, s.keys) : null; s.ptr = null; s.stick = null; s.acc = 0; trailLive = 0;   // (mute: the keys that are down as it is put here — held through a wreck, say: they mean nothing until they have been let go. See pilot())
+  s.warp = false; s.warpCut = null; s.target = null; s.lock = false; s.idle = 0; s.away = false; s.cruise = false; s.stay = false; s.lit = 1; s.parked = 0; s.aloft = 0; s.seenTop = -9; s.boom = null; s.onN = null; s.splash = -9; s.caution = 0; s.mute = Object.keys(s.keys || {}).some(q => s.keys[q]) ? Object.assign({}, s.keys) : null; s.ptr = null; s.stick = null; s.acc = 0; trailLive = 0;   // (mute: the keys that are down as it is put here — held through a wreck, say: they mean nothing until they have been let go. See pilot())
   gravity(s.pos, s.g);
   airNow(); s.v = 1.5 * CRUISE;
   camAx = [right, p, fwd];
@@ -4705,9 +4705,8 @@ function pilot(dt){
   // itself — hanging on its lift engines, with no speed for its wings yet — is not set down by doing so: the lift
   // engines go on carrying what the wings cannot, for as long as the main engines are held, until it has flying
   // speed. (It used to be let go the instant a hand took it, and the engines' key pressed in the hang put it on
-  // the ground, nose down, to run along it.) The engines' key on a standing ship lifts it first, as a held
-  // touch does (see below); the lift key is the hover it always was; a key that is not the engines lets the ship
-  // come down.
+  // the ground, nose down, to run along it.) The engines' key on a standing ship is a run along the ground, as
+  // ever; the lift key is the hover it always was; a key that is not the engines lets the ship come down.
   s.carried = false;
   if (!hands || !(want[2] > 0) || want[1] > 0 || s.on || s.mode === "intro") s.carry = false;
   else if (s.rising && s.t - s.rising.seen <= 0.25) s.carry = true;
@@ -4722,25 +4721,16 @@ function pilot(dt){
   // held: let go, the drive is cut. (A quick second tap lights nothing; a drive lit by its button or its key is
   // not this press's to cut, and a press that begins while it burns leaves it burning.)
   if (TOUCH2 && s.mode !== "intro" && !s.boom) {
-    const now = performance.now(), held = q => !!q && now - q.t0 > 140, touch = held(s.stick) || (held(s.ptr) && s.ptr.type === "touch"), own = !touch && (((!!k.fwd || !!s.lock) && !k.back) || held(s.ptr));
-    // (own: the main engines asked for by the engines' key, by their lock, or by the mouse held. From STANDING
-    // they lift the ship first too, as a touch does, and the lift engines then carry it until it has its flying
-    // speed: from a stand the main engines alone ran it along the ground for a second or three and hopped it into
-    // a skim a wingspan up, on every world. HOWEVER they are asked for: locked on, on the ground or in the hop of
-    // a first tap, they burned with no key down and took that old take-off. It is only that take-off, from
-    // standing, that is theirs: a rise the ship began by itself and a hand took with the engines' key is carried
-    // as it was (see s.carry, above), and low and slow in the air they are not carried.)
+    const now = performance.now(), held = q => !!q && now - q.t0 > 140, touch = held(s.stick) || (held(s.ptr) && s.ptr.type === "touch");
     const dp = s.stick && s.stick.dbl ? s.stick : s.ptr && s.ptr.dbl ? s.ptr : null;
     if (dp && !dp.lit && now - dp.t0 > 200 && !s.pilot) { dp.lit = true; if (!s.warp) { warpKey(); s.warpHeld = s.warp; if (s.warp) used.dbl++; } }
     if (s.warpHeld && !(dp && dp.lit)) { if (s.warp) warpKey(); s.warpHeld = false; }
     if (held(s.stick)) want[2] = Math.max(want[2], 1);
     if (touch || held(dp)) hands = true;
-    if (!own) s.lifted = false;
-    if ((touch || own) && !k.up && FLIES(AW) && AW !== sun && (s.on ? s.on === AW : refOf(s.pos) === AW)) {
-      const mine = touch || !!s.on || !!(s.rising && s.rising.own);
-      if (mine && s.rising && s.rising.at) { s.rising = null; s.lifted = own; }      // (it is up: the hand's from here)
-      if (mine && (s.on || s.rising)) { const d0 = AW === planet ? s.pos : sub(s.pos, AW.pos), r = len(d0), up = d0.map(v => v / r), vr = dot(AW === planet ? s.vel : sub(s.vel, AW.vel), up); if (liftFirst(AW, d0, r, up, vr, !!s.on)) { want[1] = clamp(want[1] / handAt(s.pos), 0, 1); s.carried = true; if (own) { s.rising.own = true; hands = true; } } }
-      if ((touch || s.lifted) && !s.carried && !s.on) { const lift = carryLift(); if (own && carryLift.done) s.lifted = false; else if (lift > want[1]) { want[1] = lift; s.carried = true; } if (own && s.lifted) hands = true; }
+    if (touch && !k.up && FLIES(AW) && AW !== sun && (s.on ? s.on === AW : refOf(s.pos) === AW)) {
+      if (s.rising && s.rising.at) s.rising = null;      // (it is up: the finger's from here)
+      if (s.on || s.rising) { const d0 = AW === planet ? s.pos : sub(s.pos, AW.pos), r = len(d0), up = d0.map(v => v / r), vr = dot(AW === planet ? s.vel : sub(s.vel, AW.vel), up); if (liftFirst(AW, d0, r, up, vr, !!s.on)) { want[1] = clamp(want[1] / handAt(s.pos), 0, 1); s.carried = true; } }
+      if (!s.carried && !s.on) { const lift = carryLift(); if (lift > want[1]) { want[1] = lift; s.carried = true; } }
     }
   }
   // …and while they carry it — a ship hanging on its lift engines, with no air over its wings and fins to steady
@@ -7363,13 +7353,13 @@ function promptNow(){
   standSince = s.on ? (standSince < 0 ? s.t : standSince) : -1;
   if (s.on) {
     if (t2) return s.t - standSince < 20 ? ["lift", "HOLD TO TAKE OFF"] : ["", ""];   // (by touch with few buttons: standing anywhere, the one way up)
-    // On the ground. Wherever the ship can fly the engines' key takes it off, lifting it first (see pilot); where
-    // it cannot, only the lift engines do, and it must not promise otherwise. And it says what
+    // On the ground. Where there is air a run along it takes off on the wings; where there is none (the Moon, the
+    // other planets as they stand) only the lift engines do, and it must not promise otherwise. And it says what
     // will work again, whatever has been used before, to a visitor holding the engines on and going nowhere.
     const stuck = s.keys.fwd && now - fwdSince > 1500;
     if (s.stood && !leftGround && s.fair >= 0.1) return ["takeoff", touchy ? (t2 ? "HOLD TO TAKE OFF" : "HOLD ENGINES TO TAKE OFF") : "SPACE  TAKES OFF"];   // (it has not left the grass it began on yet: still the one thing)
     if (s.fair < 0.1) return used.up < 2 || stuck ? ["liftonly", touchy ? "NO AIR HERE FOR THE WINGS\nLIFT  RISES OFF THE GROUND" : "NO AIR HERE FOR THE WINGS   \u00b7   R  LIFTS OFF"] : ["", ""];
-    return used.up < 2 || (stuck && now - fwdSince > 6000) ? ["lift", touchy ? "LIFT  RISES OFF THE GROUND\nENGINES  TAKES OFF ALONG IT" : "SPACE  TAKES OFF   \u00b7   R  LIFTS AND HOVERS"] : ["", ""];
+    return used.up < 2 || (stuck && now - fwdSince > 6000) ? ["lift", touchy ? "LIFT  RISES OFF THE GROUND\nENGINES  TAKES OFF ALONG IT" : "R  LIFT OFF   \u00b7   OR SPACE  TO TAKE OFF ALONG THE GROUND"] : ["", ""];
   }
   if (s.keys.fwd && !s.lock && used.engLock < 1 && now - fwdSince > 5000) return ["englock", touchy ? "TAP ENGINES TWICE TO LOCK THEM ON" : "SPACE TWICE  LOCKS THE ENGINES ON"];
   if (flown < 45 && used.steer < 1) return ["steer", touchy ? (wide && STICK !== "0" ? "THE LEFT THUMB STEERS   \u00b7   A FLICK ROLLS" : "HOLD TO STEER   \u00b7   SWIPE TO ROLL") : "ARROWS OR W A S D  BANK AND PITCH   \u00b7   Q E  RUDDER"];
@@ -7813,7 +7803,7 @@ function readout(){
 function put(pos, vel, nose, top){
   const up = top || norm(pos), f = norm(nose || vel), r = norm(cross(up, f));
   s.pos = pos.slice(); AW = planet; s.vel = len(pos) < PLANET_R + 12 ? add(vel, windAt(pos), 1) : vel.slice(); s.ax = [r, cross(f, r), f]; s.rate = [0, 0, 0];   // (in the planet's air, vel is its motion through the air)
-  s.mode = "manual"; s.touched = true; s.thr = 0; s.pilot = null; s.drive = 1; s.warp = false; s.held = false; s.on = null; s.acc = 0; s.barrel = null; s.rolled = 0; s.drop = 0; s.idle = 0; s.away = false; s.lock = false; s.boom = null; s.lifted = false; s.hold = null; s.holdA = 0; s.free = false; s.pitched = false; s.arrived = null; s.cruise = false; s.seenTop = -9; s.stay = false;
+  s.mode = "manual"; s.touched = true; s.thr = 0; s.pilot = null; s.drive = 1; s.warp = false; s.held = false; s.on = null; s.acc = 0; s.barrel = null; s.rolled = 0; s.drop = 0; s.idle = 0; s.away = false; s.lock = false; s.boom = null; s.hold = null; s.holdA = 0; s.free = false; s.pitched = false; s.arrived = null; s.cruise = false; s.seenTop = -9; s.stay = false;
   gravity(s.pos, s.g); airNow(); s.v = len(vel);
   camAx = s.ax.map(a => a.slice()); camYaw = 0; trailLive = 0; s.stood = false; washHere();
 }
