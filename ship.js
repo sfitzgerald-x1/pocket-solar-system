@@ -4492,12 +4492,12 @@ function landNow(w){                                    // the world it is over,
   return { b, d, r, up, rel, h: r - standR(b, d) - REST, v: len(rel) };
 }
 function landBar(){                                   // why B cannot set the ship down here: a line, or "" where it can
-  for (const o of WORLDS) if ((station(o) || o.ghost) && len(sub(s.pos, o.pos)) < o.R + LAND_BESIDE) return "TOO SMALL TO LAND ON\nX  HOLDS YOU BESIDE IT";
+  for (const o of WORLDS) if ((station(o) || o.ghost) && len(sub(s.pos, o.pos)) < o.R + LAND_BESIDE) return touchy ? "TOO SMALL TO LAND ON" : "TOO SMALL TO LAND ON\nX  HOLDS YOU BESIDE IT";
   const at = sphereOf(s.pos);
   if (!at) return "NO WORLD HERE TO LAND ON";
   if (at === sun) return "THE SUN IS NOT FOR LANDING ON";
   if (!FLIES(at)) return "NOTHING TO LAND ON HERE";
-  if (at !== AW || refOf(s.pos) !== AW || !(s.fair > 0)) return "B  LANDS FROM A WORLD'S AIR\nFLY DOWN INTO IT FIRST";
+  if (at !== AW || refOf(s.pos) !== AW || !(s.fair > 0)) return (touchy ? "LAND IS FOR A WORLD'S AIR" : "B  LANDS FROM A WORLD'S AIR") + "\nFLY DOWN INTO IT FIRST";
   return "";
 }
 function landKey(){
@@ -7150,6 +7150,7 @@ let tapWas = null;                                  // (few buttons: where and w
 const tapAgain = e => { const t = tapWas; tapWas = null; if (!TOUCH2 || !t || performance.now() - t.t > 300 || Math.hypot(e.clientX - t.x, e.clientY - t.y) > 40) return false; const b = worldAt(e.clientX, e.clientY); return !(b && lockable(b)); };   // (on a world it is still the tap that locks on)
 cv.addEventListener("pointerdown", e => {
   if (e.button > 0 || placing) return;                 // (…nor under a link's veil, which is over the picture and takes the press itself)
+  if (s.land && landTap && performance.now() - landTap.t < 400 && Math.hypot(e.clientX - landTap.x, e.clientY - landTap.y) < 30) { e.preventDefault(); return; }   // (the second of two quick taps on LAND: the button is gone by then, and the tap falls on the picture where it was. It is not a finger flying the ship; one put down anywhere else, or later, is)
   // A phone held sideways (see layout): a press that begins in the left two fifths of the picture is the left thumb's
   // stick. Where the thumb went down is its middle; it is full over 56 px from there (nothing in the first 6); a ring
   // is drawn there while it is held. It steers and does nothing else: the engines are on ENGINES, under the other
@@ -7511,7 +7512,8 @@ cruiseBar.appendChild(helpChip);
 // from them, so that a thumb meant for CRUISE does not begin a landing.
 const landBtn = document.createElement("div");
 landBtn.setAttribute("role", "button"); landBtn.style.cssText = viewBtn.style.cssText; landBtn.style.display = "none"; landBtn.title = "B: land. It sets the ship down here, gently; any flying key takes it back"; landBtn.shown = false;
-landBtn.addEventListener("pointerdown", e => { e.preventDefault(); e.stopPropagation(); stir(); landKey(); });
+let landTap = null;                                  // the last tap on LAND: when, and where
+landBtn.addEventListener("pointerdown", e => { e.preventDefault(); e.stopPropagation(); stir(); landKey(); landTap = { t: performance.now(), x: e.clientX, y: e.clientY }; });
 landBtn.addEventListener("contextmenu", e => e.preventDefault());
 cruiseBar.appendChild(landBtn);
 let landSince = -1, landNear = false;
@@ -7703,7 +7705,7 @@ function layout(ev){
   cue.style.left = wide ? Math.round(0.25 * W) + "px" : "0"; cue.style.right = wide ? (padR + 163) + "px" : "0"; cue.style.bottom = wide ? (padB + 26) + "px" : "auto";
   cruiseShown = "";
   for (const b of [cruiseBtn, viewBtn, lampBtn, landBtn]) { b.style.padding = wide ? "0" : t2 ? "13px 9px" : touchy ? "7px 9px" : "1px 8px"; b.style.width = wide ? "72px" : ""; b.style.height = wide ? "46px" : ""; b.style.boxSizing = wide ? "border-box" : ""; b.style.alignItems = b.style.justifyContent = wide ? "center" : ""; b.style.textAlign = wide ? "center" : ""; }
-  landBtn.style.position = wide ? "fixed" : ""; landBtn.style.right = wide ? padR + "px" : ""; landBtn.style.bottom = wide ? (padB + 62) + "px" : ""; landBtn.style.marginLeft = !wide && touchy ? "8px" : "";
+  landBtn.style.position = wide ? "fixed" : ""; landBtn.style.right = wide ? padR + "px" : ""; landBtn.style.bottom = wide ? (padB + 62) + "px" : ""; landBtn.style.marginLeft = !wide && touchy ? "8px" : ""; landBtn.row = "";
   lampBtn.style.position = wide ? "fixed" : ""; lampBtn.style.right = wide ? (padR + 79) + "px" : ""; lampBtn.style.bottom = wide ? (padB + 106) + "px" : "";
   chips.match.textContent = touchy ? "MATCH" : "X  MATCH VELOCITY"; chips.lock.textContent = touchy ? "UNLOCK" : "T  UNLOCK";
   for (const k in chips) { const c = chips[k].style; c.padding = flat ? "0 11px" : t2 ? "13px 9px" : touchy ? "7px 9px" : "1px 8px"; c.height = flat ? "44px" : ""; c.display = flat ? "flex" : ""; c.alignItems = flat ? "center" : ""; c.textAlign = flat ? "center" : ""; c.lineHeight = flat ? "1.3" : ""; }
@@ -7806,7 +7808,7 @@ veilEl.setAttribute("aria-hidden", "true");
 veilEl.style.cssText = "position:fixed;left:0;top:0;right:0;bottom:0;z-index:" + (LINKED ? 3 : 2) + ";background:#0b0f1e;opacity:" + (LINKED ? 1 : 0) + ";pointer-events:" + (LINKED ? "auto" : "none") + ";touch-action:none;transition:opacity .38s";   // (a link's page: down from its first frame, over the marks the page adds later, and taking the pointer until it lifts, so that no press reaches the picture or its buttons — see `placing`)
 document.body.appendChild(veilEl);
 let veilOn = LINKED;
-onReset = () => { leftGround = false; flown = 0; dialOn = false; dial.style.opacity = "0"; dial.style.color = INK; cueUntil = -1; sphere = planet; lock(null); dialAt = -1; hintShown = -1; };
+onReset = () => { restartN++; leftGround = false; flown = 0; dialOn = false; dial.style.opacity = "0"; dial.style.color = INK; cueUntil = -1; sphere = planet; lock(null); dialAt = -1; hintShown = -1; };
 function readout(){
   if (groundWait && (groundIn() || performance.now() - stoodAt > 3000)) groundWait = false;   // (put standing at the start after a wreck: the picture comes back when the ground round it, and what grows there, is built — three seconds at the most)
   warpButton(); stickRing(); touchFew();
@@ -7977,7 +7979,8 @@ function readout(){
       lampBtn.textContent = (touchy ? "" : "Z  ") + (s.lamps ? two("LIGHTS OFF") : "LIGHTS"); lampBtn.style.display = lamps ? disp : "none";
     }
     { const land = landOffer(few); if (land !== landBtn.shown || touchy !== landBtn.touchy) { landBtn.shown = land; landBtn.touchy = touchy; landBtn.textContent = touchy ? "LAND" : "B  LAND"; landBtn.style.display = land ? (wide ? "flex" : "block") : "none"; }
-      if (landBtn.shown && touchy && !wide) { landBtn.style.marginLeft = "8px"; if (landBtn.offsetLeft <= 9) landBtn.style.marginLeft = "0"; } }   // (its 8 px more than the row's gap is to keep it from the button before it: first on a line of the row — where a narrow phone wraps it at night — there is none before it, and it stands at the row's edge)
+      if (!(landBtn.shown && touchy && !wide)) landBtn.row = "";
+      else { const row = [cruiseBtn.style.display, cruiseBtn.textContent, viewBtn.style.display, viewBtn.textContent, lampBtn.style.display, lampBtn.textContent, innerWidth].join("|"); if (row !== landBtn.row) { landBtn.row = row; landBtn.style.marginLeft = "8px"; if (landBtn.offsetLeft <= 9) landBtn.style.marginLeft = "0"; } } }   // (its 8 px more than the row's gap is to keep it from the button before it — looked at when the row's buttons, their words or the screen's width change, not at every redraw: first on a line of the row — where a narrow phone wraps it at night — there is none before it, and it stands at the row's edge)
     if (can || lamps || chip || eng) { const foot = wide ? (TOUCH2 ? padB + (TOUCH_BTN.brake ? 53 : 0) : padB + 106 + (lamps || warpShown ? 53 : 0)) : Math.max(Math.round(innerHeight - dial.getBoundingClientRect().top + 8), touchy ? padUp : 0); if (foot !== cruiseBar.foot) { cruiseBar.foot = foot; cruiseBar.style.bottom = foot + "px"; } }
   }
   const barUp = cruiseBar.style.display !== "none" && (touchy || innerWidth < 1180) ? (touchy ? (TOUCH2 ? 56 : 44) : 30) : 0;   // (where the hint is on the left, it keeps above the cruise button too)
@@ -8053,18 +8056,22 @@ function put(pos, vel, nose, top){
 // The clock is never put back. And should the place itself destroy the ship, again and again within moments of its
 // being put there and with no control touched, the page begins the next time as a plain page does, and not there
 // for ever.
-let sightLate = 0, linkPutAt = -1e9, linkPutReal = 0, linkQuick = 0;   // how much later than its first time a timed sight now is (seconds); when the page last began again at its link's place (its clock, and the visitor's), and how many times running the ship was then destroyed within moments, untouched
+let sightLate = 0, linkPutAt = -1e9, linkPutReal = 0, linkQuick = 0, restartN = 0, linkSeen = -1;   // how much later than its first time a timed sight now is (seconds); when the page last began again at its link's place (its clock, and the visitor's), and how many times running the ship was then destroyed within moments, untouched
 const linkKept = new Set();
+// Every link's beginning-again asks linkLoops() first (is the place destroying the ship? counted once for each time
+// the page begins again, however many of a page's links ask) and says linkPut() when it has put the ship: from then
+// the readouts take the world it was put at as the one it is in, so that being put there is not "entering" it.
+const linkLoops = () => { if (linkSeen !== restartN) { linkSeen = restartN; linkQuick = s.t - linkPutAt < 20 && woke < linkPutReal ? linkQuick + 1 : 0; } return linkQuick >= 2; };
+const linkPut = () => { linkPutAt = s.t; linkPutReal = performance.now(); sphere = sphereOf(s.pos) || planet; grav0 = sphere; };
 function keepLink(go, round){
   if (linkKept.has(go)) return;
   linkKept.add(go);
   const t0 = s.t, e0 = earthAt, was = onReset;
   onReset = () => {
     if (was) was();
-    linkQuick = s.t - linkPutAt < 20 && woke < linkPutReal ? linkQuick + 1 : 0;
-    if (linkQuick >= 2) return;                        // (the place is destroying it: the plain beginning this time)
+    if (linkLoops()) return;                        // (the place is destroying it: the plain beginning this time)
     if (round) { sightLate = Math.max(0, Math.ceil((s.t - t0) / round)) * round; s.t = t0 + sightLate; earthAt = e0 - EARTH_W * sightLate; setMoon(s.t); }
-    go(); linkPutAt = s.t; linkPutReal = performance.now();
+    go(); linkPut();
   };
 }
 if (WATCH2) { const go = () => {
@@ -8234,7 +8241,7 @@ if (/[?&]at=moon\b/.test(location.search)) {
     put(add(moon.pos, up, r), add(moon.vel, fwd, Math.sqrt(moon.mu / r)), fwd, up);
     setCruise(true);                                   // (the Moon flies low as the Earth does: 1.2 up is in its flight air, where a ship left alone slows and settles — so it begins in cruise, which keeps to the morning line for as long as it is left)
   }, was = onReset;
-  onReset = () => { if (was) was(); atMoon(); };
+  onReset = () => { if (was) was(); if (linkLoops()) return; atMoon(); linkPut(); };
   atMoon();
 }
 // With ?at=coast in the page's address (or another of the places /earth-fx.js knows: it lists them) the ship begins
@@ -8255,7 +8262,7 @@ if (/[?&]at=moon\b/.test(location.search)) {
 // there again after it is destroyed: for trying what the sun's heat does (see /heat.js) without the flight out.
 if (/[?&]at=sun\b/.test(location.search)) {
   const atSun = () => { const d = norm(sub(planet.pos, sun.pos)), t = norm(cross(d, POLE)), r = sun.R + 25; put(add(sun.pos, d, r), t.map(v => v * Math.sqrt(sun.mu / r)), t, d); }, was = onReset;
-  onReset = () => { if (was) was(); atSun(); };
+  onReset = () => { if (was) was(); if (linkLoops()) return; atSun(); linkPut(); };
   atSun();
 }
 // ?at=mercury, ?at=venus, ?at=mars: the same at one of the other planets, once /planets.js has brought them (see
@@ -8343,7 +8350,7 @@ function atPlanet(again){
     setMoon(s.t);
     const out = norm(sub(b.pos, b.of.pos)), back = norm(sub(b.of.vel, b.vel)), n = norm(b.spin).map(v => -v), d = norm(add(add(out, back, 0.5), n, 0.3)), r = standoff(b), side = norm(cross(n, d));
     put(add(b.pos, d, r), b.vel.slice(), norm(add(add(d.map(v => -v), n, -0.24), side, 0.20)), n);
-    if (!again) { const was = onReset; onReset = () => { if (was) was(); atPlanet(true); }; }
+    if (!again) { const was = onReset; onReset = () => { if (was) was(); if (linkLoops()) return; atPlanet(true); linkPut(); }; }
     return;
   }
   // (over its afternoon, the sun a quarter of the way up, going round against the planet's turning — toward its noon
@@ -8357,7 +8364,7 @@ function atPlanet(again){
   if (AT_VENT && b.vent) atVent(b);                   // (…and again whenever the page begins again: it was taken once only, and anything that put the ship elsewhere afterwards undid it)
   if (AT_ROVER) atRover(b);                           // (…and so with a rover: beside it again whenever the page begins again)
   if (AT_PLACE && b.place) atPlace(b);                // (as atVent: again whenever the page begins again)
-  if (!again) { const was = onReset; onReset = () => { if (was) was(); atPlanet(true); }; }
+  if (!again) { const was = onReset; onReset = () => { if (was) was(); if (linkLoops()) return; atPlanet(true); linkPut(); }; }
 }
 // ?at=apollo11 (12, 14, 15, 16, 17): on the Moon, standing beside the lander that is there (see /moon-apollo.js), the
 // sun as high as it stood while its crew was out and climbing, facing the lander with
