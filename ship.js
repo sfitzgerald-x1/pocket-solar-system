@@ -3725,7 +3725,7 @@ const STEP = 1 / 120;               // the physics' step, seconds
 const MAIN = 0.9, RETRO = 0.9, LIFT = 2.0;         // what its engines can do, units/s²: the main engines, forward; the retro boosters, back; the lift engines, up
 const FAR_DRIVE = 2, FAR_MOST = 120, FAR_HOLD = 520;   // the autopilot's deep-space drive: how many times their push the main engines and the retro boosters give while the autopilot flies the ship far from every world; the most speed it then makes; and how far from the Earth's centre "far" begins — beyond the Moon's track and its hold, so that nothing flown between the Earth and the Moon ever has it (a planet's own hold is as far for it; and so near the sun, for a leg that ends there)
 // The same drive lit BY HAND (an optional thrust for manual flight: "activating warp
-// drive"): F, or WARP by touch, lights it and cuts it. While it is lit Space and S still say WHEN the engines burn;
+// drive"): F, or WARP by touch, lights it and cuts it. While it is lit Space and Shift still say WHEN the engines burn;
 // the drive says how hard: WARP times their whole push, main engines and retro boosters alike (a hand's engines out
 // of the air give a quarter of their push, so at the default this is eight times what Space gave a moment before).
 // IT MAY BE LIT ANYWHERE (as it was flown in its trial: F lights it anywhere, 4 times push, nothing cuts it but the pilot; trying to
@@ -4080,7 +4080,7 @@ const s = {
   keys: {}, ptr: null, shipAx: null,
   lamps: false,                     // its lamps, on or off (Z): as the visitor leaves them — nothing else switches them, and nothing that flies the ship reads them
   touched: false,                   // whether a hand has ever been on its controls: from then on nothing else flies it (but see AWAY)
-  lock: false,                      // the main engines locked on (Shift + Space)
+  lock: false,                      // the main engines locked on (Space twice)
   idle: 0, away: false,             // how long since any control was touched, seconds; and whether, left alone at the planet, it is flying itself
   stay: false,                      // set down to watch something (an eclipse): left alone there, however long nothing is touched
   seenTop: -9,                      // the highest ground lately seen ahead of a ship that flies itself (over its world's datum)
@@ -6824,13 +6824,13 @@ function draw(){
 }
 
 // ── Controls ──
-// The ship flies the way it is built, and the main engines at its tail are how it is flown: Space (or W) burns
+// The ship flies the way it is built, and the main engines at its tail are how it is flown: Space burns
 // them while it is held, and speed is height — in air its wings lift it by its speed, and out of the air its speed
-// across the sky is its orbit. Shift + Space locks them on; Space again, Shift + Space or S lets them go.
-// S: the retro boosters, at its nose. R: the lift engines, at its wingtips, for getting off the ground and settling
-// onto it. Left and right arrows (or A / D): bank — and in air a banked ship turns, its lift carrying it round and
-// its nose following; twice quickly, a barrel roll to that side. Up and down arrows: nose up, nose down. Q / E: the
-// rudder. Out of the air the same keys roll it, pitch it and swing its nose, and nothing else: there is no air to
+// across the sky is its orbit. Space twice quickly locks them on; Space again, or the brake, lets them go.
+// Shift: the retro boosters, at its nose. R: the lift engines, at its wingtips, for getting off the ground and settling
+// onto it. Left and right arrows: bank — and in air a banked ship turns, its lift carrying it round and
+// its nose following; twice quickly, a barrel roll to that side. Up and down arrows: nose up, nose down. W A S D are
+// the four arrows. Q / E: the rudder. Out of the air the same keys roll it, pitch it and swing its nose, and nothing else: there is no air to
 // turn on. With the mouse or a finger, press and hold: the ship banks and turns toward the pointer with its main
 // engines lit, and a quick swipe sideways is a barrel roll.
 // On the ground or the sea, Space alone runs it up to flying speed and its wings lift it off; R lifts it straight up.
@@ -6840,7 +6840,7 @@ function draw(){
 // (X, held), autopilot (Enter), unlock — to click, tap or key. Any of the flying keys takes the ship back from the
 // autopilot. From the first touch of a flying control the ship is the visitor's — until it has been left alone at
 // the planet for a while (see AWAY), when it flies itself again until any control is touched.
-const KEYS = { " ": "fwd", w: "fwd", s: "back", r: "up", f: "warp", ArrowUp: "pu", ArrowDown: "pd", ArrowLeft: "rl", ArrowRight: "rr", a: "rl", d: "rr", q: "yl", e: "yr", x: "match", t: "lock", Enter: "go", c: "cruise", v: "view" };
+const KEYS = { " ": "fwd", Shift: "back", w: "pu", s: "pd", r: "up", f: "warp", ArrowUp: "pu", ArrowDown: "pd", ArrowLeft: "rl", ArrowRight: "rr", a: "rl", d: "rr", q: "yl", e: "yr", x: "match", t: "lock", Enter: "go", c: "cruise", v: "view" };
 // (By a planet that has moons of its own — in its reach, or by one of them — T comes to those moons FIRST, before
 // the Earth's Moon and the rest: from Mars's orbit Phobos was seven presses away, behind every other world.)
 const lockOrder = () => { const at = sphereOf(s.pos), home = at && at.of ? at.of : at, mine = home ? HAILS.filter(b => b.of === home) : []; return mine.length ? mine.concat(HAILS.filter(b => b.of !== home)) : HAILS; };
@@ -6853,6 +6853,7 @@ function engage(){
   if (s.pilot === s.target) { s.pilot = null; s.held = false; return; }   // Enter again: hand it back
   s.pilot = s.target; s.held = false; s.barrel = null; s.arrived = null; if (s.cruise) setCruise(false);
 }
+let spaceTap = -1e9, spaceLetGo = false;             // when the engines' key last went down, for its double tap; and whether that press let a lock go
 const lastTap = { rl: -1e9, rr: -1e9 };            // when each roll key last went down, for double-taps
 const keyOf = e => KEYS[e.key.length === 1 ? e.key.toLowerCase() : e.key];
 const used = { fwd: 0, steer: 0, pitch: 0, up: 0, back: 0, lock: 0, engLock: 0, warp: 0, dbl: 0 };   // how often each thing has been done: a key is suggested only until it has been used
@@ -6897,13 +6898,13 @@ addEventListener("keydown", e => {
   const k = keyOf(e);
   if (!k || e.metaKey || e.ctrlKey || e.altKey) return;
   stir();
-  if (e.key === " " && !e.repeat && s.mode !== "intro" && !s.boom) {   // Shift + Space: the main engines locked on, or let go; Space alone lets them go too
-    e.preventDefault();
-    if (e.shiftKey) { s.lock = !s.lock; used.engLock++; s.touched = true; s.pilot = null; s.held = false; dialAt = -1; return; }
-    if (s.lock) { s.lock = false; dialAt = -1; }
+  if (e.key === " " && !e.repeat && s.mode !== "intro" && !s.boom) {   // Space twice quickly: the main engines locked on; Space once lets them go
+    e.preventDefault(); const now = performance.now();
+    if (now - spaceTap < 320 && !spaceLetGo && !s.keys.back && !e.shiftKey) { spaceTap = -1e9; s.lock = true; used.engLock++; s.touched = true; s.pilot = null; s.held = false; dialAt = -1; return; }   // (twice quickly: the engines are locked on, and burn with the key let go. Not with the brake held, and not across a press of it — Space, Shift, Space is not a double tap: see below)
+    spaceTap = now; spaceLetGo = s.lock;
+    if (s.lock) { s.lock = false; dialAt = -1; }       // (once, with them locked: let go)
   }
-  if (e.key === " " && e.shiftKey) { e.preventDefault(); return; }
-  if (k === "back" && s.lock) { s.lock = false; dialAt = -1; }
+  if (k === "back") { spaceTap = -1e9; if (s.lock) { s.lock = false; dialAt = -1; } }   // (the brake: it lets a lock go, and a tap of the engines' key before it is not the first of two)
   if (k === "lock" && !e.repeat && lockHailed(e.shiftKey)) return;   // (T under a world that is being pointed out: that world)
   if (k === "warp") { if (!e.repeat) warpKey(); return; }   // (F: the drive, lit or cut)
   if (k === "lock" || k === "go" || k === "cruise" || k === "view") {
@@ -6922,7 +6923,7 @@ addEventListener("keydown", e => {
   s.keys[k] = true;
   if (e.key.startsWith("Arrow") || e.key === " ") e.preventDefault();
 });
-addEventListener("keyup", e => { const k = keyOf(e); if (k) { s.keys[k] = false; stir(); } });
+addEventListener("keyup", e => { const k = keyOf(e); if (k) { s.keys[k] = e.key === "Shift" && e.shiftKey; stir(); } });   // (one Shift let go with the other still down: the brake is still held)
 addEventListener("blur", () => { s.keys = {}; s.ptr = null; s.stick = null; });
 const cv = sky.cv;
 let tapWas = null;                                  // (few buttons: where and when the last quick tap on open picture was)
@@ -7180,7 +7181,7 @@ engChip.addEventListener("pointerdown", e => {
 for (const ev of ["pointerup", "pointercancel", "lostpointercapture"]) engChip.addEventListener(ev, () => { s.keys.fwd = false; });
 engChip.addEventListener("contextmenu", e => e.preventDefault());
 cruiseBar.append(engChip, warpChip, cruiseWord, cruiseBtn, viewBtn, lampBtn);
-engChip.title = "Hold SPACE (or W) for the engines"; warpChip.title = "F: boost, four times the engines, the way up to space; F again cuts it"; cruiseBtn.title = "C: cruise. The ship flies low over the ground by itself; C again, or any flying key, takes it back"; viewBtn.title = "V: the cruise's other view"; lampBtn.title = "Z: the lights";
+engChip.title = "Hold SPACE for the engines; press it twice quickly to lock them on"; warpChip.title = "F: boost, four times the engines, the way up to space; F again cuts it"; cruiseBtn.title = "C: cruise. The ship flies low over the ground by itself; C again, or any flying key, takes it back"; viewBtn.title = "V: the cruise's other view"; lampBtn.title = "Z: the lights";
 document.body.appendChild(cruiseBar);
 let cruiseShown = "", quiet = false;
 let touchy = false, hintShown = -1, flown = 0, hintFoot = 0, padLocked = false;
@@ -7224,12 +7225,12 @@ const promptFor = {};                                // how long each has been u
 // apart, below the rest.
 const CARD_SAYS = {
   keys: ["FLYING THE SHIP", [
-    ["FLY", "hold SPACE (or W) for the engines"],
-    ["STEER", "\u2190 \u2192 (or A D) bank and turn   \u00b7   \u2191 \u2193 climb and dive   \u00b7   Q E rudder"],
+    ["FLY", "hold SPACE for the engines   \u00b7   press it twice quickly to lock them on"],
+    ["STEER", "the arrows or W A S D: left and right bank and turn, up and down climb and dive   \u00b7   Q E rudder"],
     ["", "or hold the mouse button: the ship follows the pointer"],
     ["BOOST", "F: four times the engines, the way up to space; F again cuts it"],
     ["", "or click, then press and hold: boost while held"],
-    ["STOP", "S brakes   \u00b7   R lifts straight up and hovers"],
+    ["STOP", "SHIFT brakes   \u00b7   R lifts straight up and hovers"],
     ["GO", "click a world (or T) to lock on   \u00b7   ENTER: the autopilot flies you there   \u00b7   X matches its speed"],
     ["CRUISE", "C: it flies low over the ground by itself   \u00b7   V for the side view"],
     ["LIGHTS", "Z, at night"],
@@ -7288,7 +7289,7 @@ function promptNow(){
   if (s.boom) return ["", ""];
   if (!s.touched && s.stood && s.on) return ["takeoff", touchy ? (t2 ? "HOLD TO TAKE OFF" : "HOLD ENGINES TO TAKE OFF") : "SPACE  TAKES OFF"];   // (standing where the page begins: the one thing to do, and R is not needed for it)
   if (!s.on && s.touched) leftGround = true;
-  if (!s.touched) return ["fly", touchy ? (wide && STICK !== "0" ? (t2 ? "HOLD TO FLY   \u00b7   THE LEFT THUMB STEERS" : "ENGINES  DRIVES IT   \u00b7   THE LEFT THUMB STEERS") : "HOLD TO FLY: IT BANKS TO YOUR FINGER") : "SPACE  ENGINES   \u00b7   ARROWS  STEER   \u00b7   OR HOLD THE MOUSE TO FLY"];
+  if (!s.touched) return ["fly", touchy ? (wide && STICK !== "0" ? (t2 ? "HOLD TO FLY   \u00b7   THE LEFT THUMB STEERS" : "ENGINES  DRIVES IT   \u00b7   THE LEFT THUMB STEERS") : "HOLD TO FLY: IT BANKS TO YOUR FINGER") : "SPACE  ENGINES   \u00b7   ARROWS OR W A S D  STEER   \u00b7   OR HOLD THE MOUSE TO FLY"];
   if (s.mode !== "manual") return ["", ""];
   holdSince = s.hold ? (holdSince < 0 ? s.t : holdSince) : -1; spaceSince = s.fair < 0.02 && !s.on ? (spaceSince < 0 ? s.t : spaceSince) : -1;
   standSince = s.on ? (standSince < 0 ? s.t : standSince) : -1;
@@ -7302,10 +7303,10 @@ function promptNow(){
     if (s.fair < 0.1) return used.up < 2 || stuck ? ["liftonly", touchy ? "NO AIR HERE FOR THE WINGS\nLIFT  RISES OFF THE GROUND" : "NO AIR HERE FOR THE WINGS   \u00b7   R  LIFTS OFF"] : ["", ""];
     return used.up < 2 || (stuck && now - fwdSince > 6000) ? ["lift", touchy ? "LIFT  RISES OFF THE GROUND\nENGINES  TAKES OFF ALONG IT" : "SPACE  TAKES OFF   \u00b7   R  LIFTS AND HOVERS"] : ["", ""];
   }
-  if (s.keys.fwd && !s.lock && used.engLock < 1 && now - fwdSince > 5000) return ["englock", touchy ? "TAP ENGINES TWICE TO LOCK THEM ON" : "SHIFT + SPACE  LOCKS THE ENGINES ON"];
-  if (flown < 45 && used.steer < 1) return ["steer", touchy ? (wide && STICK !== "0" ? "THE LEFT THUMB STEERS   \u00b7   A FLICK ROLLS" : "HOLD TO STEER   \u00b7   SWIPE TO ROLL") : "ARROWS  BANK AND PITCH   \u00b7   Q E  RUDDER"];
+  if (s.keys.fwd && !s.lock && used.engLock < 1 && now - fwdSince > 5000) return ["englock", touchy ? "TAP ENGINES TWICE TO LOCK THEM ON" : "SPACE TWICE  LOCKS THE ENGINES ON"];
+  if (flown < 45 && used.steer < 1) return ["steer", touchy ? (wide && STICK !== "0" ? "THE LEFT THUMB STEERS   \u00b7   A FLICK ROLLS" : "HOLD TO STEER   \u00b7   SWIPE TO ROLL") : "ARROWS OR W A S D  BANK AND PITCH   \u00b7   Q E  RUDDER"];
   if (touchy && flown < 45 && used.fwd < 1) return ["burn", t2 ? "HOLD TO FLY" : "ENGINES  DRIVES IT"];   // (with keys the engines' chip says it)
-  if (!touchy && holdSince >= 0 && s.t - holdSince > 12 && used.pitch < 2) return ["height", "UP / DOWN ARROWS  SET THE HEIGHT IT HOLDS"];
+  if (!touchy && holdSince >= 0 && s.t - holdSince > 12 && used.pitch < 2) return ["height", "UP / DOWN ARROWS OR W / S  SET THE HEIGHT IT HOLDS"];
   if (spaceSince >= 0 && s.t - spaceSince > 8 && !s.target && !hailing && used.lock < 1) return ["lockon", touchy ? (t2 ? "TAP A WORLD TO LOCK ON" : "TARGET  LOCKS ON TO A WORLD") : "T  LOCKS ON TO A WORLD"];
   return ["", ""];
 }
@@ -7592,7 +7593,7 @@ function readout(){
   if (hailing) hail.note.textContent = hailing.label + "  \u00b7  " + far(hailing) + "\n" + (touchy ? "TAP" : used.lock < 2 ? "CLICK, OR T," : "CLICK") + " TO LOCK ON";
   const want = !touchy && over && performance.now() - over.t < 6000 && hailing && worldAt(over.x, over.y) === hailing ? "pointer" : "";
   if (cv.style.cursor !== want) cv.style.cursor = want;
-  const in0 = sphere, at = sphere = sphereOf(s.pos), ref = at || planet, doing = s.boom ? "" : s.mode === "pilot" ? (station(s.pilot) ? "AUTOPILOT   \u00b7   TO A STATION BY " + s.pilot.the + meeting() : "AUTOPILOT   \u00b7   " + (s.drive > 1.05 ? DRIVE_SAYS + "   \u00b7   " : "") + "TO ORBIT ROUND " + s.pilot.the) : s.arrived && s.t - s.arrived.t < 20 && sphereOf(s.pos) === s.arrived.b ? (station(s.arrived.b) ? "KEEPING STATION BY " + s.arrived.b.the + "   \u00b7   " + fig(Math.max(len(sub(s.pos, s.arrived.b.pos)) - s.arrived.b.R, 0)) + " OFF" : "IN ORBIT ROUND " + s.arrived.b.the + "   \u00b7   " + fig(len(sub(s.pos, s.arrived.b.pos)) - s.arrived.b.R) + " UP") + "   \u00b7   AUTOPILOT OFF" : s.mode === "cruise" ? "CRUISE   \u00b7   ANY FLYING CONTROL TAKES IT BACK" : s.mode === "away" ? "AUTOPILOT   \u00b7   TOUCH ANY CONTROL TO FLY" : s.matching ? "MATCHING VELOCITY" + (s.target && s.target === at && s.target !== sun && !station(at) && !s.on && s.fair < 0.004 ? "   \u00b7   THIS STOPS IT GOING ROUND " + at.the + ", AND IT WILL FALL" : "") :   /* (matching velocity with the world it is in orbit round stops it going round, and nothing then holds it up: said while X is held, out of that world's air) */ s.warp ? DRIVE_SAYS + (s.warpNear ? "   \u00b7   THIS NEAR " + s.warpNear.the + " IT ONLY BRAKES   \u00b7   " + (touchy ? "BRAKE" : "S") : (touchy ? (s.lock ? "   \u00b7   ENGINES LOCKED" : "") : (s.lock ? "   \u00b7   ENGINES LOCKED" : "") + "   \u00b7   F  CUTS IT"))   /* (by touch the word alone: the longer words ran to a second row) */ : s.warpCut && s.t - s.warpCut.t < 5 ? DRIVE_SAYS + " CUT   \u00b7   " + (s.warpCut.b.of && !s.warpCut.b.mu ? "TOO NEAR " + s.warpCut.b.the : "") : s.lock ? "ENGINES LOCKED   \u00b7   " + (touchy ? "TAP ENGINES" : "SPACE OR S") + " TO RELEASE" : "";
+  const in0 = sphere, at = sphere = sphereOf(s.pos), ref = at || planet, doing = s.boom ? "" : s.mode === "pilot" ? (station(s.pilot) ? "AUTOPILOT   \u00b7   TO A STATION BY " + s.pilot.the + meeting() : "AUTOPILOT   \u00b7   " + (s.drive > 1.05 ? DRIVE_SAYS + "   \u00b7   " : "") + "TO ORBIT ROUND " + s.pilot.the) : s.arrived && s.t - s.arrived.t < 20 && sphereOf(s.pos) === s.arrived.b ? (station(s.arrived.b) ? "KEEPING STATION BY " + s.arrived.b.the + "   \u00b7   " + fig(Math.max(len(sub(s.pos, s.arrived.b.pos)) - s.arrived.b.R, 0)) + " OFF" : "IN ORBIT ROUND " + s.arrived.b.the + "   \u00b7   " + fig(len(sub(s.pos, s.arrived.b.pos)) - s.arrived.b.R) + " UP") + "   \u00b7   AUTOPILOT OFF" : s.mode === "cruise" ? "CRUISE   \u00b7   ANY FLYING CONTROL TAKES IT BACK" : s.mode === "away" ? "AUTOPILOT   \u00b7   TOUCH ANY CONTROL TO FLY" : s.matching ? "MATCHING VELOCITY" + (s.target && s.target === at && s.target !== sun && !station(at) && !s.on && s.fair < 0.004 ? "   \u00b7   THIS STOPS IT GOING ROUND " + at.the + ", AND IT WILL FALL" : "") :   /* (matching velocity with the world it is in orbit round stops it going round, and nothing then holds it up: said while X is held, out of that world's air) */ s.warp ? DRIVE_SAYS + (s.warpNear ? "   \u00b7   THIS NEAR " + s.warpNear.the + " IT ONLY BRAKES   \u00b7   " + (touchy ? "BRAKE" : "SHIFT") : (touchy ? (s.lock ? "   \u00b7   ENGINES LOCKED" : "") : (s.lock ? "   \u00b7   ENGINES LOCKED" : "") + "   \u00b7   F  CUTS IT"))   /* (by touch the word alone: the longer words ran to a second row) */ : s.warpCut && s.t - s.warpCut.t < 5 ? DRIVE_SAYS + " CUT   \u00b7   " + (s.warpCut.b.of && !s.warpCut.b.mu ? "TOO NEAR " + s.warpCut.b.the : "") : s.lock ? "ENGINES LOCKED   \u00b7   " + (touchy ? "TAP ENGINES" : "SPACE OR SHIFT") + " TO RELEASE" : "";
   let holding = "";
   if (s.hold && s.mode === "manual" && !s.on) { const q = AW === planet ? s.pos : sub(s.pos, AW.pos), rv = AW === planet ? s.vel : sub(s.vel, AW.vel), up = norm(q), vo = dot(rv, up), across = Math.sqrt(Math.max(dot(rv, rv) - vo * vo, 0)); holding = "HOLDING HEIGHT " + fig(s.hold.h) + (across >= Math.sqrt(AW.mu / len(q)) ?   /* (the world it is flying over: its own orbital speed, about its own centre) */ "   \u00b7   ORBITAL SPEED: EASE UP TO CLIMB OUT" : ""); }
   let going = "SPEED " + fig(ref === AW && s.fair > 0 ? s.v : len(sub(s.vel, ref.vel)));   // (in the air: its speed through the air)
@@ -7616,7 +7617,7 @@ function readout(){
     orbiting = flown > 0 && !s.on && !s.pilot && (!FLIES(ob) || s.fair < 0.004);   // (not while the autopilot flies: it is for the visitor's own burns)
     if (orbiting) {
       const rv = sub(s.vel, ob.vel), v2 = dot(rv, rv), across = Math.sqrt(Math.max(v2 - orate * orate, 0)), e = 0.5 * v2 - ob.mu / orr, l2 = v2 * orr * orr - (orate * orr) * (orate * orr);
-      let path = "ESCAPING " + ob.the + "   \u00b7   " + (touchy ? (TOUCH2 && !TOUCH_BTN.brake ? "TURN ROUND TO SLOW" : "BRAKE TO SLOW") : "HOLD S TO SLOW") + ", OR LOCK ON AND " + (touchy ? "TAP AUTOPILOT" : "PRESS ENTER");
+      let path = "ESCAPING " + ob.the + "   \u00b7   " + (touchy ? (TOUCH2 && !TOUCH_BTN.brake ? "TURN ROUND TO SLOW" : "BRAKE TO SLOW") : "HOLD SHIFT TO SLOW") + ", OR LOCK ON AND " + (touchy ? "TAP AUTOPILOT" : "PRESS ENTER");
       escaping = e >= 0;
       waysNear = e >= 0 || orr - ob.R < 3 * ob.R;
       if (e < 0) { const a = -ob.mu / (2 * e), ecc = Math.sqrt(Math.max(1 + 2 * e * l2 / (ob.mu * ob.mu), 0)), low = a * (1 - ecc) - ob.R, top = a * (1 + ecc) - ob.R; path = (low < (FLIES(ob) ? 12 * flyOf(ob).air : 0.5) ? "LOW  " + (low < 0 ? "THE GROUND" : fig(low) + (FLIES(ob) ? ob === planet || ob.airAt ? ", IN THE AIR" : ", TOO LOW TO KEEP" : "")) : "LOW " + fig(low)) + "   HIGH " + fig(top) + (ob === planet && top > 300 ? "   \u00b7   NEARLY ESCAPING" : ""); }
@@ -7668,7 +7669,7 @@ function readout(){
   }
   if ((warn === 3) !== (s.caution === 3)) dial.style.textShadow = warn === 3 ? "0 0 5px rgba(0,0,0,.95),0 1px 2px rgba(0,0,0,.9)" : SHADOW;   // (over the sun's own glare the caution needs a darker edge to be read)
   if (warn !== s.caution) { s.caution = warn; dial.style.color = warn ? AMBER : INK; }
-  if (warn === 1) dial.textContent += (touchy ? "\n" : "   ") + "TOO FAST TO LAND" + (used.back < 3 && !(t2 && !brakeOn) ? "   \u00b7   " + (touchy ? "BRAKE" : "S  BRAKE") : "");
+  if (warn === 1) dial.textContent += (touchy ? "\n" : "   ") + "TOO FAST TO LAND" + (used.back < 3 && !(t2 && !brakeOn) ? "   \u00b7   " + (touchy ? "BRAKE" : "SHIFT  BRAKE") : "");
   if (warn === 3) dial.textContent += (touchy ? "\n" : "   ") + scorch;
   // Taken back late in the autopilot's approach, closing on a world faster than the visitor's own engines can stop
   // (see closingOn): the readout says so and names what will help, unless a nearer caution is up (too fast to
@@ -7677,7 +7678,7 @@ function readout(){
     const hit = s.strike, say = (!!s.closing || !!hit) && (warn === 0 || warn === 2);   // (it comes before the word that it is escaping the world it left: that is the lesser matter)
     // (…and where its coast as it stands ends ON that world, the readout says that, with the seconds left and what
     // will save it: said whether or not a hand is on the controls. Nothing takes the ship.)
-    if (say && hit) { dial.textContent += "\nON COURSE TO STRIKE " + hit.b.the + "   \u00b7   " + Math.max(Math.ceil(hit.t), 1) + " S" + (wide ? "\n" : "   \u00b7   ") + "TURN AWAY" + (s.warp && hit.t > 1.3 * hit.v / (2 * RETRO * s.drive) ? (touchy ? (t2 && !brakeOn ? "" : ", OR HOLD BRAKE") : ", OR HOLD S") : "") + (!hit.can ? "" : s.target === hit.b ? (touchy ? ", OR TAP AUTOPILOT" : ", OR ENTER FOR THE AUTOPILOT") : (touchy ? ", OR TAP IT, THEN AUTOPILOT" : ", OR CLICK IT, THEN ENTER")); dial.style.color = AMBER; }
+    if (say && hit) { dial.textContent += "\nON COURSE TO STRIKE " + hit.b.the + "   \u00b7   " + Math.max(Math.ceil(hit.t), 1) + " S" + (wide ? "\n" : "   \u00b7   ") + "TURN AWAY" + (s.warp && hit.t > 1.3 * hit.v / (2 * RETRO * s.drive) ? (touchy ? (t2 && !brakeOn ? "" : ", OR HOLD BRAKE") : ", OR HOLD SHIFT") : "") + (!hit.can ? "" : s.target === hit.b ? (touchy ? ", OR TAP AUTOPILOT" : ", OR ENTER FOR THE AUTOPILOT") : (touchy ? ", OR TAP IT, THEN AUTOPILOT" : ", OR CLICK IT, THEN ENTER")); dial.style.color = AMBER; }
     else if (say) { dial.textContent += "\nCLOSING FAST ON " + s.closing.the + "   \u00b7   " + (s.target === s.closing ? (touchy ? "TAP AUTOPILOT TO BRAKE" : "ENTER LETS THE AUTOPILOT BRAKE") : (touchy ? "TAP IT, THEN AUTOPILOT" : "CLICK IT, THEN ENTER")); dial.style.color = AMBER; }
     else if (s.closingSaid && !warn) dial.style.color = INK;
     s.closingSaid = say;
