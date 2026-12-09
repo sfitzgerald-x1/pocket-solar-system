@@ -614,6 +614,129 @@ function tellLava(gl, G, b, e, t){
   gl.uniform4fv(G.u["lm[0]"], LM); gl.uniform4fv(G.u["le[0]"], LE); gl.uniform4fv(G.u["lf[0]"], LF); gl.uniform1f(G.u.lt, t * EASY);
 }
 
-return { landAt, groundProgram, paintGround, airAt, ventOf, ashAt, paintVents, findVents, fires, flashOf, heat: HEAT };
+// ── Named places ────────────────────────────────────────────────────────────────────────────────────────
+// The great formations of each world, each where the real one is: its name, latitude, longitude east (0 to 360) and
+// size in kilometres as the Gazetteer of Planetary Nomenclature gives them (International Astronomical Union
+// Working Group for Planetary System Nomenclature; hosted by the USGS Astrogeology Science Center,
+// https://planetarynames.wr.usgs.gov/, read 8 December 2026: its longitudes for Mercury, which it counts westward,
+// are turned to east here); then what to say of it: a line of its own, or a letter for the kind of thing it is
+// (KINDS), said with its size; then, where the Gazetteer's size is no guide to it (a long canyon, a province),
+// how near its middle a ship must be to be told of it, kilometres. (One is not the Gazetteer's: where the MESSENGER
+// orbiter was flown into Mercury — NASA, "Best Determination of MESSENGER's Impact Location", 2015.)
+// A ship over one is told its name, once (ship.js says it, where it names a lander it has come to): low over it, or
+// from an orbit no higher than NAME_UNDER says; from high up only one big enough to be seen as something from there
+// (NAME_SEEN), and from a little to one side of it too (NAME_WIDE); of those it is over, the one whose middle is nearest, so that a mountain is named and not the province
+// it stands in; and where a visit to one began, that one.
+// A few are places a visit can BEGIN at (?at=olympus in the page's address — see ship.js's atPlace). For those, after
+// the reach (0: none of its own): the name in the address; where the ship stands (latitude, longitude, and how far
+// from there a more level place may be taken, units) and what it faces (latitude and longitude); how high the sun is
+// to be, degrees; and 1 for a climbing sun (morning), -1 for a sinking one.
+const KINDS = { W: "VOLCANO", X: "CANYON OF VALLES MARINERIS", L: "MAZE OF CANYONS", B: "IMPACT BASIN", K: "CRATER", P: "LOW PLAIN", H: "HIGH PLAIN", T: "HIGHLANDS", R: "HIGHLAND REGION", C: "RIFT VALLEY", S: "SCARP", F: "TROUGHS" }, LONG = "XCS";
+const PLACES = { mars: [
+  ["OLYMPUS MONS", 18.65, 226.2, 610, "THE TALLEST VOLCANO KNOWN   \u00b7   21 KM HIGH", 0, "olympus", [26.03, 221.26, 0.5], [17.3, 227.0], 26, -1],
+  ["ASCRAEUS MONS", 11.92, 255.92, 456, "W"],
+  ["PAVONIS MONS", 1.48, 247.04, 367, "W"],
+  ["ARSIA MONS", -8.26, 239.91, 470, "W"],
+  ["ALBA MONS", 41.08, 249.29, 548, "W"],
+  ["ELYSIUM MONS", 25.02, 147.21, 401, "W"],
+  ["MELAS CHASMA", -10.52, 287.46, 564, "X", 220],
+  ["COPRATES CHASMA", -13.37, 299.26, 958, "X", 200],
+  ["CANDOR CHASMA", -6.53, 289.22, 811, "X", 220],
+  ["IUS CHASMA", -7.29, 275.61, 840, "X", 200],
+  ["NOCTIS LABYRINTHUS", -6.36, 258.81, 1190, "L", 450],
+  ["HELLAS PLANITIA", -42.43, 70.5, 2299, "THE DEEPEST BASIN ON MARS   \u00b7   2,300 KM ACROSS"],
+  ["ARGYRE PLANITIA", -49.84, 316.69, 893, "B"],
+  ["ISIDIS PLANITIA", 13.94, 88.38, 1225, "B"],
+  ["UTOPIA PLANITIA", 46.74, 117.52, 3560, "P", 1000],
+  ["CHRYSE PLANITIA", 28.43, 319.69, 1542, "P"],
+  ["SYRTIS MAJOR PLANUM", 9.2, 67.1, 1215, "DARK VOLCANIC PLAIN   \u00b7   1,215 KM ACROSS"],
+  ["KOROLEV", 72.77, 164.58, 81, "CRATER FILLED WITH ICE   \u00b7   81 KM ACROSS", 90],
+  ["PLANUM BOREUM", 87.32, 54.96, 355, "THE NORTH POLAR ICE CAP", 550],
+  ["PLANUM AUSTRALE", -83.35, 157.7, 1430, "THE SOUTH POLAR ICE CAP", 500],
+], mercury: [
+  ["CALORIS PLANITIA", 31.65, 161.98, 1500, "THE GREAT IMPACT BASIN   \u00b7   1,500 KM ACROSS"],
+  ["PANTHEON FOSSAE", 30.19, 162.83, 311, "F"],
+  ["RACHMANINOFF", 27.66, 57.37, 305, "LOWEST GROUND ON MERCURY   \u00b7   A DOUBLE-RING BASIN", 0, "rachmaninoff", [27.5, 56.9, 0.3], [20.45, 56.9], 32, 1],
+  ["REMBRANDT", -32.89, 87.87, 716, "B"],
+  ["BEETHOVEN", -20.86, 235.79, 630, "B"],
+  ["TOLSTOJ", -16.23, 195.36, 355, "B"],
+  ["RADITLADI", 27.15, 119.06, 258, "B"],
+  ["MOZART", 7.75, 169.41, 241, "K"],
+  ["KUIPER", -11.34, 328.68, 62, "K", 80],
+  ["HOKUSAI", 57.84, 16.65, 114, "RAYED CRATER   \u00b7   114 KM ACROSS", 90],
+  ["DEBUSSY", -33.95, 12.54, 81, "RAYED CRATER   \u00b7   81 KM ACROSS", 90],
+  ["PROKOFIEV", 85.77, 62.92, 112, "ICE IN ITS PERMANENT SHADOW   \u00b7   112 KM ACROSS", 90],
+  ["CHAO MENG-FU", -88.42, 203.64, 141, "ICE IN ITS PERMANENT SHADOW   \u00b7   141 KM ACROSS", 100],
+  ["CARNEGIE RUPES", 58.52, 306.75, 267, "S", 130],
+  ["ENTERPRISE RUPES", -36.54, 76.54, 822, "S", 200],
+  ["DISCOVERY RUPES", -54.7, 322.76, 412, "S", 200],
+  ["BOREALIS PLANITIA", 67.3, 32.6, 3450, "NORTHERN LAVA PLAINS   \u00b7   3,450 KM ACROSS", 900],
+  ["SUISEI PLANITIA", 60.88, 212.19, 569, "P"],
+  ["TIR PLANITIA", -1.04, 183.31, 754, "P"],
+  ["HOMER", -1.3, 323.38, 319, "B"],
+  ["BEAGLE RUPES", -3.22, 100.76, 630, "S", 200],
+  ["MESSENGER", 54.44, 210.12, 0, "IMPACT SITE   \u00b7   30 APRIL 2015", 110, "messenger", [54.4398, 210.1205, 0.1], [50.31, 206.44], 14, 1],
+], venus: [
+  ["MAXWELL MONTES", 65.2, 3.3, 797, "THE HIGHEST MOUNTAINS ON VENUS   \u00b7   11 KM"],
+  ["LAKSHMI PLANUM", 68.6, 339.3, 2345, "H", 700],
+  ["ISHTAR TERRA", 70.4, 27.5, 5610, "T", 1400],
+  ["OVDA REGIO", -2.8, 85.6, 5280, "R", 1300],
+  ["THETIS REGIO", -11.4, 129.9, 2801, "R", 900],
+  ["ATLA REGIO", 9.2, 200.1, 3200, "R", 1000],
+  ["BETA REGIO", 25.3, 282.8, 2869, "R", 1000],
+  ["ALPHA REGIO", -25.5, 0.3, 1897, "R", 800],
+  ["MAAT MONS", 0.5, 194.6, 395, "THE TALLEST VOLCANO ON VENUS   \u00b7   395 KM ACROSS"],
+  ["SAPAS MONS", 8.5, 188.3, 217, "W"],
+  ["OZZA MONS", 4.5, 201.0, 507, "W"],
+  ["SIF MONS", 22.0, 352.4, 200, "W"],
+  ["GULA MONS", 21.9, 359.1, 276, "W"],
+  ["THEIA MONS", 22.7, 281.0, 226, "W"],
+  ["RHEA MONS", 32.4, 282.2, 217, "W"],
+  ["DIANA CHASMA", -14.8, 154.8, 938, "C", 300],
+  ["DEVANA CHASMA", 22.0, 283.5, 2000, "C", 300],
+  ["ARTEMIS CORONA", -35.0, 135.0, 2600, "THE LARGEST CORONA ON VENUS   \u00b7   2,600 KM ACROSS", 1100],
+  ["MEAD", 12.5, 57.2, 270, "THE LARGEST CRATER ON VENUS   \u00b7   270 KM ACROSS"],
+  ["ATALANTA PLANITIA", 45.6, 165.8, 2050, "P", 800],
+  ["LAVINIA PLANITIA", -47.3, 347.5, 2820, "P", 900],
+] };
+const NAME_UNDER = 1.5;             // a formation is named to a ship no higher than this many times the height the autopilot parks at (on Venus: only under its cloud's top, for over the cloud nothing of its ground is seen)
+const NAME_SEEN = 0.25;             // …and only if it is at least this many times as wide as the ship is high: from an orbit, the great ones
+const NAME_WIDE = 0.35;             // …and from as far to one side of it as this share of the ship's height: from high up it is seen from there
+function placesOf(b, S){
+  if (b.places) return b.places;
+  const F = window.terrain, own = (lat, lon) => { const d = F.fromLatLon(lat, lon); return [d[0], d[1], -d[2]]; }, km = S.metres / 1000;
+  return b.places = (PLACES[S.name] || []).map(([name, lat, lon, wide, say, near, key, stand, face, high, rise]) => {
+    const d = own(lat, lon), reach = near || wide / 2;
+    return { name, far: reach / km * b.R, line: KINDS[say] ? KINDS[say] + "   \u00b7   " + String(wide).replace(/(\d)(\d{3})$/, "$1,$2") + (LONG.indexOf(say) < 0 ? " KM ACROSS" : " KM LONG") : say, d, at: d.map(v => v * b.R), reach, key,
+      stand: stand && own(stand[0], stand[1]), span: stand && stand[2], face: face && own(face[0], face[1]), sun: Math.sin((high || 0) * 0.0174533), rise };
+  });
+}
+// The formation a place is over, if it is low enough (p: from the world's centre, its own axes).
+function placeAt(b, S, p){
+  const l = Math.hypot(p[0], p[1], p[2]), high = l - b.R;
+  if (b.veiled ? !b.veiled(p) : high > NAME_UNDER * S.up) return null;
+  let best = null, most = -2;
+  for (const q of placesOf(b, S)) {
+    if (q.from && (p[0] * q.from[0] + p[1] * q.from[1] + p[2] * q.from[2]) / l > Math.cos(1.5 / b.R)) return q;   // (where a visit to it began: it is named there, though that is a way off it)
+    const c = (p[0] * q.d[0] + p[1] * q.d[1] + p[2] * q.d[2]) / l;
+    if (c > most && 2 * q.far >= NAME_SEEN * high && Math.acos(Math.min(c, 1)) * b.R < q.far + NAME_WIDE * Math.max(high, 0)) { most = c; best = q; }
+  }
+  return best;
+}
+// One a visit can begin at, by its name in the address: where to stand (of the ground as near the place the table
+// gives as the table allows, the most nearly level: a ship stood on a slope leans), what to face, and its sun.
+function placeOf(b, S, key){
+  const q = placesOf(b, S).find(r => r.key === key);
+  if (!q) return null;
+  if (!q.from) {
+    const was = b.solid; b.solid = true;               // (its heights are asked whether or not its ground has yet taken the smooth ball's place)
+    const u = q.stand, e = unit3(cross3(u, Math.abs(u[1]) < 0.9 ? [0, 1, 0] : [1, 0, 0])), n = cross3(u, e), R = b.R, at = (x, y) => unit3([u[0] + (e[0] * x + n[0] * y) / R, u[1] + (e[1] * x + n[1] * y) / R, u[2] + (e[2] * x + n[2] * y) / R]), h = d => landAt(b, S, [d[0] * R, d[1] * R, d[2] * R]);
+    let least = 1e9; const w = q.span;
+    for (let x = -w; x <= w; x += w / 4) for (let y = -w; y <= w; y += w / 4) { const d = at(x, y), h0 = h(d), tilt = Math.hypot(h(at(x + 0.12, y)) - h0, h(at(x, y + 0.12)) - h0, h(at(x - 0.12, y)) - h0, h(at(x, y - 0.12)) - h0) + 0.02 * Math.hypot(x, y); if (tilt < least) { least = tilt; q.from = d; } }
+    b.solid = was;
+  }
+  return { name: q.name, at: q.from, to: q.face, sun: q.sun, rise: q.rise };
+}
+return { landAt, groundProgram, paintGround, airAt, ventOf, ashAt, paintVents, findVents, fires, flashOf, heat: HEAT, placeAt, placeOf };
 };
 })();

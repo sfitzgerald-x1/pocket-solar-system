@@ -7177,7 +7177,8 @@ dial.setAttribute("aria-hidden", "true"); cue.setAttribute("aria-hidden", "true"
 dial.style.cssText = "position:fixed;left:22px;bottom:18px;z-index:2;opacity:0;transition:opacity .8s;" + TEXT;
 cue.style.cssText = "position:fixed;left:0;right:0;top:max(19%,108px);z-index:2;text-align:center;opacity:0;transition:opacity 1s;" + TEXT + ";white-space:pre-wrap;box-sizing:border-box;padding:0 12px";
 document.body.append(dial, cue);
-let sphere = planet, cueUntil = -1, dialOn = false, orbiting = false, escaping = false, placeSaid = null;
+let sphere = planet, cueUntil = -1, dialOn = false, orbiting = false, escaping = false, placeSaid = null, nameAfter = -1;
+const NAME_GAP = 4;                 // seconds with no cue between one formation's name and the next
 // …and, out of the air and in a world's hold, two small marks on the sky for the ship's own motion (as the world it
 // is at sees it): PATH AHEAD, where it is going — the way to burn to raise the far side of its orbit — and PATH
 // BEHIND, where it has come from — the way to burn to lower it. They are diamonds with their names under them, so
@@ -7708,10 +7709,13 @@ function readout(){
     else going = at.label + "   ELEVATION " + fig(high) + (wide ? "   " : touchy || innerWidth < 700 ? "\n" : "   ") + (Math.abs(rate) < 0.05 ? "LEVEL" : (rate > 0 ? "CLIMBING " : "FALLING ") + fig(Math.abs(rate))) + "   " + going;
     if (at !== in0 && at.wake) at.wake();              // (one of the other planets, come to: its real ground is sent for)
     if (at !== in0 && !placing && (flown || s.air < 0.02)) { cue.textContent = "ENTERING " + at.the + "\u2019S GRAVITY\nELEVATION " + fig(high); cueUntil = s.t + 5; }
-    if (at.placeAt && s.t > cueUntil && !s.boom && s.mode !== "intro" && !placing) {   // (a thing with a name, come to low and close — a world's placeAt says which, if any: its name and a line about it, said once, and again only after the ship has been well away. Mars's rovers: see /planets-rovers.js)
-      const pl = into(at, d), r = at.placeAt(pl);
-      if (r && r !== placeSaid) { placeSaid = r; cue.textContent = r.name + "\n" + r.line; cueUntil = s.t + 6; }
-      else if (!r && placeSaid && len(sub(pl, placeSaid.at)) > 10) placeSaid = null;
+    if ((at.placeAt || at.nameAt) && s.t > cueUntil && !s.boom && s.mode !== "intro" && !placing) {   // (a thing with a name, come to low and close — a world's placeAt says which, if any: its name and a line about it, said once, and again only after the ship has been well away. Mars's rovers: see /planets-rovers.js)
+      // (…or one of a world's great formations, come over, low or from its orbit: see /planets-ground.js, PLACES. Those
+      // come quickly from an orbit: one is said no sooner than NAME_GAP seconds after the last has gone; and it is
+      // forgotten, to be said again another time, only when the ship is ten units clear of its edge.)
+      const pl = into(at, d), made = at.placeAt && at.placeAt(pl), r = made || (at.nameAt && at.nameAt(pl));
+      if (r && r !== placeSaid && (made || s.t > nameAfter)) { placeSaid = r; cue.textContent = r.name + "\n" + r.line; cueUntil = s.t + 6; if (!made) nameAfter = cueUntil + NAME_GAP; }
+      else if (!r && placeSaid && (placeSaid.far ? len(sub(pl.map(x => x * len(placeSaid.at) / len(pl)), placeSaid.at)) - placeSaid.far : len(sub(pl, placeSaid.at))) > 10) placeSaid = null;
     }
     // Out of the air, its orbit: its speed across the sky against the speed that holds a circle at this height, and
     // (Beside a moon too small to pull the ship is not in its gravity but alongside it: the words on coming to it say so,
@@ -8057,7 +8061,24 @@ if (/[?&]at=sun\b/.test(location.search)) {
 // …and ?at=jezero, ?at=gale: on Mars, standing beside the rover that is there (see /planets-rovers.js), in its
 // daylight (the sun 32 degrees up), facing it — once Mars's heights have come.
 const AT_ROVER = (/[?&]at=(jezero|gale)\b/.exec(location.search) || [])[1];
-const AT_PLANET = AT_ROVER ? "mars" : (/[?&]at=(mercury|venus|mars|phobos|deimos)\b/.exec(location.search) || [])[1];
+// …and ?at=olympus, ?at=rachmaninoff, ?at=messenger: standing at a named place of one of the other planets, what it is
+// named for ahead, the sun as high and on the side that shows it best (see /planets-ground.js: PLACES, which says
+// where) — once that planet's heights have come.
+const AT_PLACE = (/[?&]at=(olympus|rachmaninoff|messenger)\b/.exec(location.search) || [])[1], PLACE_ON = { olympus: "mars", rachmaninoff: "mercury", messenger: "mercury" };   // (which world each is on: known here, before that world's files have come)
+const AT_PLANET = AT_ROVER ? "mars" : AT_PLACE ? PLACE_ON[AT_PLACE] : (/[?&]at=(mercury|venus|mars|phobos|deimos)\b/.exec(location.search) || [])[1];
+function atPlace(b, tries){
+  const v = b.place(AT_PLACE);
+  if (v === undefined) { if ((tries || 0) < 400) setTimeout(() => atPlace(b, (tries || 0) + 1), 50); else placeMore = false; return; }   // (its heights have not come yet)
+  placeMore = false;
+  if (!v) return;
+  b.solid = true;                                      // (as atVent: its real ground from now)
+  const turn = len(b.spin), step = 2 * Math.PI / turn / 170, days = turn / Math.max(Math.abs(turn - b.rate), 1e-9);   // (days: how many of its turns one day of its sun takes — three, on Mercury)
+  let best = s.t, most = -9;                           // the sun as high over it as the place asks, climbing or sinking as it asks: the nearest such time ahead, within one day of its sun
+  for (let k = 0, was = -2; k < 180 * (days > 1.2 ? Math.min(days, 4) : 1); k++) { const t = s.t + k * step; b.move(t); const up = dot(norm(outof(b, v.at)), norm(sub(sun.pos, b.pos))), good = -Math.abs(up - v.sun) - ((up - was) * v.rise < 0 ? 0.5 : 0); was = up; if (k && good > most) { most = good; best = t; } }
+  s.t = best; setMoon(s.t);
+  const from = norm(outof(b, v.at)), to = outof(b, v.to), rel = from.map(x => x * (groundR(b, from) + REST + 0.002)), way = norm(sub(to, from.map(x => x * dot(to, from))));
+  put(add(b.pos, rel, 1), add(b.vel, cross(b.spin, rel), 1), way, from); s.stay = true;   // (standing, facing it: left there till a control is touched)
+}
 function atRover(b, tries){
   if (!b.rover || !b.terra) { if ((tries || 0) < 400) setTimeout(() => atRover(b, (tries || 0) + 1), 50); else placeMore = false; return; }   // (its file, or its heights, have not come yet)
   const v = b.rover(AT_ROVER);
@@ -8069,8 +8090,27 @@ function atRover(b, tries){
   for (let k = 0, was = -2; k < 180; k++) { const t = s.t + k * 2; b.move(t); const up = dot(norm(outof(b, v.at)), norm(sub(sun.pos, b.pos))), good = -Math.abs(up - want) - (up < was ? 0.5 : 0); was = up; if (k && good > most) { most = good; best = t; } }
   s.t = best; setMoon(s.t);
   const up = norm(outof(b, v.at)), toS = norm(sub(sun.pos, b.pos)), sunward = norm(add(toS, up, -dot(toS, up))), side = cross(up, sunward), rr = groundR(b, up);
-  let from = up, off = sunward, least = 9;             // a little way off it, round from the side the sun is on (so that it is seen lit, its shadow falling across the view): of a few such places, the one most nearly level with it
-  for (const a of [0.96, -0.96, 0.44, -0.44, 1.57, -1.57]) { const d = add(sunward.map(x => x * Math.cos(a)), side, Math.sin(a)), f = norm(add(up.map(x => x * rr), d, 0.33)), tall = Math.abs(groundR(b, f) - rr) + 0.004 * Math.abs(a); if (tall < least) { least = tall; from = f; off = d; } }
+  // A little way off it, round from the side the sun is on (so that it is seen lit, its shadow falling across the
+  // view). Of such places — as far off as that, a little nearer or further; every 15 degrees round, but not from
+  // behind it against the sun — the one whose own ground is most nearly level under the ship (a ship stood on a slope
+  // leans by that slope), that is most nearly level with the rover, from which no ground stands between the camera
+  // and the rover's mast, and from which the camera does not look steeply down on it. Where the ground round a rover
+  // is so broken that no place passes all of that, the most nearly level with the rover of six places a third of a
+  // unit off, as it was before these tests: the rover seen comes before a level ship.
+  let from = up, off = sunward, least = 9;
+  const foot = up.map(x => x * rr), mast = up.map(x => x * (rr + 0.06));
+  for (const D of [0.33, 0.40, 0.27, 0.48]) for (let k = -9; k <= 9; k++) {
+    const a = k * 0.2618, d = add(sunward.map(x => x * Math.cos(a)), side, Math.sin(a)), f = norm(add(foot, d, D)), g = groundR(b, f), e = cross(f, d), h = 0.03 / b.R;
+    const steep = Math.hypot(groundR(b, norm(add(f, d, h))) - g, groundR(b, norm(add(f, d, -h))) - g, groundR(b, norm(add(f, e, h))) - g, groundR(b, norm(add(f, e, -h))) - g) / 0.0424;
+    const nose = norm(sub(foot, f.map(x => x * dot(foot, f))));
+    let eye = add(add(f.map(x => x * (g + REST)), nose, -0.75), f, CAM_UP), hid = 9; { const ge = groundR(b, norm(eye)); if (len(eye) < ge + 0.02) eye = norm(eye).map(x => x * (ge + 0.02)); }
+    for (let k = 1; k < 40; k++) { const q = add(eye.map(x => x * (1 - k / 40)), mast, k / 40); hid = Math.min(hid, len(q) - groundR(b, norm(q))); }
+    const to = sub(mast, eye), down = -dot(to, norm(eye)) / len(to);   // (the sine of how far under the camera's own level the rover is)
+    if (steep > 0.12 || hid < 0.012 || down > 0.34) continue;
+    const fault = steep + 0.5 * Math.abs(g - rr) + 0.004 * Math.abs(a) + 0.1 * Math.abs(D - 0.33);
+    if (fault < least) { least = fault; from = f; off = d; }
+  }
+  if (least === 9) for (const a of [0.96, -0.96, 0.44, -0.44, 1.57, -1.57]) { const d = add(sunward.map(x => x * Math.cos(a)), side, Math.sin(a)), f = norm(add(foot, d, 0.33)), tall = Math.abs(groundR(b, f) - rr) + 0.004 * Math.abs(a); if (tall < least) { least = tall; from = f; off = d; } }
   const rel = from.map(x => x * (groundR(b, from) + REST + 0.002)), there = add(up.map(x => x * rr), cross(up, off), 0.07), way = norm(sub(there, from.map(x => x * dot(there, from))));   // (its nose a little to one side of it: the ship is not between the camera and its tracks)
   put(add(b.pos, rel, 1), add(b.vel, cross(b.spin, rel), 1), way, from); s.stay = true;   // (standing, facing it: left there till a control is touched)
 }
@@ -8110,9 +8150,10 @@ function atPlanet(again){
   const t = add(noon.map(v => v * Math.sin(A)), e, -Math.cos(A));
   put(add(b.pos, d, r), add(b.vel, t, Math.sqrt(b.mu / r)), t, d);
   if (b.wake) b.wake();
-  if (placing && ((AT_VENT && b.vent) || (AT_ROVER && !again))) placeMore = true;   // (the page's picture waits for that — see `placing`)
+  if (placing && ((AT_VENT && b.vent) || (AT_ROVER && !again) || (AT_PLACE && b.place))) placeMore = true;   // (the page's picture waits for that — see `placing`)
   if (AT_VENT && b.vent) atVent(b);                   // (…and again whenever the page begins again: it was taken once only, and anything that put the ship elsewhere afterwards undid it)
   if (AT_ROVER && !again) atRover(b);
+  if (AT_PLACE && b.place) atPlace(b);                // (as atVent: again whenever the page begins again)
   if (!again) { const was = onReset; onReset = () => { if (was) was(); atPlanet(true); }; }
 }
 // ?at=apollo11 (12, 14, 15, 16, 17): on the Moon, standing beside the lander that is there (see /moon-apollo.js), the
