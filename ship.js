@@ -303,6 +303,7 @@ function trailEase(raw, age, back, reach){   // raw: the gas, the nozzle first; 
   return { p, a };
 }
 let trailT = 0, trailLive = 0;
+let camNarrow = 1;                                    // by how much the camera stands further back on a narrow window (see dist), kept for the trail's fade
 
 // ── A small system ───────────────────────────────────────────────────────────
 // The planet is a globe; the moon is a smaller one that goes round it; the sun is a third, a long way off. Every
@@ -5588,7 +5589,8 @@ function step(dt){
   if (stillLoading() || placing) dt = 1e-6;          // (…or a link's picture is held — see `placing`: nothing moves under the veil, so the place opens as it was set)
   const W = innerWidth, H = innerHeight;
   deepFx = driveNow();                                   // (the autopilot's deep-space drive, as it is seen: see driveNow)
-  dist = (0.75 + 0.14 * s.boost + (deepFx ? deepFx.back : 0)) * Math.max(1, 0.80 / (W / H)) * lensK;   // narrow screens: stand further back so the wings fit (and under the deep-space drive, a little further; and out of the air, by as much as the lens is longer: see lensSet)
+  camNarrow = Math.max(1, 0.80 / (W / H));
+  dist = (0.75 + 0.14 * s.boost + (deepFx ? deepFx.back : 0)) * camNarrow * lensK;   // narrow screens: stand further back so the wings fit (and under the deep-space drive, a little further; and out of the air, by as much as the lens is longer: see lensSet)
   const t0 = s.t;
   if (s.boom) {
     // Destroyed: nothing is flown. The wreck's place stays with the world it struck; the camera holds on it; and
@@ -7046,12 +7048,18 @@ function draw(){
   // that it neither flips nor twists where the trail is seen end on (as it is, from behind a turning ship).
   if (trailLive > 2 && s.drop < 0.02 && !s.boom) {
     let n = 0;
+    // (A trail is gone before it reaches the camera: it fades by its depth, from the ship back. On a narrow window
+    // the camera stands further back, by camNarrow (see dist), and the fade is measured over the stretch a wide
+    // window would show, set back by what the narrow one adds: so a phone held upright draws the same length of
+    // trail as a desk, not twice it; and its last point is taken as far short of the camera as there, so the
+    // ribbon is the desk's ribbon, set back. On a wide window, camNarrow 1, trailBack is 0: the old arithmetic.)
+    const trailShip = pos[2] / camNarrow, trailBack = pos[2] - trailShip;
     const frac = clamp(trailT / TRAIL_DT, 0, 1), lerpAt = (arr, a) => { const i = Math.min(Math.floor(a), TRAIL_N - 2); return arr[i] + (arr[i + 1] - arr[i]) * (a - i); };
     for (let e = 0; e < 2; e++) {
       const raw = [], side = [], alpha = [], heat = [];
       for (let i = 0; i < trailLive; i++) {
         const q = toLocal(camView, [trailPts[e][3 * i] - camPos[0], trailPts[e][3 * i + 1] - camPos[1], trailPts[e][3 * i + 2] - camPos[2]]);
-        if (q[2] < 0.10) break;                                                    // the trail ends before it reaches the camera
+        if (q[2] < 0.10 + trailBack) break;                                                    // the trail ends before it reaches the camera
         raw.push(q);
       }
       if (raw.length < 3) continue;
@@ -7079,7 +7087,7 @@ function draw(){
         }
         prev = pr;
         side.push([pr[0] * w, pr[1] * w, pr[2] * w]);
-        alpha.push((0.16 * lerpAt(trailAir, a) + 0.50 * hot + 0.30 * drv) * (1 - Math.min(drv, 1) * (1 - sstep(0.2, 2.2, a))) * Math.pow(Math.max(1 - a / last, 0), 1.2) * sstep(0.25, 0.80 * pos[2], c[i][2]));   // gone before it reaches the camera
+        alpha.push((0.16 * lerpAt(trailAir, a) + 0.50 * hot + 0.30 * drv) * (1 - Math.min(drv, 1) * (1 - sstep(0.2, 2.2, a))) * Math.pow(Math.max(1 - a / last, 0), 1.2) * sstep(0.25 + trailBack, 0.80 * trailShip + trailBack, c[i][2]));   // gone before it reaches the camera
         heat.push(hot + drv);                            // (hot is never more than 1: what is over is the drive's)
       }
       const put = (p, a, h) => { if (n + 10 > ribbon.length) return; const x = Math.max(h - 1, 0); h = Math.min(h, 1); ribbon.set([p[0], p[1], p[2], 0, 0, 0, 1.0, 0.86 - 0.22 * h + 0.10 * x, 0.72 - 0.38 * h + 0.16 * x, a], n); n += 10; };   // cool vapour; hot exhaust glows orange; the drive's, paler
