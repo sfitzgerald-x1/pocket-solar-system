@@ -4160,6 +4160,64 @@ const camW = new Float32Array(9);                   // the camera's axes in the 
 let lightUp = [0, 1, 0], nearPlane = NEAR, farPlane = 600;
 
 // Put the ship where the page finds it: high over the cloud tops on its route, diving at them.
+// THE ENGINES' KEY, AND GENTLE. At a desk SPACE TURNS THE MAIN ENGINES ON AND OFF: one press lights them and they
+// stay lit; the next cuts them. (It is the engines' lock, set by one press where it used to take two.) L changes
+// that to HOLD SPACE TO BURN, as it was, with its two quick taps to lock; and back. The choice is kept from one
+// visit to the next. By touch nothing
+// of that: a finger is the engines.
+// G IS GENTLE: the engines at a share of their thrust (GENTLE), for flying slowly and low; G again, and they are
+// whole. As F is the boost: and the two are never lit together (the boost lit puts gentle out; G with the boost lit
+// cuts the boost). A standing ship is never gentle, so that a take-off is always a take-off; nor one that has just
+// been put somewhere or begun again. G flies nothing by itself and takes the ship from nothing. BY TOUCH it is a
+// button of the row, GENTLE, lit while it is on; a held finger then burns at that share. A tap on it is not a
+// finger flying the ship, and a second finger may tap it while the first flies.
+// A ship taken from the game's own flight in a world's air (the page's opening, the cruise, a ship left alone) by a
+// flying control is taken WITH ITS ENGINES STILL ON, AND GENTLE, as the game was flying it (START_GENTLE): what the
+// engines were asked for is eased to the gentle share over HAND_EASE seconds, so that nothing leaps under the hand.
+// What cuts a lit engine: Space, the brake, B, C, the autopilot, coming down onto a world, and whatever puts the
+// ship somewhere. Not the boost, and not the mouse.
+let spaceHold = (() => { try { return localStorage.getItem("pocket-solar-system-space") === "hold"; } catch (e) { return false; } })();
+const GENTLE = 0.5, START_GENTLE = true, HAND_EASE = 1;   // gentle: that share of the engines' thrust; whether a ship taken from the game's flight is taken gentle; and over how long (s) its engines come from what the game was asking to what the pilot has
+let gentle = false, engAvg = 0, engLit = false, engSeen = -1e9, handT = -1e9, handFrom = 0;   // (handT, handFrom: when the ship was last taken from the game's flight, and the thrust it had then)
+const engShare = () => { const to = gentle ? GENTLE : 1, k = (s.t - handT) / HAND_EASE; return k >= 0 && k < 1 ? handFrom + (to - handFrom) * k : to; };   // the share of the engines' thrust a lit engine burns at
+const spaceLow = () => spaceGame() && !(s.rising && Math.abs(s.t - s.rising.seen) < 0.25);   // (the game is flying the ship forward, low in a world's air: past the lift it takes off with)
+const spaceToggles = () => !spaceHold && !touchy;
+const spaceGame = () => !s.on && (s.mode === "auto" || s.mode === "cruise" || s.mode === "away") && FLIES(AW) && s.fair > 0;   // (the game is flying the ship, in a world's air)
+function gentleKey(){                                   // G, its cue and its chip
+  if (s.on || s.boom || s.mode === "intro") return;
+  gentle = !gentle; if (gentle && s.warp) s.warp = false;   // (with the boost lit: the boost is cut)
+  dialAt = -1;
+}
+// What is shown of the engines while the game flies the ship: whether they are lit, from the thrust asked over the
+// last three seconds or so, and not changed more than once in two seconds: so that a law that touches its engines
+// for a moment does not blink the cue.
+function engSee(h){
+  if (s.mode === "manual" || s.mode === "intro") { engAvg = Math.max(s.thr, 0); engLit = s.thr > 0.05; engSeen = -1e9; return; }
+  engAvg += (clamp(s.thr, 0, 1) - engAvg) * Math.min(1, h / 3);
+  const lit = engAvg > (engLit ? 0.02 : 0.06);
+  if (lit !== engLit && Math.abs(s.t - engSeen) > 2) { engLit = lit; engSeen = s.t; }
+}
+// Space, where it turns the engines on and off (shift: with the brake's key). With them off, or in the game's
+// keeping, it lights them, and takes the ship as any flying key does; with them on, it cuts them.
+function spacePress(shift){
+  if (s.keys.back || shift) return;                      // (not with the brake held)
+  const game = spaceGame();
+  if (s.lock && !game) { s.lock = false; dialAt = -1; return; }
+  if (s.cruise) setCruise(false);
+  if (game) { gentle = START_GENTLE; handT = s.t; handFrom = clamp(s.thr, 0, 1); }
+  s.lock = true; s.touched = true; s.pilot = null; s.held = false; s.land = null; s.arrived = null; s.away = false; s.idle = 0;
+  used.fwd++; engTried = true; dialAt = -1;
+}
+const SPACE_SAYS = () => spaceHold ? "hold SPACE for the engines   \u00b7   press it twice quickly to lock them on   \u00b7   L: on and off instead" : "SPACE turns the engines on and off   \u00b7   L: hold to burn instead";
+const SPACE_TIP = () => spaceHold ? "Hold SPACE for the engines; press it twice quickly to lock them on" : "SPACE: the engines, on and off";
+function spaceKey(){                                    // L: Space turns them on and off, or is held to burn. Not a flying key: it takes the ship from nothing
+  if (touchy) return;
+  spaceHold = !spaceHold; try { localStorage.setItem("pocket-solar-system-space", spaceHold ? "hold" : "toggle"); } catch (e) {}
+  if (spaceHold) { if (s.lock && !s.keys.fwd) s.lock = false; }   // (held to burn, and nothing is holding it: they stop)
+  else if (s.keys.fwd) { s.keys.fwd = false; s.lock = true; }     // (on and off, with the key down: they are on, and stay so when it is let go)
+  engChip.title = SPACE_TIP(); dialAt = -1;
+  if (s.mode !== "intro" && !s.boom) { cue.textContent = spaceHold ? "SPACE: HOLD TO BURN" : "SPACE: ON AND OFF"; cueUntil = s.t + 3; }
+}
 function reset(){
   dipHeld = dipAt(LOW + DIP_EYE);                     // (the dip of the low flight the dive ends in: see dipMost)
   const dusk0 = duskAt(dipHeld);
@@ -4171,7 +4229,7 @@ function reset(){
   s.ax = [right, cross(nose, right), nose]; s.rate = [0, 0, 0];
   s.mode = "intro"; s.pilot = null; s.drive = 1; s.held = false; s.drop = 0.62; s.touched = false; s.thr = 0; s.on = null; s.barrel = null; s.rolled = 0;
   s.hold = null; s.holdA = 0; s.free = false; s.pitched = false; s.arrived = null;
-  s.warp = false; s.warpCut = null; s.target = null; s.lock = false; s.idle = 0; s.away = false; s.cruise = false; s.stay = false; s.land = null; s.lit = 1; s.parked = 0; s.aloft = 0; s.seenTop = -9; s.boom = null; s.onN = null; s.splash = -9; s.caution = 0; s.mute = Object.keys(s.keys || {}).some(q => s.keys[q]) ? Object.assign({}, s.keys) : null; s.ptr = null; s.stick = null; s.acc = 0; trailLive = 0;   // (mute: the keys that are down as it is put here — held through a wreck, say: they mean nothing until they have been let go. See pilot())
+  gentle = false; handT = -1e9; s.warp = false; s.warpCut = null; s.target = null; s.lock = false; s.idle = 0; s.away = false; s.cruise = false; s.stay = false; s.land = null; s.lit = 1; s.parked = 0; s.aloft = 0; s.seenTop = -9; s.boom = null; s.onN = null; s.splash = -9; s.caution = 0; s.mute = Object.keys(s.keys || {}).some(q => s.keys[q]) ? Object.assign({}, s.keys) : null; s.ptr = null; s.stick = null; s.acc = 0; trailLive = 0;   // (mute: the keys that are down as it is put here — held through a wreck, say: they mean nothing until they have been let go. See pilot())
   gravity(s.pos, s.g);
   airNow(); s.v = 1.5 * CRUISE;
   camAx = [right, p, fwd];
@@ -4755,7 +4813,7 @@ const DRIVE_LOW = 3;                                 // under this height over a
 const CARRY_BANK = 32 * 0.0174532925, CARRY_NOSE = [12, 8, 0].map(d => d * 0.0174532925);   // how far a bank key banks a ship its lift engines are carrying; and how far a pitch key raises its nose, lowers it while they carry it, and lowers it once they have let it go
 const TOUCH2 = true;   // (flying by touch with few buttons — see where a held touch is read, in pilot — is the game by touch. The pad of buttons a touch screen had before is not reached any more: what is still written for it, wherever TOUCH2 is asked, waits to be taken out)
 const DRIVE_SAYS = "BOOST";            // the word a pilot reads for the hand's drive, wherever it is said: the chip, the cue by touch, the readout while it burns, and where it is refused
-const TOUCH_BTN = { cruise: true, lamps: true, brake: false, land: true };   // the buttons that way of flying keeps: CRUISE; LIGHTS, where the lamps are offered; BRAKE, out of the air (without it a thumb slows the ship there by turning it round, its engines lit by the hold, or by the autopilot)
+const TOUCH_BTN = { cruise: true, lamps: true, brake: false, land: true, gentle: true };   // the buttons that way of flying keeps: CRUISE; LIGHTS, where the lamps are offered; BRAKE, out of the air (without it a thumb slows the ship there by turning it round, its engines lit by the hold, or by the autopilot)
 const bankNow = () => { const u = norm(sub(s.pos, refOf(s.pos).pos)); return Math.atan2(-dot(s.ax[0], u), dot(s.ax[1], u)); };
 const noseLevel = () => 1 - sstep(0.7, 0.95, Math.abs(dot(s.ax[2], norm(sub(s.pos, refOf(s.pos).pos)))));   // (1 with its nose near level, 0 with it straight up or down, where banking means nothing)
 function pilot(dt){
@@ -4769,7 +4827,8 @@ function pilot(dt){
     let any = false; for (const q in s.mute) { if (s.mute[q] && k[q]) any = true; else delete s.mute[q]; }
     if (any) { k = Object.assign({}, k); for (const q in s.mute) k[q] = false; } else s.mute = null;
   }
-  want[0] = 0; want[1] = k.up ? 1 : 0; want[2] = (k.fwd || s.lock ? 1 : 0) - (k.back ? 1 : 0);
+  if (s.on || s.warp) gentle = false;                   // (standing, and under the boost: never gentle)
+  want[0] = 0; want[1] = k.up ? 1 : 0; want[2] = (k.fwd || s.lock ? engShare() : 0) - (k.back ? 1 : 0);
   turn[0] = (k.pu ? 1 : 0) - (k.pd ? 1 : 0); turn[1] = (k.yr ? 1 : 0) - (k.yl ? 1 : 0); turn[2] = (k.rr ? 1 : 0) - (k.rl ? 1 : 0);
   // By touch, a phone held sideways: the left thumb's stick (see the sky's pointerdown). ?stick=keys: it is the arrow
   // keys under a thumb and nothing else — up and down the pitch keys, left and right the bank keys, each as far on as
@@ -4792,7 +4851,7 @@ function pilot(dt){
     const ex = ease(clamp((s.ptr.x - mx) / r, -1, 1)), inAir = airy(s.fair);
     // In air it turns as a plane does: it banks toward the pointer, and its lift carries it round (with a little
     // rudder to help); out of the air there is nothing to bank against, and it simply swings its nose that way.
-    turn[0] += ease(clamp((my - s.ptr.y) / r, -1, 1)); turn[1] += ex * (1 - 0.65 * inAir); want[2] = Math.max(want[2], 1);
+    turn[0] += ease(clamp((my - s.ptr.y) / r, -1, 1)); turn[1] += ex * (1 - 0.65 * inAir); want[2] = Math.max(want[2], touchy && gentle ? GENTLE : 1);   // (a finger held: the engines, gentle if that is chosen. The mouse: whole, as it was)
     if (inAir > 0 && !turn[2]) turn[2] = clamp(((TOUCH2 && s.carried ? clamp(1.25 * ex, -CARRY_BANK, CARRY_BANK) : 1.25 * ex) - bankNow()) * 2.5, -1, 1) * inAir * noseLevel();   // (few buttons, and its lift engines carrying it: no further over than a bank key takes it there)
   }
   let hands = want[1] || k.fwd || k.back || turn[0] || turn[1] || turn[2] || s.barrel;   // (the engines' lock is not a hand on the ship)
@@ -4820,7 +4879,7 @@ function pilot(dt){
     const dp = s.stick && s.stick.dbl ? s.stick : s.ptr && s.ptr.dbl ? s.ptr : null;
     if (dp && !dp.lit && now - dp.t0 > 200 && !s.pilot) { dp.lit = true; if (!s.warp) { warpKey(); s.warpHeld = s.warp; if (s.warp) used.dbl++; } }
     if (s.warpHeld && !(dp && dp.lit)) { if (s.warp) warpKey(); s.warpHeld = false; }
-    if (held(s.stick)) want[2] = Math.max(want[2], 1);
+    if (held(s.stick)) want[2] = Math.max(want[2], gentle ? GENTLE : 1);
     if (touch || held(dp)) hands = true;
     if (touch && !k.up && FLIES(AW) && AW !== sun && (s.on ? s.on === AW : refOf(s.pos) === AW)) {
       if (s.rising && s.rising.at) s.rising = null;      // (it is up: the finger's from here)
@@ -4893,6 +4952,7 @@ function pilot(dt){
   }
   // The ship is the visitor's from the first touch of a flying control, and for good: after that nothing flies it
   // but their hands — and the autopilot, while they have it engaged, which any flying control takes it back from.
+  if (hands && !k.back && spaceToggles() && spaceGame()) { s.lock = true; gentle = START_GENTLE; engTried = true; handT = s.t; handFrom = clamp(s.thr, 0, 1); if (want[2] === 0) want[2] = handFrom; }   // (taken from the game's flight in a world's air: its engines are left on. Not by the brake)
   if (hands && s.mode !== "intro") { s.touched = true; s.pilot = null; s.held = false; s.idle = 0; s.arrived = null; if (s.cruise) setCruise(false); }
   // Left alone: with no control touched for AWAY seconds, in the planet's air or standing on the planet, the ship
   // flies itself again — off the ground if it is on it, and back to the low flight the page opens with. Never out
@@ -5109,6 +5169,7 @@ function tick(h){
   // (Under a hand the main engines take half a second to come up to full, so that a tap is a touch of speed.)
   const T = s.push;
   s.thr = s.mode === "manual" ? s.thr + clamp(want[2] - s.thr, -h / 0.12, h / 0.5) : want[2];
+  engSee(h);
   const breath0 = s.mode === "pilot" ? s.drive : s.mode === "cruise" || s.land ? 1 : breathAt(s.fair, sp0 / flyOf(AW).v), breath = s.mode === "manual" && s.drive > 1 && !(s.warpNear && s.thr > 0) ? breath0 + (s.drive - breath0) * Math.min((s.drive - 1) / (WARP - 1), 1) : breath0;   /* (under a hand that has lit the drive: the drive's push, in place of a hand's quarter) */   // (flown for the visitor, its engines run on their reserve: their whole push anywhere — and, on the autopilot's way far from every world, more: see FAR_DRIVE)
   const hk = s.mode === "manual" ? handAt(p) : 1;   // (under a hand, at a flying world: see handAt)
   let ease1 = 1;
@@ -5452,6 +5513,7 @@ function step(dt){
   }
   for (let i = 0; i < 3; i++) s.lag[i] = (s.lag[i] + 0.7 * swing[i]) * Math.exp(-dt * 1.6);
   s.shipAx = s.rolled ? [spin(A[0], A[2].map(v => v * -s.rolled)), spin(A[1], A[2].map(v => v * -s.rolled)), A[2]] : A;
+  lampTend();
   lampGlow = clamp(lampGlow + (s.lamps ? dt / 0.4 : -dt / 0.2), 0, 1);   // (the lamps: 0.4 s coming up, 0.2 going out)
   // The ship's wash, for what grows under it: where it is now, and where it was a moment ago, fading.
   if (s.t - wakeAt[1] > 0.15) { wake.copyWithin(4, 0, 28); wakeAt.copyWithin(1, 0, 7); wakeBlow.copyWithin(1, 0, 7); }
@@ -5589,7 +5651,7 @@ function step(dt){
   for (const b of PLANETS) hNear = Math.min(hNear, len(sub(b.pos, camPos)) - b.R);   // (by one of the other planets, that planet's ground)
   nearPlane = clamp(NEAR + 0.05 * (hNear - 3), NEAR, 0.3);
   farPlane = Math.max(cl + PLANET_R + 20, len(toMoon) + MOON_R + 20, len(sub(sun.pos, camPos)) + 2.5 * sun.R);
-  readout();
+  readout(); hudDraw();
   if (!catching) tendLand(tendChart(s.t < 0.5 ? 8000 : 20000) || (s.t < 0.05 && !placing));   // (the first frame has the page's own work to do — but under a link's veil the clock stands still, and its ground is built all the same)
   if (!catching) { tendMoon(len(toMoon), s.t < 0.5); tendFine(tendLand.rich); }
   if (!apolloAsked && real === 1 && !catching && (len(toMoon) < MOON_R + 120 || AT_APOLLO)) { apolloAsked = true; fetchScript(SCRIPT_DIR + "moon-apollo.js").then(() => { if (window.moonApollo) window.moonApollo({ moon, kit: moonKit }); }).catch(() => {}); }   // (the Apollo landers: sent for the first time the ship comes near the real Moon — see moonKit)
@@ -5842,8 +5904,32 @@ function lampsNow(){
 // light again, so that it does not come and go along the line of dusk. And it stays for as long as they are on,
 // wherever the ship is: by day it is the one sign that they are, and on a touch screen the only way to put them out.
 let lampAsk = false, lampAskAt = -9;
+// THE LAMPS LIGHT THEMSELVES where they can do anything: the ship in the dark (by lampSun, as the button has it,
+// with the same two thresholds so that they do not come and go along the line of dusk), over a world with ground
+// in their reach, and low: standing, or in that world's flying air. Not in orbit, not between the worlds. They go
+// out again as the ship leaves that, if it was the game that lit them. Z IS THE PILOT'S: Z while they are lit puts
+// them out, and the game does not light them again that night; back in daylight that is forgotten. Z while they
+// are out lights them by hand, and those stay until Z, by day as by night. They are a light only: nothing of the
+// flight is changed by them. (lampBy: who lit them, "game" or "hand"; lampOut: put out by hand, this night;
+// lampWas: as the game last left them, so that a hand's change, by the key or the button, is known for one.)
+let lampDark = false, lampZone = false, lampBy = "", lampOut = false, lampSeen = -9, lampWas = false;
+function lampTend(){
+  if (s.lamps !== lampWas) { lampWas = s.lamps; lampBy = s.lamps ? "hand" : ""; lampOut = !s.lamps && lampZone; }
+  if (Math.abs(s.t - lampSeen) < 0.25) return;
+  lampSeen = s.t;
+  const at = sphereOf(s.pos), near = !!at && at !== sun && !s.boom;
+  const dark = near && lampSun() < (lampDark ? 0.30 : 0.05);
+  if (dark !== lampDark) { lampDark = dark; if (!dark && near) lampOut = false; }
+  let zone = false;
+  if (dark) { const rel = sub(s.pos, at.pos); zone = len(rel) - groundR(at, rel) < 30 && (!!s.on || s.fair > (lampZone ? 0 : 0.03)); }
+  if (zone === lampZone) return;
+  lampZone = zone;
+  if (zone) { if (!s.lamps && !lampOut) { s.lamps = lampWas = true; lampBy = "game"; } }
+  else if (s.lamps && lampBy === "game") { s.lamps = lampWas = false; lampBy = ""; }
+}
 function lampOffer(at){
   if (s.lamps) return true;
+  if (!touchy) return lampZone;           // (at a desk: where they are lit, or would be but for Z)
   if (Math.abs(s.t - lampAskAt) > 0.25) {
     lampAskAt = s.t;
     if (!at || at === sun) lampAsk = false;
@@ -7062,6 +7148,7 @@ function engage(){
   if (s.mode === "intro") return;
   if (!s.target) lock(refOf(s.pos) === planet ? moon : planet);
   s.touched = true;
+  if (spaceToggles() && s.lock) { s.lock = false; dialAt = -1; }   // (engines turned on by Space: the autopilot has its own, and cuts them)
   if (s.pilot === s.target) { s.pilot = null; s.held = false; return; }   // Enter again: hand it back
   s.pilot = s.target; s.held = false; s.barrel = null; s.arrived = null; if (s.cruise) setCruise(false);
 }
@@ -7087,7 +7174,7 @@ const lastTap = { rl: -1e9, rr: -1e9 };            // when each roll key last we
 const keyOf = e => KEYS[e.key.length === 1 ? e.key.toLowerCase() : e.key];
 const used = { fwd: 0, steer: 0, pitch: 0, up: 0, back: 0, lock: 0, engLock: 0, warp: 0, dbl: 0 };   // how often each thing has been done: a key is suggested only until it has been used
 let fwdSince = 0;                                    // since when the engines' key has been held down
-const note = k => { if (k === "fwd") { used.fwd++; fwdSince = performance.now(); } else if (k === "rl" || k === "rr" || k === "yl" || k === "yr") used.steer++; else if (k === "pu" || k === "pd") { used.pitch++; used.steer++; } else if (k === "up") used.up++; else if (k === "back") used.back++; };
+const note = k => { if (engOff === 0 && fromOpening && k !== "fwd") dialAt = -1;   /* (the first key after the opening: the prompt line is brought up to date at once, not at the readout's next beat) */ if (k === "fwd") { used.fwd++; fwdSince = performance.now(); if (engOff === 1) dialAt = -1; } else if (k === "rl" || k === "rr" || k === "yl" || k === "yr") used.steer++; else if (k === "pu" || k === "pd") { used.pitch++; used.steer++; } else if (k === "up") used.up++; else if (k === "back") used.back++; };
 let woke = 0;                                         // when a key, a button or the pointer was last touched (the cruise's quiet screen comes back at that)
 let watching = /[?&](?:eclipse|transit|volcano)=/.test(location.search);   // the page was opened to watch something (an eclipse, a transit, a volcano), and no control has been touched yet
 const stir = () => { s.idle = 0; s.away = false; s.stay = false; watching = false; woke = performance.now(); };
@@ -7114,7 +7201,7 @@ function warpKey(){
   if (bar) { cue.textContent = DRIVE_SAYS + " IS NOT FOR BESIDE " + bar.the; cueUntil = s.t + 4; return; }
   if (s.cruise) setCruise(false);                    // (F takes the ship, as any flying key does)
   s.pilot = null; s.held = false; s.arrived = null; s.stay = false; s.land = null;
-  s.warp = true; s.touched = true; s.idle = 0; s.away = false; used.warp++; dialAt = -1;
+  s.warp = true; gentle = false; s.touched = true; s.idle = 0; s.away = false; used.warp++; dialAt = -1;
 }
 planet.warp = () => { warpKey(); return s.warp; }; planet.warpOut = warpOut; planet.WARP = WARP;   // (for tests)
 // C: cruise on, or off. V: while it cruises, the other view of it.
@@ -7132,12 +7219,16 @@ addEventListener("keydown", e => {
   if (shut[key]) { if (e.repeat) return; delete shut[key]; }   // (the key that closed the card, still held: nothing; pressed afresh it is itself again)
   if (!e.repeat && !e.metaKey && !e.ctrlKey && !e.altKey && (e.key === "h" || e.key === "H" || e.key === "?")) { if (e.key === "?") backNot(); helpShow(!helpOn); return; }   // (it opens the card, or closes it, and does nothing else)
   if (helpOn) { if (e.key === "Shift") { shut[key] = true; return; } if (e.key === "Control" || e.key === "Alt" || e.key === "Meta" || e.metaKey || e.ctrlKey || e.altKey) return; if (!e.repeat) { helpShow(false); shut[key] = true; } return; }   // (any other key closes it, and is used up in doing so; Shift and the browser's own keys close nothing)
-  if (!e.repeat && (e.key === "z" || e.key === "Z" || e.key === "l" || e.key === "L") && !e.metaKey && !e.ctrlKey && !e.altKey) { s.lamps = !s.lamps; return; }   // (the lamps: a light, not a flying key — it takes the ship from nothing)
+  if (!e.repeat && (e.key === "z" || e.key === "Z") && !e.metaKey && !e.ctrlKey && !e.altKey) { s.lamps = !s.lamps; return; }   // (the lamps: a light, not a flying key — it takes the ship from nothing)
+  if ((e.key === "l" || e.key === "L") && !e.metaKey && !e.ctrlKey && !e.altKey) { if (!e.repeat) spaceKey(); return; }   // (L: Space on and off, or held to burn. See spaceKey)
+  if ((e.key === "g" || e.key === "G") && !e.metaKey && !e.ctrlKey && !e.altKey) { if (!e.repeat) gentleKey(); return; }   // (G: gentle, on and off. See gentleKey)
   if (!e.repeat && (e.key === "b" || e.key === "B") && !e.metaKey && !e.ctrlKey && !e.altKey) { stir(); landKey(); return; }   // (B: set the ship down — see landFly)
+  if (!e.repeat && !e.metaKey && !e.ctrlKey && !e.altKey && e.key.toLowerCase() === HUD_KEY) { hudKey(); return; }   // (the head-up box, hidden or shown: see hudKey. Not a flying key)
   const k = keyOf(e);
   if (!k || e.metaKey || e.ctrlKey || e.altKey) return;
   if (k === "back") { if (backWait) return; if (!e.repeat && !s.keys.back) { if (s.cruise || s.pilot || s.land || s.away || s.stay || s.mode !== "manual") { backWait = performance.now(); return; } backWas = { t: performance.now(), lock: s.lock }; } }   // (see above: is it the Shift of a "?")
   stir();
+  if (e.key === " " && spaceToggles()) { e.preventDefault(); if (!e.repeat && s.mode !== "intro" && !s.boom) { spaceTap = -1e9; spacePress(e.shiftKey); } return; }   // (Space turns the engines on and off: one press, once. The key is never "held": its own repeat, and a press under the title or in a wreck, set nothing)
   if (e.key === " " && !e.repeat && s.mode !== "intro" && !s.boom) {   // Space twice quickly: the main engines locked on; Space once lets them go
     e.preventDefault(); const now = performance.now();
     if (now - spaceTap < 320 && !spaceLetGo && !s.keys.back && !e.shiftKey) { spaceTap = -1e9; s.lock = true; used.engLock++; s.touched = true; s.pilot = null; s.held = false; dialAt = -1; return; }   // (twice quickly: the engines are locked on, and burn with the key let go. Not with the brake held, and not across a press of it — Space, Shift, Space is not a double tap: see below)
@@ -7420,12 +7511,18 @@ engChip.setAttribute("role", "button"); engChip.style.cssText = viewBtn.style.cs
 let engTried = false;
 engChip.addEventListener("pointerdown", e => {
   e.preventDefault(); e.stopPropagation(); try { engChip.setPointerCapture(e.pointerId); } catch (_) {}
+  if (spaceToggles()) { stir(); spacePress(false); return; }
   s.keys.fwd = true; stir(); note("fwd"); s.touched = true; s.pilot = null; s.held = false; if (s.cruise) setCruise(false);
 });
+const gentleChip = document.createElement("div");      // (G GENTLE, in the row: at a desk while the box is not drawn)
+gentleChip.setAttribute("role", "button"); gentleChip.style.cssText = viewBtn.style.cssText; gentleChip.style.display = "none"; gentleChip.textContent = "G  GENTLE"; gentleChip.title = "G: gentle, a lower thrust for flying slowly; G again for full"; gentleChip.look = "";
+gentleChip.addEventListener("pointerdown", e => { e.preventDefault(); e.stopPropagation(); gentleKey(); });
+gentleChip.addEventListener("contextmenu", e => e.preventDefault());
 for (const ev of ["pointerup", "pointercancel", "lostpointercapture"]) engChip.addEventListener(ev, () => { s.keys.fwd = false; });
 engChip.addEventListener("contextmenu", e => e.preventDefault());
-cruiseBar.append(engChip, warpChip, cruiseWord, cruiseBtn, viewBtn, lampBtn);
-engChip.title = "Hold SPACE for the engines; press it twice quickly to lock them on"; warpChip.title = "F: boost, four times the engines, the way up to space; F again cuts it"; cruiseBtn.title = "C: cruise. The ship flies low over the ground by itself; C again, or any flying key, takes it back"; viewBtn.title = "V: the cruise's other view"; lampBtn.title = "Z: the lights";
+const hudChip = document.createElement("div");   // (the head-up box's own chip: see hudKey)
+cruiseBar.append(hudChip, engChip, gentleChip, warpChip, cruiseWord, cruiseBtn, viewBtn, lampBtn);
+engChip.title = SPACE_TIP(); warpChip.title = "F: boost, four times the engines, the way up to space; F again cuts it"; cruiseBtn.title = "C: cruise. The ship flies low over the ground by itself; C again, or any flying key, takes it back"; viewBtn.title = "V: the cruise's other view"; lampBtn.title = "Z: the lights";
 document.body.appendChild(cruiseBar);
 let cruiseShown = "", quiet = false;
 let touchy = false, hintShown = -1, flown = 0, hintFoot = 0, padLocked = false;
@@ -7445,7 +7542,7 @@ function stickRing(){                                // the stick's ring, where 
   const k = s.stick;
   if (!!k !== ringOn) { ringOn = !!k; ringEl.style.display = k ? "block" : "none"; }
   if (k) { ringEl.style.transform = "translate(" + k.x0.toFixed(0) + "px," + k.y0.toFixed(0) + "px)"; ringDot.style.transform = "translate(" + (50 * k.x).toFixed(1) + "px," + (-50 * k.y).toFixed(1) + "px)"; }
-  const top = barFoot + (titleOn ? 70 : 8);           // (sideways the readout is at the top left, under the site's bar — and under the title while that is there)
+  const top = barFoot + (titleOn ? (barNamed ? (titleWait ? 40 : 8) : 70) : 8);           // (sideways the readout is at the top left, under the site's bar — and under the title while that is there)
   if (wide && dial.topAt !== top) { dial.topAt = top; dial.style.top = top + "px"; }
 }
 let gravOwed = null, grav0 = planet;
@@ -7460,6 +7557,7 @@ let gravOwed = null, grav0 = planet;
 // (And where they are of use the readout and the marks say their own: the brake when coming at the ground too fast,
 // T and the click on a world that can be locked, X and Enter on a locked one, C and V on the cruise's buttons.)
 let promptShown = null, holdSince = -1, spaceSince = -1, standSince = -1, leftGround = false;   // (leftGround: it has been off the ground in the visitor's hands since the page began)
+let engOff = 0, fromOpening = false;                 // the "engines off" prompt: 0 not yet, 1 up, 2 done with for this visit; and whether the ship, while nothing had been touched, was last seen flying in the opening's own keeping
 const promptFor = {};                                // how long each has been up, seconds
 // THE CARD OF THE CONTROLS, for whoever looks for them: at a desk H or ? opens it, and the last chip of the row; by
 // touch a ?. It opens only when asked for. Any key, a click or a tap closes it (a key then does what it does). The
@@ -7467,27 +7565,29 @@ const promptFor = {};                                // how long each has been u
 // chip draws the eye as the engines' does: a brighter edge, its brightness breathing slowly, nothing moving, and
 // steady for a visitor who has asked for less motion. ALL ITS WORDS ARE IN THIS ONE TABLE: a heading, then rows of a name and what to do; a row after `null` stands
 // apart, below the rest.
+const HUD_KEY = "u";                                // the key that hides the head-up box and shows it again (see hudKey)
 const CARD_SAYS = {
   keys: ["FLYING THE SHIP", [
-    ["FLY", "hold SPACE for the engines   \u00b7   press it twice quickly to lock them on"],
+    ["FLY", SPACE_SAYS],
     ["STEER", "the arrows or W A S D: left and right bank and turn, up and down climb and dive   \u00b7   Q E rudder"],
-    ["", "or hold the mouse button: the ship follows the pointer"],
+    ["GENTLE", "G: a lower thrust, for flying slowly; G again for full"],
     ["BOOST", "F: four times the engines, the way up to space; F again cuts it"],
-    ["", "or click, then press and hold: boost while held"],
     ["STOP", "SHIFT brakes   \u00b7   R lifts straight up and hovers"],
     ["GO", "click a world (or T) to lock on   \u00b7   ENTER: the autopilot flies you there   \u00b7   X matches its speed"],
     ["CRUISE", "C: it flies low over the ground by itself   \u00b7   V for the side view"],
     ["LIGHTS", "Z, at night"],
     ["LAND", "B: it sets the ship down gently, from anywhere in a world's air"],
+    ["HUD", HUD_KEY.toUpperCase() + ": hide it or show it"],
     null,
-    ["ROLLS", "a barrel roll: flick the mouse sideways while it is held, or double tap A or D (\u2190 or \u2192)"]], "H, ANY KEY OR A CLICK CLOSES THIS"],
+    ["ROLLS", "a barrel roll: flick the mouse sideways while it is held, or double tap A or D (\u2190 or \u2192)"],
+    ["MOUSE", "hold a click: the engines, steering to the pointer   \u00b7   hold a double click: boost"]], "H, ANY KEY OR A CLICK CLOSES THIS"],
   touch: ["FLYING THE SHIP", [
     ["FLY", "hold anywhere"],
     ["STEER", "slide the finger"],
     ["BOOST", "double tap and hold"],
     ["GO", "tap a world, then AUTOPILOT"],
     ["CRUISE", "it flies low by itself"],
-    ["LIGHTS", "at night"], ...(TOUCH_BTN.land ? [["LAND", "it sets the ship down, from anywhere in a world's air"]] : []),
+    ["LIGHTS", "at night"], ...(TOUCH_BTN.gentle ? [["GENTLE", "a lower thrust, for flying slowly; again for full"]] : []), ...(TOUCH_BTN.land ? [["LAND", "it sets the ship down, from anywhere in a world's air"]] : []),
     null,
     ["ROLLS", "flick finger sideways"]], "TAP TO CLOSE"],
 };
@@ -7505,7 +7605,7 @@ function helpShow(on){
   const grid = document.createElement("div"); grid.style.cssText = "display:grid;grid-template-columns:auto 1fr;column-gap:22px;row-gap:5px"; box.appendChild(grid);
   let apart = false;
   for (const row of rows) { if (!row) { apart = true; continue; }
-    const x = document.createElement("div"), y = document.createElement("div"); x.textContent = row[0]; x.style.cssText = "font-weight:700;color:#fff;letter-spacing:.14em"; y.textContent = row[1];
+    const x = document.createElement("div"), y = document.createElement("div"); x.textContent = row[0]; x.style.cssText = "font-weight:700;color:#fff;letter-spacing:.14em"; y.textContent = typeof row[1] === "function" ? row[1]() : row[1];
     if (apart) { x.style.marginTop = y.style.marginTop = "9px"; x.style.paddingTop = y.style.paddingTop = "9px"; x.style.borderTop = y.style.borderTop = "1px solid rgba(255,255,255,.22)"; apart = false; }
     grid.appendChild(x); grid.appendChild(y); }
   const f = document.createElement("div"); f.textContent = foot; f.style.cssText = "margin-top:14px;text-align:center;font-size:10px;letter-spacing:.2em;color:rgba(255,255,255,.55)"; box.appendChild(f);
@@ -7513,7 +7613,7 @@ function helpShow(on){
 }
 cardEl.addEventListener("pointerdown", e => { e.preventDefault(); e.stopPropagation(); helpShow(false); });
 const helpChip = document.createElement("div");      // at a desk: the last chip of the row
-helpChip.setAttribute("role", "button"); helpChip.style.cssText = viewBtn.style.cssText; helpChip.style.display = "none"; helpChip.textContent = "?  CONTROLS"; helpChip.title = "? or H: the controls";
+helpChip.setAttribute("role", "button"); helpChip.style.cssText = viewBtn.style.cssText; helpChip.style.display = "none"; helpChip.textContent = "H  CONTROLS"; helpChip.title = "H: the controls";
 helpChip.addEventListener("pointerdown", e => { e.preventDefault(); e.stopPropagation(); helpShow(!helpOn); });
 cruiseBar.appendChild(helpChip);
 // B  LAND: a chip that is in the row wherever B would set the ship down and nothing is flying it: anywhere in a
@@ -7535,13 +7635,132 @@ let landTap = null;                                  // the last tap on LAND: wh
 landBtn.addEventListener("pointerdown", e => { e.preventDefault(); e.stopPropagation(); stir(); landKey(); landTap = { t: performance.now(), x: e.clientX, y: e.clientY }; });
 landBtn.addEventListener("contextmenu", e => e.preventDefault());
 cruiseBar.appendChild(landBtn);
+// THE HEAD-UP BOX (a trial; at a desk, not by touch). In the middle of the picture, round the ship: four corner
+// brackets and nothing between them but the ship. Inside its left edge the ship's SPEED; inside its right its
+// ELEVATION, and under that figure, small, the world it is measured from. They are the foot's readout's own figures
+// by its own rules: the world is the one whose sphere the ship is in, the speed is against that world (through its
+// air, in its air), the elevation is over that world's ground (the sun's: over its surface). In no world's sphere
+// the readout gives no elevation and names no world, and nor does this.
+// In its foot, two cues, dim until they are so: SPACE ENGINES (burning, or locked on: then it says LOCKED) and F BOOST
+// (lit: F lights it and F cuts it). OVER EACH, A CUE FOR WHERE THE SHIP IS, shown only where its key will do what it
+// says, and nothing in its place where it will not: over the engines', R LIFT while the ship stands on a world (lit
+// while R is held, and while the game is lifting the ship off by itself, as the page's opening does: R is that), and
+// B LAND in the air wherever B sets it down (the row's own rule for its B LAND chip; lit while it is being set down);
+// over the boost's, C CRUISE wherever C will take the cruise (lit while it cruises). While the box is drawn the row's
+// own C CRUISE and B LAND chips are not, as with the other two. A cue can be clicked for its key, as the chips can:
+// a click on one is not the mouse held to fly.
+// THE TWO CUES ALSO SPEAK UP, ONCE EACH A VISIT. When a pilot's first act is to steer, which takes the ship from the
+// opening and stops its engines (see promptNow's "engoff"), the engines' cue reads ENGINES OFF · HOLD SPACE until the
+// engines are first asked for. And the first time the ship has been out of every world's air for a few seconds in the
+// pilot's own hands with the boost never yet lit, the boost's cue says what it is for, for twenty seconds at the most.
+// A cue that speaks up does so calmly: it is as it is when lit, with one soft pulse in a little over a second.
+// U HIDES THE BOX AND SHOWS IT AGAIN (HUD_KEY), and which it was is remembered from one visit to the next. Hidden, the
+// two cues are the chips in their row again, as they were without it. It is not a flying key: it takes the ship from nothing. The row at the foot
+// has a chip for it, first in the row: U HUD, lit while the box is shown and dim while it is hidden (HUD_CHIP_DIM:
+// false leaves the chip out while the box is hidden); a click on it is the key.
+// It is drawn in SVG over the picture and under every word, mark and button (they are a layer above it), in the
+// readout's own ink and type; nothing in it takes a pointer. A frame costs the page nothing (but one opacity while the
+// engines' cue speaks up, where Space is held to burn); its words are brought up to date five times a second, as the readout's are.
+const HUD_BODY_TOP = false, HUD_CHIP_DIM = true, HUD_FIGURES = false, HUD_BRACKETS = false, HUD_QUIET = 0, HUD_ENG_FIT = 0, HUD_NS = "http://www.w3.org/2000/svg", HUD_TYPE = "font:500 11px ui-monospace,SFMono-Regular,Menlo,monospace;letter-spacing:.12em;paint-order:stroke;stroke:rgba(0,0,0,.5);stroke-width:2.5px;stroke-linejoin:round";
+const hud = document.createElement("div");
+hud.setAttribute("aria-hidden", "true");
+hud.style.cssText = "position:fixed;left:50%;top:calc(50% - 8px);width:0;height:0;z-index:1;pointer-events:none;opacity:0;transition:opacity .8s";
+const hudSvg = inside => { const e = document.createElementNS(HUD_NS, "svg"); e.style.cssText = "position:absolute;overflow:visible;pointer-events:none"; (inside || hud).appendChild(e); return e; };
+const hudSize = (e, x, y, w, h) => { e.style.left = x.toFixed(1) + "px"; e.style.top = y.toFixed(1) + "px"; e.style.width = w.toFixed(1) + "px"; e.style.height = h.toFixed(1) + "px"; e.setAttribute("viewBox", [x, y, w, h].map(v => v.toFixed(1)).join(" ")); };
+const hudS = hudSvg();
+const hudNew = (tag, at, inside) => { const e = document.createElementNS(HUD_NS, tag); for (const k in at) e.setAttribute(k, at[k]); (inside || hudS).appendChild(e); return e; };
+const hudBox = hudNew("g", { fill: "none", "stroke-width": "1" });
+// (each line is drawn twice, a dark one under the light one, so that it reads over a bright sky as over space: no
+// shadow filter over the whole picture, which a slow machine pays for every frame)
+const hudPath = (inside, w, dash) => { const at = dash ? { "stroke-dasharray": dash } : {}, under = hudNew("path", Object.assign({ stroke: "rgba(0,0,0,.42)", "stroke-width": String(w + 2) }, at), inside), over = hudNew("path", Object.assign({ "stroke-width": String(w) }, at), inside); return d => { under.setAttribute("d", d); over.setAttribute("d", d); }; };
+const hudFrame = hudPath(hudBox, 1);
+const hudWord = (anchor, inside, faint) => hudNew("text", { "text-anchor": anchor, style: HUD_TYPE, opacity: faint ? ".62" : "1" }, inside || hudBox);
+const hudSpdL = hudWord("start", null, true), hudSpd = hudWord("start"), hudAltL = hudWord("end", null, true), hudAlt = hudWord("end"), hudBody = hudWord(HUD_BODY_TOP ? "middle" : "end", null, true);   // (hudBody: the world the elevation is over — under the figure; HUD_BODY_TOP: at the top of the box, in the middle)
+hudSpdL.textContent = "SPEED";
+// (there is room for it in a window of a desk's size; in a smaller one it is not drawn, and the two chips stay in their row)
+let hudHid = (() => { try { return localStorage.getItem("pocket-solar-system-hud") === "off"; } catch (e) { return false; } })();
+function hudKey(){ if (touchy) return; hudHid = !hudHid; try { localStorage.setItem("pocket-solar-system-hud", hudHid ? "off" : "on"); } catch (e) {} dialAt = -1; }
+const hudRoomy = () => !touchy && innerWidth >= 700 && innerHeight >= 480;
+hudChip.setAttribute("role", "button"); hudChip.style.cssText = viewBtn.style.cssText; hudChip.style.display = "none"; hudChip.textContent = HUD_KEY.toUpperCase() + "  HUD"; hudChip.title = HUD_KEY.toUpperCase() + ": the head-up box, hidden or shown"; hudChip.look = "";
+hudChip.addEventListener("pointerdown", e => { e.preventDefault(); e.stopPropagation(); hudKey(); });
+hudChip.addEventListener("contextmenu", e => e.preventDefault());
+const hudFits = () => !hudHid && !touchy && innerWidth >= 700 && innerHeight >= 480;
+const hudCue = (anchor, row) => { const sv = hudSvg(); sv.style.willChange = "opacity"; const g = hudNew("g", { fill: "none", "stroke-width": "1" }, sv), r = hudNew("rect", { rx: "3" }, g), w = hudWord(anchor, g); r.style.pointerEvents = "none"; r.style.cursor = "pointer"; return { sv, g, r, w, anchor, row, says: null, lit: null, hid: false }; };
+// TWO STACKS OF THREE, one each side of the ship, each cue in a place of its own and ALWAYS THERE: at the left
+// R LIFT, C CRUISE, B LAND; at the right F BOOST, SPACE ENGINE (and under it a third: see where it is made). Each is
+// lit while it is so and dim while it is not; its words do not change. (row: 0 the top.)
+const HUD_CW = n => 7.92 * n + 9;                      // a cue's width, by the letters of its words
+const hudLift = hudCue("start", 0), hudCru = hudCue("start", 1), hudLand = hudCue("start", 2);
+const hudBst = hudCue("end", 0), hudEng = hudCue("end", 1), hudGen = hudCue("end", 2), hudCues = [hudLift, hudCru, hudLand, hudBst, hudEng, hudGen];   /* (hudGen: G GENTLE, the third of the right stack, under the engines' cue) */
+const hudHide = (q, hid) => { if (hid !== q.hid) { q.hid = hid; q.sv.style.visibility = hid ? "hidden" : "visible"; } };
+// A click on a cue is its key (held, for the two that are held), and is nothing to the picture under it.
+const hudPress = (q, down, up) => { q.r.addEventListener("pointerdown", e => { e.preventDefault(); e.stopPropagation(); if (up) { try { q.r.setPointerCapture(e.pointerId); } catch (_) {} } stir(); down(e); }); if (up) for (const ev of ["pointerup", "pointercancel", "lostpointercapture"]) q.r.addEventListener(ev, () => up()); q.r.addEventListener("contextmenu", e => e.preventDefault()); };
+const hudTake = k => { s.keys[k] = true; note(k); s.touched = true; s.pilot = null; s.held = false; if (s.cruise) setCruise(false); };
+hudPress(hudEng, () => { if (spaceToggles()) spacePress(false); else { hud.burn = true; hudTake("fwd"); } }, () => { if (hud.burn) { hud.burn = false; s.keys.fwd = false; } });
+hudPress(hudGen, () => gentleKey());
+hudPress(hudBst, () => warpKey());
+hudPress(hudCru, () => cruiseKey());
+hudPress(hudLift, () => { hud.lifting = true; hudTake("up"); }, () => { if (hud.lifting) { hud.lifting = false; s.keys.up = false; } });
+hudPress(hudLand, e => { landKey(); landTap = { t: performance.now(), x: e.clientX, y: e.clientY }; });
+document.body.appendChild(hud);
+hud.on = false; hud.W = 0; hud.H = 0; hud.hw = 0; hud.hh = 0; hud.body = null; hud.ink = ""; hud.at = -1; hud.now = null; hud.stood = -9; hud.lifting = false; hud.eo = 0;
+if (!HUD_FIGURES) for (const e of [hudSpdL, hudSpd, hudAltL, hudAlt, hudBody]) e.style.display = "none";   // (the box without its figures: the foot's readout has them. HUD_FIGURES: with them)
+function hudLay(W, H){
+  const hw = clamp(0.17 * W, 120, 230), hh = Math.min(0.7 * hw, 0.2 * H), c = 14, f1 = v => v.toFixed(1);
+  hud.W = W; hud.H = H; hud.hw = hw; hud.hh = hh;
+  hudSize(hudS, -hw - 12, -hh - 12, 2 * hw + 24, 2 * hh + 48); for (const q of hudCues) hudSize(q.sv, -hw - 2, hh - 46, 2 * hw + 4, 70);
+  hudFrame(!HUD_BRACKETS ? "" : `M${f1(-hw)},${f1(-hh + c)}V${f1(-hh)}H${f1(-hw + c)}M${f1(hw - c)},${f1(-hh)}H${f1(hw)}V${f1(-hh + c)}M${f1(hw)},${f1(hh - c)}V${f1(hh)}H${f1(hw - c)}M${f1(-hw + c)},${f1(hh)}H${f1(-hw)}V${f1(hh - c)}`);
+  for (const [e, x, y] of [[hudSpdL, -hw + 9, -5], [hudSpd, -hw + 9, 12], [hudAltL, hw - 9, -5], [hudAlt, hw - 9, 12], HUD_BODY_TOP ? [hudBody, 0, -hh + 13] : [hudBody, hw - 9, 29]]) { e.setAttribute("x", f1(x)); e.setAttribute("y", f1(y)); }
+  for (const q of hudCues) q.says = null;
+}
+function hudSay(q, says, lit){
+  if (says !== q.says) { q.says = says; q.w.textContent = says; const fit = q === hudEng && HUD_ENG_FIT ? HUD_ENG_FIT : 0, w = fit ? fit + 9 : HUD_CW(says.length), up = 22 * (1 - q.row);   // (the stacks' upper two rows are where the two rows of cues were; the third is under them)
+    const x = q.anchor === "start" ? -hud.hw + 6 : hud.hw - 6 - w;
+    if (fit) { q.w.setAttribute("textLength", fit.toFixed(1)); q.w.setAttribute("lengthAdjust", "spacing"); }   // (HUD_ENG_FIT: the engines' words drawn that wide, their letters closer)
+    q.w.setAttribute("x", (q.anchor === "start" ? x + 5 : x + w - 4).toFixed(1)); q.w.setAttribute("y", (hud.hh - 10 - up).toFixed(1));
+    q.r.setAttribute("x", x.toFixed(1)); q.r.setAttribute("y", (hud.hh - 22 - up).toFixed(1)); q.r.setAttribute("width", w.toFixed(1)); q.r.setAttribute("height", "17"); q.at = [x, hud.hh - 22 - up, w]; }
+  // (lit: "" dim, "lit" so, "call" speaking up: as lit, with one soft pulse — see hudDraw; "quiet": its key does nothing here, if HUD_QUIET gives that a look of its own)
+  if (lit !== q.lit) { q.lit = lit; q.g.setAttribute("opacity", lit === "quiet" ? String(HUD_QUIET) : lit ? "1" : ".5"); q.r.setAttribute("fill", lit && lit !== "quiet" ? "rgba(255,255,255,.26)" : "rgba(8,12,28,.3)"); if (lit !== "call") q.sv.style.opacity = "1"; }
+}
+const hudShow = (q, can, says, lit) => hudSay(q, says, !lit && !can && HUD_QUIET ? "quiet" : lit);   // (every cue is always in its place. can: its key will do what it says here; where it will not, the cue is as when it is off, or, with HUD_QUIET an opacity under a half, quieter still)
+function hudDraw(){
+  { const look = !hudRoomy() ? "" : hudHid ? (HUD_CHIP_DIM ? "dim" : "") : "lit"; if (look !== hudChip.look) { hudChip.look = look; hudChip.style.display = look ? "block" : "none"; hudChip.style.background = look === "lit" ? "rgba(255,255,255,.24)" : "rgba(8,12,28,.45)"; } }   // (its chip in the row)
+  const want = hudFits() && s.mode !== "intro" && !s.boom && !veilOn && !placing && !helpOn;
+  // (the cues take a pointer only while they are shown, and from the moment they are, not when the fade is done; a press still held on one as they are hidden is let go)
+  if (want !== hud.on) { hud.on = want; hud.style.opacity = want ? "1" : "0"; for (const q of hudCues) q.r.style.pointerEvents = want ? "all" : "none"; if (!want) { if (hud.lifting) { hud.lifting = false; s.keys.up = false; } if (hud.burn) { hud.burn = false; s.keys.fwd = false; } } }
+  if (!want) return;
+  if (innerWidth !== hud.W || innerHeight !== hud.H) hudLay(innerWidth, innerHeight);
+  const ink = murk ? "rgba(255,255,255,.95)" : "rgba(255,255,255,.66)";
+  if (ink !== hud.ink) { hud.ink = ink; for (const g of [hudBox, ...hudCues.map(q => q.g)]) g.setAttribute("stroke", ink); for (const e of [hudSpdL, hudSpd, hudAltL, hudAlt, hudBody, ...hudCues.map(q => q.w)]) e.setAttribute("fill", murk ? "rgba(255,255,255,1)" : INK); }
+  if (hudEng.lit === "call") hudEng.sv.style.opacity = LESS_MOTION ? "1" : (0.6 + 0.4 * (0.5 + 0.5 * Math.cos(performance.now() / 190))).toFixed(2);   // (speaking up: one soft pulse in a little over a second)
+  if (engOff !== hud.eo || (engOff === 1 && hudEng.lit !== "call")) { hud.eo = engOff; hud.at = -1; }   // (the engines' cue speaks up, and stops, on the frame, not at the words' next beat: and the first of those frames is while the engines' last thrust dies away)
+  if (s.t - hud.at < 0.2 && hud.at <= s.t) return;      // (the words, five times a second, as the readout's)
+  hud.at = s.t;
+  const at = sphereOf(s.pos), ref = at || planet, speed = ref === AW && s.fair > 0 ? s.v : len(sub(s.vel, ref.vel));
+  let high = null; if (at) { const d = sub(s.pos, at.pos), r = len(d); high = Math.max(at === sun ? r - sun.R : r - (r < at.R + at.top + 0.5 ? standR(at, d) : groundR(at, d)) - REST, 0); }
+  const body = at ? (HUD_BODY_TOP ? "OVER " + at.the : at.label) : "";
+  hudSpd.textContent = fig(speed); hudAlt.textContent = at ? fig(high) : "";
+  if (body !== hud.body) { hud.body = body; hudBody.textContent = body; hudAltL.textContent = at ? "ELEVATION" : ""; }
+  const burning = s.thr > 0.05 || (!!s.keys.fwd && !s.keys.back), boost = !!s.warp || s.drive > 1.05;
+  const low = spaceLow(); let eLook = (s.mode === "manual" || s.mode === "intro" ? burning || s.lock : low || engLit) ? "lit" : "", bLook = boost ? "lit" : "";   // (each cue is lit while it is so and dim while it is not: its words do not change)
+  if (engOff === 1 && !burning && !s.lock) eLook = "call";   // (the prompt line has the words: see promptNow)
+  hudSay(hudEng, "SPACE ENGINE", eLook); hudSay(hudBst, "F  " + DRIVE_SAYS, bLook);
+  // the cue over each, for where the ship is: only where its key will do what it says, else nothing
+  if (s.on) hud.stood = s.t;                           // (standing: for a moment after, too, so that a take-off run that skips does not blink it)
+  const rising = !!s.rising && s.mode !== "manual" && Math.abs(s.t - s.rising.seen) < 0.25;   // (a take-off the game is making by itself: up on its lift engines alone, as R does. See liftFirst)
+  const mine = !s.pilot && !s.land, lift = mine && (rising || !!s.on || (s.t >= hud.stood && s.t - hud.stood < 0.4)), land = !lift && (!!s.land || (landBtn.shown === true && !touchy)), by = sphereOf(s.pos), cru = !!s.cruise || (!!by && !(by.of && !by.mu));   // (cru: setCruise's own rule for taking the cruise)
+  hudShow(hudLift, lift, "R  LIFT", s.keys.up || rising ? "lit" : ""); hudShow(hudLand, land, "B  LAND", s.land ? "lit" : "");
+  hudShow(hudCru, cru, "C  CRUISE", s.cruise ? "lit" : "");
+  hudShow(hudGen, s.mode !== "intro" && !s.pilot && !s.land && !s.on, "G  GENTLE", gentle || (START_GENTLE && low) ? "lit" : "");   // (lit too while the game flies the ship low: that flight is gentle, and the ship is taken from it gentle)
+  hud.now = { speed, elevation: high, body, word: hudAltL.textContent, over: [lift ? "R  LIFT: " + (hudLift.lit || "dim") : land ? "B  LAND: " + (hudLand.lit || "dim") : "(nothing)", cru ? "C  CRUISE: " + (hudCru.lit || "dim") : "(nothing)"], gentle: hudGen.hid ? "(nothing)" : hudGen.says + ": " + (hudGen.lit || "dim"), stacks: hudCues.map(q => q.hid ? "(nothing)" : q.says + ": " + (q.lit || "dim")), places: hudCues.map(q => q.hid ? null : q.at), engines: hudEng.says, enginesLit: hudEng.lit || "dim", boost: hudBst.says, boostLit: hudBst.lit || "dim" };
+}
 let landSince = -1, landNear = false;
 function landOffer(few){
   let ok = false;
   if (!(few && !TOUCH_BTN.land) && (s.mode === "manual" || s.mode === "cruise" || s.mode === "away") && !s.pilot && !s.warp && !s.on && !s.boom && !s.land && landBar() === "") {
     const q = landNow();
     landNear = landNear || s.falt < LAND_SHOW * AIR_TOP * flyOf(AW).air;
-    ok = landNear && !(q.h < RISE && q.v < WING_V) && !s.ptr && !s.stick && !s.lock && !LAND_KEYS.some(k => s.keys[k]);
+    ok = landNear && !(q.h < RISE && q.v < WING_V) && !s.ptr && !s.stick && (!s.lock || spaceToggles()) && !LAND_KEYS.some(k => s.keys[k]);
   } else landNear = false;
   if (!ok) { landSince = -1; return false; }
   if (landSince < 0) landSince = s.t;
@@ -7562,6 +7781,7 @@ function helpPlace(){                                 // where the ways in to th
 function promptNow(){
   const now = performance.now(), t2 = TOUCH2 && touchy;
   if (s.boom) return ["", ""];
+  if (!s.touched) fromOpening = s.mode === "auto" && !s.on && !placing;
   if (!s.touched && s.stood && s.on) return ["takeoff", touchy ? (t2 ? "HOLD TO TAKE OFF" : "HOLD ENGINES TO TAKE OFF") : "SPACE  TAKES OFF"];   // (standing where the page begins: the one thing to do, and R is not needed for it)
   if (!s.on && s.touched) leftGround = true;
   if (!s.touched) return ["fly", touchy ? (wide && STICK !== "0" ? (t2 ? "HOLD TO FLY   \u00b7   THE LEFT THUMB STEERS" : "ENGINES  DRIVES IT   \u00b7   THE LEFT THUMB STEERS") : "HOLD TO FLY: IT BANKS TO YOUR FINGER") : "SPACE  ENGINES   \u00b7   ARROWS OR W A S D  STEER   \u00b7   OR HOLD THE MOUSE TO FLY"];
@@ -7569,6 +7789,7 @@ function promptNow(){
   holdSince = s.hold ? (holdSince < 0 ? s.t : holdSince) : -1; spaceSince = s.fair < 0.02 && !s.on ? (spaceSince < 0 ? s.t : spaceSince) : -1;
   standSince = s.on ? (standSince < 0 ? s.t : standSince) : -1;
   if (s.on) {
+    if (engOff === 1) engOff = 2;
     if (t2) return s.t - standSince < 20 ? ["lift", "HOLD TO TAKE OFF"] : ["", ""];   // (by touch with few buttons: standing anywhere, the one way up)
     // On the ground. Where there is air a run along it takes off on the wings; where there is none (the Moon, the
     // other planets as they stand) only the lift engines do, and it must not promise otherwise. And it says what
@@ -7578,6 +7799,12 @@ function promptNow(){
     if (s.fair < 0.1) return used.up < 2 || stuck ? ["liftonly", touchy ? "NO AIR HERE FOR THE WINGS\nLIFT  RISES OFF THE GROUND" : "NO AIR HERE FOR THE WINGS   \u00b7   R  LIFTS OFF"] : ["", ""];
     return used.up < 2 || (stuck && now - fwdSince > 6000) ? ["lift", touchy ? "LIFT  RISES OFF THE GROUND\nENGINES  TAKES OFF ALONG IT" : "R  LIFT OFF   \u00b7   OR SPACE  TO TAKE OFF ALONG THE GROUND"] : ["", ""];
   }
+  // The opening flies the ship with its engines lit. A pilot whose first act is to steer (the arrows, W A S D, the
+  // rudder) has the ship from that frame, and its engines stop: it is barely over the speed its wings need, and is
+  // on the ground five seconds on. This line was blank then. It says what has happened and the key that mends it,
+  // until the engines are first asked for (by their key, or a held mouse), the lift engines are, or the ship is on
+  // the ground, where the ground's own prompt takes over. Once a visit; not by touch, where a held finger is the engines.
+  if (!touchy && spaceHold && engOff < 2) { if (fromOpening && used.steer > 0 && used.fwd < 1 && used.up < 1 && !s.lock) { engOff = 1; return ["engoff", "ENGINES OFF   \u00b7   HOLD SPACE  TO LIGHT THEM"]; } if (engOff === 1 || used.fwd > 0 || used.up > 0) engOff = 2; }
   if (s.keys.fwd && !s.lock && used.engLock < 1 && now - fwdSince > 5000) return ["englock", touchy ? "TAP ENGINES TWICE TO LOCK THEM ON" : "SPACE TWICE  LOCKS THE ENGINES ON"];
   if (flown < 45 && used.steer < 1) return ["steer", touchy ? (wide && STICK !== "0" ? "THE LEFT THUMB STEERS   \u00b7   A FLICK ROLLS" : "HOLD TO STEER   \u00b7   SWIPE TO ROLL") : "ARROWS OR W A S D  BANK AND PITCH   \u00b7   Q E  RUDDER"];
   if (touchy && flown < 45 && used.fwd < 1) return ["burn", t2 ? "HOLD TO FLY" : "ENGINES  DRIVES IT"];   // (with keys the engines' chip says it)
@@ -7681,7 +7908,7 @@ noteEl.setAttribute("aria-hidden", "true");
 noteEl.style.cssText = "position:fixed;left:22px;top:140px;z-index:2;display:none;opacity:0;transition:opacity .8s,top .8s;" + TEXT + ";font-size:9px;letter-spacing:.2em;text-transform:uppercase;color:rgba(255,255,255,.5)";
 document.body.appendChild(noteEl);
 let noteSaid = "", noteAt = -1, noteOn = false;
-let titleOn = true, titleWait = "";
+let titleOn = true, titleWait = "", barNamed = false;   // (barNamed: the page's bar carries the game's name, and is on screen: see measureBar)
 function layout(ev){
   // (Whatever the window's width, with a touch screen or without: the readout and the prompt keep inside it, their
   // lines turning where they must — beside the touch pad, where there is one.)
@@ -7723,9 +7950,9 @@ function layout(ev){
   hint.style.bottom = wide ? padB + "px" : touchy ? padUp + "px" : narrow ? "44px" : "18px"; hintFoot = 0;
   cue.style.left = wide ? Math.round(0.25 * W) + "px" : "0"; cue.style.right = wide ? (padR + 163) + "px" : "0"; cue.style.bottom = wide ? (padB + 26) + "px" : "auto";
   cruiseShown = "";
-  for (const b of [cruiseBtn, viewBtn, lampBtn, landBtn]) { b.style.padding = wide ? "0" : t2 ? "13px 9px" : touchy ? "7px 9px" : "1px 8px"; b.style.width = wide ? "72px" : ""; b.style.height = wide ? "46px" : ""; b.style.boxSizing = wide ? "border-box" : ""; b.style.alignItems = b.style.justifyContent = wide ? "center" : ""; b.style.textAlign = wide ? "center" : ""; }
+  for (const b of [cruiseBtn, viewBtn, lampBtn, landBtn, gentleChip]) { b.style.padding = wide ? "0" : t2 ? "13px 9px" : touchy ? "7px 9px" : "1px 8px"; b.style.width = wide ? "72px" : ""; b.style.height = wide ? "46px" : ""; b.style.boxSizing = wide ? "border-box" : ""; b.style.alignItems = b.style.justifyContent = wide ? "center" : ""; b.style.textAlign = wide ? "center" : ""; }
   landBtn.style.position = wide ? "fixed" : ""; landBtn.style.right = wide ? padR + "px" : ""; landBtn.style.bottom = wide ? (padB + 62) + "px" : ""; landBtn.style.marginLeft = !wide && touchy ? "8px" : ""; landBtn.row = "";
-  lampBtn.style.position = wide ? "fixed" : ""; lampBtn.style.right = wide ? (padR + 79) + "px" : ""; lampBtn.style.bottom = wide ? (padB + 106) + "px" : "";
+  gentleChip.style.position = wide ? "fixed" : ""; gentleChip.style.right = wide ? (padR + 79) + "px" : ""; gentleChip.style.bottom = wide ? (padB + 53) + "px" : ""; gentleChip.style.order = touchy && !wide ? "1" : "";   /* (GENTLE by touch: upright the last of the row; sideways a button of the right thumb's grid, under the lamps' and beside LAND) */ lampBtn.style.position = wide ? "fixed" : ""; lampBtn.style.right = wide ? (padR + 79) + "px" : ""; lampBtn.style.bottom = wide ? (padB + 106) + "px" : "";
   chips.match.textContent = touchy ? "MATCH" : "X  MATCH VELOCITY"; chips.lock.textContent = touchy ? "UNLOCK" : "T  UNLOCK";
   for (const k in chips) { const c = chips[k].style; c.padding = flat ? "0 11px" : t2 ? "13px 9px" : touchy ? "7px 9px" : "1px 8px"; c.height = flat ? "44px" : ""; c.display = flat ? "flex" : ""; c.alignItems = flat ? "center" : ""; c.textAlign = flat ? "center" : ""; c.lineHeight = flat ? "1.3" : ""; }
   acts.style.flexWrap = flat ? "nowrap" : "wrap";
@@ -7819,7 +8046,14 @@ let hailing = null;
 // The top of the page is the site's bar's (whatever bar the page has): nothing of the ship's is put in it.
 const barEl = document.querySelector(".topbar");
 let barFoot = 0;
-const measureBar = () => { barFoot = barEl && !(barEl.classList && barEl.classList.contains("shown")) ? Math.max(0, Math.round(barEl.getBoundingClientRect().bottom)) : 0;   /* (a bar the page keeps put away and lets down over the picture for a moment: no room is made for it) */ };
+// WHERE THE PAGE'S BAR ALREADY CARRIES THE GAME'S NAME (a .brand.title in it, with the bar on screen), the corner
+// title's first line is not drawn: the name is said once. Its second line, the words of a wait, stands in the first
+// one's place; with nothing to wait for the title is nothing, and what stands under it takes its plain place. A
+// page with no bar, a bar with another name, or a bar put away (a phone's): the title as it always was.
+const barName = barEl && barEl.querySelector ? barEl.querySelector(".brand.title") : null;
+const measureBar = () => { barFoot = barEl && !(barEl.classList && barEl.classList.contains("shown")) ? Math.max(0, Math.round(barEl.getBoundingClientRect().bottom)) : 0;   /* (a bar the page keeps put away and lets down over the picture for a moment: no room is made for it) */
+  const r = barFoot > 0 && barName ? barName.getBoundingClientRect() : null, named = !!r && r.width > 0 && r.height > 0 && r.bottom > 0;
+  if (named !== barNamed) { barNamed = named; titleEl.firstChild.style.display = named ? "none" : ""; titleEl.lastChild.style.marginTop = named ? "0" : "9px"; } };
 measureBar(); addEventListener("resize", measureBar); addEventListener("load", measureBar);
 // When the ship is destroyed the screen fades for a moment, and the page begins again.
 const veilEl = document.createElement("div");
@@ -7884,7 +8118,7 @@ function readout(){
   if (hailing) hail.note.textContent = hailing.label + "  \u00b7  " + far(hailing) + "\n" + (touchy ? "TAP" : used.lock < 2 ? "CLICK, OR T," : "CLICK") + " TO LOCK ON";
   const want = !touchy && over && performance.now() - over.t < 6000 && hailing && worldAt(over.x, over.y) === hailing ? "pointer" : "";
   if (cv.style.cursor !== want) cv.style.cursor = want;
-  const in0 = sphere, at = sphere = sphereOf(s.pos), ref = at || planet, doing = s.boom ? "" : s.mode === "pilot" ? (station(s.pilot) ? "AUTOPILOT   \u00b7   " + (s.pilot.ghost ? "TO " : "TO A STATION BY ") + s.pilot.the + meeting() : "AUTOPILOT   \u00b7   " + (s.drive > 1.05 ? DRIVE_SAYS + "   \u00b7   " : "") + "TO ORBIT ROUND " + s.pilot.the) : s.arrived && s.t - s.arrived.t < 20 && sphereOf(s.pos) === s.arrived.b ? (station(s.arrived.b) ? (s.arrived.b.ghost ? "ALONGSIDE " : "KEEPING STATION BY ") + s.arrived.b.the + "   \u00b7   " + fig(Math.max(len(sub(s.pos, s.arrived.b.pos)) - s.arrived.b.R, 0)) + " OFF" : "IN ORBIT ROUND " + s.arrived.b.the + "   \u00b7   " + fig(len(sub(s.pos, s.arrived.b.pos)) - s.arrived.b.R) + " UP") + "   \u00b7   AUTOPILOT OFF" : s.mode === "cruise" ? "CRUISE   \u00b7   ANY FLYING CONTROL TAKES IT BACK" : s.mode === "away" ? "AUTOPILOT   \u00b7   TOUCH ANY CONTROL TO FLY" : s.matching ? "MATCHING VELOCITY" + (s.target && s.target === at && s.target !== sun && !station(at) && !s.on && s.fair < 0.004 ? "   \u00b7   THIS STOPS IT GOING ROUND " + at.the + ", AND IT WILL FALL" : "") :   /* (matching velocity with the world it is in orbit round stops it going round, and nothing then holds it up: said while X is held, out of that world's air) */ s.warp ? DRIVE_SAYS + (s.warpNear ? "   \u00b7   THIS NEAR " + s.warpNear.the + " IT ONLY BRAKES   \u00b7   " + (touchy ? "BRAKE" : "SHIFT") : (touchy ? (s.lock ? "   \u00b7   ENGINES LOCKED" : "") : (s.lock ? "   \u00b7   ENGINES LOCKED" : "") + "   \u00b7   F  CUTS IT"))   /* (by touch the word alone: the longer words ran to a second row) */ : s.warpCut && s.t - s.warpCut.t < 5 ? DRIVE_SAYS + " CUT   \u00b7   " + (s.warpCut.b.of && !s.warpCut.b.mu ? "TOO NEAR " + s.warpCut.b.the : "") : s.lock ? "ENGINES LOCKED   \u00b7   " + (touchy ? "TAP ENGINES" : "SPACE OR SHIFT") + " TO RELEASE" : "";
+  const in0 = sphere, at = sphere = sphereOf(s.pos), ref = at || planet, doing = s.boom ? "" : s.mode === "pilot" ? (station(s.pilot) ? "AUTOPILOT   \u00b7   " + (s.pilot.ghost ? "TO " : "TO A STATION BY ") + s.pilot.the + meeting() : "AUTOPILOT   \u00b7   " + (s.drive > 1.05 ? DRIVE_SAYS + "   \u00b7   " : "") + "TO ORBIT ROUND " + s.pilot.the) : s.arrived && s.t - s.arrived.t < 20 && sphereOf(s.pos) === s.arrived.b ? (station(s.arrived.b) ? (s.arrived.b.ghost ? "ALONGSIDE " : "KEEPING STATION BY ") + s.arrived.b.the + "   \u00b7   " + fig(Math.max(len(sub(s.pos, s.arrived.b.pos)) - s.arrived.b.R, 0)) + " OFF" : "IN ORBIT ROUND " + s.arrived.b.the + "   \u00b7   " + fig(len(sub(s.pos, s.arrived.b.pos)) - s.arrived.b.R) + " UP") + "   \u00b7   AUTOPILOT OFF" : s.mode === "cruise" ? "CRUISE   \u00b7   ANY FLYING CONTROL TAKES IT BACK" : s.mode === "away" ? "AUTOPILOT   \u00b7   TOUCH ANY CONTROL TO FLY" : s.matching ? "MATCHING VELOCITY" + (s.target && s.target === at && s.target !== sun && !station(at) && !s.on && s.fair < 0.004 ? "   \u00b7   THIS STOPS IT GOING ROUND " + at.the + ", AND IT WILL FALL" : "") :   /* (matching velocity with the world it is in orbit round stops it going round, and nothing then holds it up: said while X is held, out of that world's air) */ s.warp ? DRIVE_SAYS + (s.warpNear ? "   \u00b7   THIS NEAR " + s.warpNear.the + " IT ONLY BRAKES   \u00b7   " + (touchy ? "BRAKE" : "SHIFT") : (touchy ? (s.lock && !spaceToggles() ? "   \u00b7   ENGINES LOCKED" : "") : (s.lock && !spaceToggles() ? "   \u00b7   ENGINES LOCKED" : "") + "   \u00b7   F  CUTS IT"))   /* (by touch the word alone: the longer words ran to a second row) */ : s.warpCut && s.t - s.warpCut.t < 5 ? DRIVE_SAYS + " CUT   \u00b7   " + (s.warpCut.b.of && !s.warpCut.b.mu ? "TOO NEAR " + s.warpCut.b.the : "") : s.lock && !spaceToggles() ? "ENGINES LOCKED   \u00b7   " + (touchy ? "TAP ENGINES" : "SPACE OR SHIFT") + " TO RELEASE" : "";
   let holding = "";
   if (s.hold && s.mode === "manual" && !s.on) { const q = AW === planet ? s.pos : sub(s.pos, AW.pos), rv = AW === planet ? s.vel : sub(s.vel, AW.vel), up = norm(q), vo = dot(rv, up), across = Math.sqrt(Math.max(dot(rv, rv) - vo * vo, 0)); holding = "HOLDING HEIGHT " + fig(s.hold.h) + (across >= Math.sqrt(AW.mu / len(q)) ?   /* (the world it is flying over: its own orbital speed, about its own centre) */ "   \u00b7   ORBITAL SPEED: EASE UP TO CLIMB OUT" : ""); }
   let going = "SPEED " + fig(ref === AW && s.fair > 0 ? s.v : len(sub(s.vel, ref.vel)));   // (in the air: its speed through the air)
@@ -7987,17 +8221,19 @@ function readout(){
     const few = TOUCH2 && touchy, can = s.mode !== "intro" && !s.boom && (s.cruise || !!at) && (!few || TOUCH_BTN.cruise), view = cruiseView === "side" ? "CHASE VIEW" : "SIDE VIEW";
     const lamps = !s.boom && lampOffer(at) && (!few || TOUCH_BTN.lamps);       // (the lamps' button: with the cruise's, or by itself where those are not offered — before the controls are first taken, at night)
     if (s.keys.fwd) engTried = true;
-    const chip = !touchy && !!warpChip.look, eng = touchy ? "" : s.keys.fwd || s.lock ? "lit" : engTried ? "may" : "new", key = (!can ? "" : s.cruise ? "on " + view : "off") + (lamps ? (s.lamps ? " lit" : " dark") : "") + (touchy ? "t" : "k") + (chip ? "w" : "") + eng;
+    { const look = gentle ? "lit" : "dim"; if (look !== gentleChip.look) { gentleChip.look = look; gentleChip.style.background = gentle ? "rgba(255,255,255,.24)" : "rgba(8,12,28,.45)"; } }
+    const chip = !touchy && !!warpChip.look, eng = touchy ? "" : s.keys.fwd || s.lock ? "lit" : engTried ? "may" : "new", key = (!can ? "" : s.cruise ? "on " + view : "off") + (lamps ? (s.lamps ? " lit" : " dark") : "") + (touchy ? "t" : "k") + (chip ? "w" : "") + eng + (hudFits() ? "h" : "") + (touchy && (s.on || s.pilot) ? "g" : "");
     if (eng === "new" && !LESS_MOTION) engChip.style.background = "rgba(255,255,255," + (0.05 + 0.17 * (0.5 - 0.5 * Math.cos(performance.now() / 573))).toFixed(3) + ")";   // (a breath every 3.6 s)
     if (key !== cruiseShown) {
-      cruiseShown = key; cruiseBar.style.display = can || lamps || chip || eng ? "flex" : "none"; warpChip.style.display = chip ? "block" : "none";
-      engChip.style.display = eng ? "block" : "none"; engChip.style.background = eng === "lit" ? "rgba(255,255,255,.24)" : eng === "new" ? "rgba(255,255,255,.14)" : "rgba(8,12,28,.45)"; engChip.style.borderColor = eng === "new" ? "rgba(255,255,255,.75)" : "rgba(255,255,255,.4)";
+      cruiseShown = key; cruiseBar.style.display = can || lamps || chip || eng ? "flex" : "none"; warpChip.style.display = chip && !hudFits() ? "block" : "none";
+      engChip.style.display = eng && !hudFits() ? "block" : "none"; gentleChip.textContent = touchy ? "GENTLE" : "G  GENTLE"; gentleChip.style.display = (touchy ? can && TOUCH_BTN.gentle && !s.on && !s.pilot : eng && !hudFits() && s.mode !== "intro" && !s.boom) ? (wide ? "flex" : "block") : "none"; engChip.style.background = eng === "lit" ? "rgba(255,255,255,.24)" : eng === "new" ? "rgba(255,255,255,.14)" : "rgba(8,12,28,.45)"; engChip.style.borderColor = eng === "new" ? "rgba(255,255,255,.75)" : "rgba(255,255,255,.4)";
       cruiseWord.textContent = s.cruise ? "CRUISE" : ""; cruiseWord.style.display = can && s.cruise && !wide ? "block" : "none";
       const disp = wide ? "flex" : "block", two = w => wide ? w.replace(" ", "\n") : w;   // (sideways on a phone each is a button of the right thumb's grid, its two words one over the other)
-      cruiseBtn.textContent = (touchy ? "" : "C  ") + (s.cruise ? two("LEAVE CRUISE") : "CRUISE"); cruiseBtn.style.display = can ? disp : "none"; viewBtn.textContent = (touchy ? "" : "V  ") + two(view); viewBtn.style.display = can && s.cruise ? disp : "none";
-      lampBtn.textContent = (touchy ? "" : "Z  ") + (s.lamps ? two("LIGHTS OFF") : "LIGHTS"); lampBtn.style.display = lamps ? disp : "none";
+      cruiseBtn.textContent = (touchy ? "" : "C  ") + (s.cruise ? two("LEAVE CRUISE") : "CRUISE"); cruiseBtn.style.display = can && !hudFits() ? disp : "none"; viewBtn.textContent = (touchy ? "" : "V  ") + two(view); viewBtn.style.display = can && s.cruise ? disp : "none";
+      lampBtn.textContent = touchy ? (s.lamps ? two("LIGHTS OFF") : "LIGHTS") : "Z  LIGHTS"; lampBtn.style.background = s.lamps ? "rgba(255,255,255,.24)" : "rgba(8,12,28,.45)"; lampBtn.style.display = lamps ? disp : "none";
     }
-    { const land = landOffer(few); if (land !== landBtn.shown || touchy !== landBtn.touchy) { landBtn.shown = land; landBtn.touchy = touchy; landBtn.textContent = touchy ? "LAND" : "B  LAND"; landBtn.style.display = land ? (wide ? "flex" : "block") : "none"; }
+    { const land = landOffer(few); if (land !== landBtn.shown || touchy !== landBtn.touchy) { landBtn.shown = land; landBtn.touchy = touchy; landBtn.textContent = touchy ? "LAND" : "B  LAND"; landBtn.style.display = land ? (wide ? "flex" : "block") : "none"; landBtn.boxed = null; }
+      { const boxed = hudFits(); if (boxed !== landBtn.boxed) { landBtn.boxed = boxed; landBtn.style.display = landBtn.shown && !boxed ? (wide ? "flex" : "block") : "none"; } }   // (while the head-up box is drawn, B LAND is its cue, not the row's chip)
       if (!(landBtn.shown && touchy && !wide)) landBtn.row = "";
       else { const row = [cruiseBtn.style.display, cruiseBtn.textContent, viewBtn.style.display, viewBtn.textContent, lampBtn.style.display, lampBtn.textContent, innerWidth].join("|"); if (row !== landBtn.row) { landBtn.row = row; landBtn.style.marginLeft = "8px"; if (landBtn.offsetLeft <= 9) landBtn.style.marginLeft = "0"; } } }   // (its 8 px more than the row's gap is to keep it from the button before it — looked at when the row's buttons, their words or the screen's width change, not at every redraw: first on a line of the row — where a narrow phone wraps it at night — there is none before it, and it stands at the row's edge)
     if (can || lamps || chip || eng) { const foot = wide ? (TOUCH2 ? padB + (TOUCH_BTN.brake ? 53 : 0) : padB + 106 + (lamps || warpShown ? 53 : 0)) : Math.max(Math.round(innerHeight - dial.getBoundingClientRect().top + 8), touchy ? padUp : 0); if (foot !== cruiseBar.foot) { cruiseBar.foot = foot; cruiseBar.style.bottom = foot + "px"; } }
@@ -8014,7 +8250,7 @@ function readout(){
   let [id, said] = promptNow();
   if (id && id !== "fly" && id !== "lift") { promptFor[id] = (promptFor[id] || 0) + 0.2; if (promptFor[id] > 24) said = ""; }
   if (quiet) said = "";
-  if (said !== promptShown) { promptShown = said; if (said) hint.textContent = !touchy && innerWidth < 760 ? said.replace(/   \u00b7   /g, "\n") : said; }   // (a narrow window: each key on a line of its own)
+  if (said !== promptShown) { if (!said && engOff === 2 && promptShown && promptShown.startsWith("ENGINES OFF")) hint.textContent = "";   /* (the engines are lit: it is not left to fade saying they are off) */ promptShown = said; if (said) hint.textContent = !touchy && innerWidth < 760 ? said.replace(/   \u00b7   /g, "\n") : said; }   // (a narrow window: each key on a line of its own)
   const shown = said ? 0.86 : 0;
   if (shown !== hintShown) { hintShown = shown; hint.style.opacity = String(shown); }
   hintUp = touchy && !wide && shown > 0 ? (parseFloat(hint.style.bottom) || 0) + hint.offsetHeight : 0;   // (by touch, upright: how far up from the foot the prompt reaches while it shows — a world's words and the lock's buttons keep above it, as above the WARP button)
@@ -8028,7 +8264,7 @@ function readout(){
   { const say = (TOUCH2 && touchy) || typeof sky.pilot.note !== "string" ? "" :   /* (not by touch with few buttons: the screen is kept for the flight) */ sky.pilot.note.replace(/\s+/g, " ").trim().slice(0, 48);
     if (say !== noteSaid) { noteSaid = say; noteEl.textContent = say; noteEl.style.display = say ? "block" : "none"; noteAt = -1; }
     if (say) {
-      const at = Math.round(titleOn ? titleEl.getBoundingClientRect().bottom + 3 : wide && dialOn ? dial.getBoundingClientRect().bottom + 8 : barFoot + 18), left = touchy ? Math.max(14, inL) : 22;
+      const at = Math.round(titleOn && !(barNamed && !titleWait) ? titleEl.getBoundingClientRect().bottom + 3 : wide && dialOn ? dial.getBoundingClientRect().bottom + 8 : barFoot + 18), left = touchy ? Math.max(14, inL) : 22;
       if (at !== noteAt) { noteAt = at; noteEl.style.top = at + "px"; noteEl.style.left = left + "px"; }
       const w = noteEl.offsetWidth || 220, h = noteEl.offsetHeight || 14;   // (where it will stand, whether or not it has finished moving there)
       const hits = e => { if (!e || !e.textContent) return false; const q = e.getBoundingClientRect(); return q.width > 0 && q.left < left + w + 10 && q.right > left - 10 && q.top < at + h + 6 && q.bottom > at - 6; };
@@ -8042,7 +8278,7 @@ function readout(){
 function put(pos, vel, nose, top){
   const up = top || norm(pos), f = norm(nose || vel), r = norm(cross(up, f));
   s.pos = pos.slice(); AW = planet; s.vel = len(pos) < PLANET_R + 12 ? add(vel, windAt(pos), 1) : vel.slice(); s.ax = [r, cross(f, r), f]; s.rate = [0, 0, 0];   // (in the planet's air, vel is its motion through the air)
-  s.mode = "manual"; s.touched = true; s.thr = 0; s.pilot = null; s.drive = 1; s.warp = false; s.land = null; s.held = false; s.on = null; s.acc = 0; s.barrel = null; s.rolled = 0; s.drop = 0; s.idle = 0; s.away = false; s.lock = false; s.boom = null; s.hold = null; s.holdA = 0; s.free = false; s.pitched = false; s.arrived = null; s.cruise = false; s.seenTop = -9; s.stay = false;
+  s.mode = "manual"; s.touched = true; s.thr = 0; s.pilot = null; s.drive = 1; s.warp = false; s.land = null; s.held = false; s.on = null; s.acc = 0; s.barrel = null; s.rolled = 0; s.drop = 0; s.idle = 0; s.away = false; s.lock = false; gentle = false; handT = -1e9; s.boom = null; s.hold = null; s.holdA = 0; s.free = false; s.pitched = false; s.arrived = null; s.cruise = false; s.seenTop = -9; s.stay = false;
   gravity(s.pos, s.g); airNow(); s.v = len(vel);
   camAx = s.ax.map(a => a.slice()); camYaw = 0; trailLive = 0; s.stood = false; washHere();
   if (LINKED && !placing && !loading) {               // (put AGAIN, the first hold over: the page has begun again and its link's placing is run again — or a link's files have come after the hold's limit. The picture is held again, dark at once, until the ground there is built: see `placing`)
@@ -8446,11 +8682,15 @@ function atApollo(tries){
 }
 if (AT_APOLLO) atApollo();
 sky.pilot.exhaust = () => ({ vapour: trailAir[0], hot: trailHot[0], glow: 0.30 * s.lit * (s.mains === undefined ? 1 : s.mains) + 1.6 * s.boost, blows: 0.55 * s.lit + 0.75 * s.boost });   // (for tests: what the engines are laying behind the ship and showing in its nozzles this frame)
+sky.pilot.eng = () => ({ hold: spaceHold, toggles: spaceToggles(), gentle, share: GENTLE, start: START_GENTLE, lit: engLit, avg: engAvg, low: spaceLow(), now: engShare(), chip: gentleChip.style.display === "none" ? "not shown" : gentleChip.look, says: gentleChip.textContent, at: { position: gentleChip.style.position, right: gentleChip.style.right, bottom: gentleChip.style.bottom, order: gentleChip.style.order, width: gentleChip.style.width, height: gentleChip.style.height }, others: { land: { right: landBtn.style.right, bottom: landBtn.style.bottom, position: landBtn.style.position }, lamps: { right: lampBtn.style.right, bottom: lampBtn.style.bottom }, row: { right: cruiseBar.style.right, bottom: cruiseBar.style.bottom, left: cruiseBar.style.left, maxWidth: cruiseBar.style.maxWidth }, help: { left: helpBtn.style.left, right: helpBtn.style.right, bottom: helpBtn.style.bottom } } }); sky.pilot.gentleKey = gentleKey; sky.pilot.rowEmpty = () => [["U HUD", hudChip], ["SPACE ENGINES", engChip], ["G GENTLE", gentleChip], ["F BOOST", warpChip], ["C CRUISE", cruiseBtn], ["the view", viewBtn], ["the lamps", lampBtn], ["H CONTROLS", helpChip], ["B LAND", landBtn]].filter(x => x[1].style.display !== "none" && (typeof x[1].textContent !== "string" || !x[1].textContent.trim())).map(x => x[0]);   // (for tests: the engines' key, and gentle; and any chip of the row shown with no words)
+sky.pilot.hudHid = () => hudHid; sky.pilot.hudLooks = () => hudCues.map(q => (q.hid ? "hidden" : q.lit || "dim") + "@" + (typeof q.sv.style.opacity === "string" && q.sv.style.opacity !== "" ? q.sv.style.opacity : "1")); sky.pilot.hudChip = () => hudChip.look; sky.pilot.hud = () => hud.on ? hud.now : null;   // (for tests: what the head-up box is showing)
+sky.pilot.titleSays = () => ({ named: barNamed, on: titleOn, words: titleWait, first: barNamed ? "" : "POCKET SOLAR SYSTEM", under: noteAt, foot: barFoot });   // (for tests: the corner title, and where what stands under it is put)
 sky.pilot.land = landKey; sky.pilot.landOffer = few => landOffer(!!few);   // (for tests: B, and whether its chip, or by touch its button, would be shown)
 sky.pilot.worlds = WORLDS; sky.pilot.planets = PLANETS; sky.pilot.planetAt = planetAt; sky.pilot.adoptPlanets = adoptPlanets;   // (for tests: every world, the other planets among them once they have come)
 sky.pilot.shadeOf = b => { const r = shadeOf(b); return r ? { red: r.red, seen: sunPast(b.pos, planet) } : null; };   // (for tests: one of the other planets in the Earth's shadow — how much of the red is seen on it, and the share of the sun seen from its centre)
 sky.pilot.lamp = { glsl: LAMP, tell: lampTell };   // (for the other files' shaders: the lamps' light as GLSL — u_lamp, u_lampTo, lamp(P, n) — and what sets its uniforms)
 sky.pilot.hover = (height, gain) => { HOVER[0] = height; HOVER[1] = gain; HOVER_ZONE = 3 * height + 2; };   // (for filming: R alone carries the ship to another height, and no faster than another pace, from now on. Nothing in the page calls it, and no key, touch or address reaches it)
+sky.pilot.lampWhy = () => ({ by: lampBy, out: lampOut, zone: lampZone, dark: lampDark, sun: lampSun() });   // (for tests: who lit the lamps, and why)
 sky.pilot.lamps = (on, now) => { if (on !== undefined) s.lamps = !!on; if (now) { lampGlow = s.lamps ? 1 : 0; lampFor = -1; } return { on: s.lamps, glow: lampGlow }; };   // (for tests: the lamps put on or out — at once, with `now` — and how far up they have come)
 sky.pilot.eclipse = () => ({ on: shade.on, seen: shade.seen, moonlit: shade.moonlit, by: shade.by === moon ? "moon" : shade.by.name });   // (for tests: the Moon's shadow on the Earth now — whether it is, the share of the sun seen from the camera — and the Moon's own light)
 sky.pilot.sunLeft = p => shade.on ? sunPast(p, shade.by) : 1;   // (for whatever else is lit by the sun over the Earth: the share of its disc the Moon leaves showing at a place — in the system's axes, as the ship's place is — 1 at once when the Moon's shadow is nowhere near)
