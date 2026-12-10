@@ -7542,7 +7542,7 @@ function stickRing(){                                // the stick's ring, where 
   const k = s.stick;
   if (!!k !== ringOn) { ringOn = !!k; ringEl.style.display = k ? "block" : "none"; }
   if (k) { ringEl.style.transform = "translate(" + k.x0.toFixed(0) + "px," + k.y0.toFixed(0) + "px)"; ringDot.style.transform = "translate(" + (50 * k.x).toFixed(1) + "px," + (-50 * k.y).toFixed(1) + "px)"; }
-  const top = barFoot + (titleOn ? 70 : 8);           // (sideways the readout is at the top left, under the site's bar — and under the title while that is there)
+  const top = barFoot + (titleOn ? (barNamed ? (titleWait ? 40 : 8) : 70) : 8);           // (sideways the readout is at the top left, under the site's bar — and under the title while that is there)
   if (wide && dial.topAt !== top) { dial.topAt = top; dial.style.top = top + "px"; }
 }
 let gravOwed = null, grav0 = planet;
@@ -7907,7 +7907,7 @@ noteEl.setAttribute("aria-hidden", "true");
 noteEl.style.cssText = "position:fixed;left:22px;top:140px;z-index:2;display:none;opacity:0;transition:opacity .8s,top .8s;" + TEXT + ";font-size:9px;letter-spacing:.2em;text-transform:uppercase;color:rgba(255,255,255,.5)";
 document.body.appendChild(noteEl);
 let noteSaid = "", noteAt = -1, noteOn = false;
-let titleOn = true, titleWait = "";
+let titleOn = true, titleWait = "", barNamed = false;   // (barNamed: the page's bar carries the game's name, and is on screen: see measureBar)
 function layout(ev){
   // (Whatever the window's width, with a touch screen or without: the readout and the prompt keep inside it, their
   // lines turning where they must — beside the touch pad, where there is one.)
@@ -8045,7 +8045,14 @@ let hailing = null;
 // The top of the page is the site's bar's (whatever bar the page has): nothing of the ship's is put in it.
 const barEl = document.querySelector(".topbar");
 let barFoot = 0;
-const measureBar = () => { barFoot = barEl && !(barEl.classList && barEl.classList.contains("shown")) ? Math.max(0, Math.round(barEl.getBoundingClientRect().bottom)) : 0;   /* (a bar the page keeps put away and lets down over the picture for a moment: no room is made for it) */ };
+// WHERE THE PAGE'S BAR ALREADY CARRIES THE GAME'S NAME (a .brand.title in it, with the bar on screen), the corner
+// title's first line is not drawn: the name is said once. Its second line, the words of a wait, stands in the first
+// one's place; with nothing to wait for the title is nothing, and what stands under it takes its plain place. A
+// page with no bar, a bar with another name, or a bar put away (a phone's): the title as it always was.
+const barName = barEl && barEl.querySelector ? barEl.querySelector(".brand.title") : null;
+const measureBar = () => { barFoot = barEl && !(barEl.classList && barEl.classList.contains("shown")) ? Math.max(0, Math.round(barEl.getBoundingClientRect().bottom)) : 0;   /* (a bar the page keeps put away and lets down over the picture for a moment: no room is made for it) */
+  const r = barFoot > 0 && barName ? barName.getBoundingClientRect() : null, named = !!r && r.width > 0 && r.height > 0 && r.bottom > 0;
+  if (named !== barNamed) { barNamed = named; titleEl.firstChild.style.display = named ? "none" : ""; titleEl.lastChild.style.marginTop = named ? "0" : "9px"; } };
 measureBar(); addEventListener("resize", measureBar); addEventListener("load", measureBar);
 // When the ship is destroyed the screen fades for a moment, and the page begins again.
 const veilEl = document.createElement("div");
@@ -8256,7 +8263,7 @@ function readout(){
   { const say = (TOUCH2 && touchy) || typeof sky.pilot.note !== "string" ? "" :   /* (not by touch with few buttons: the screen is kept for the flight) */ sky.pilot.note.replace(/\s+/g, " ").trim().slice(0, 48);
     if (say !== noteSaid) { noteSaid = say; noteEl.textContent = say; noteEl.style.display = say ? "block" : "none"; noteAt = -1; }
     if (say) {
-      const at = Math.round(titleOn ? titleEl.getBoundingClientRect().bottom + 3 : wide && dialOn ? dial.getBoundingClientRect().bottom + 8 : barFoot + 18), left = touchy ? Math.max(14, inL) : 22;
+      const at = Math.round(titleOn && !(barNamed && !titleWait) ? titleEl.getBoundingClientRect().bottom + 3 : wide && dialOn ? dial.getBoundingClientRect().bottom + 8 : barFoot + 18), left = touchy ? Math.max(14, inL) : 22;
       if (at !== noteAt) { noteAt = at; noteEl.style.top = at + "px"; noteEl.style.left = left + "px"; }
       const w = noteEl.offsetWidth || 220, h = noteEl.offsetHeight || 14;   // (where it will stand, whether or not it has finished moving there)
       const hits = e => { if (!e || !e.textContent) return false; const q = e.getBoundingClientRect(); return q.width > 0 && q.left < left + w + 10 && q.right > left - 10 && q.top < at + h + 6 && q.bottom > at - 6; };
@@ -8676,6 +8683,7 @@ if (AT_APOLLO) atApollo();
 sky.pilot.exhaust = () => ({ vapour: trailAir[0], hot: trailHot[0], glow: 0.30 * s.lit * (s.mains === undefined ? 1 : s.mains) + 1.6 * s.boost, blows: 0.55 * s.lit + 0.75 * s.boost });   // (for tests: what the engines are laying behind the ship and showing in its nozzles this frame)
 sky.pilot.eng = () => ({ hold: spaceHold, toggles: spaceToggles(), gentle, share: GENTLE, start: START_GENTLE, lit: engLit, avg: engAvg, low: spaceLow(), now: engShare(), chip: gentleChip.style.display === "none" ? "not shown" : gentleChip.look, says: gentleChip.textContent, at: { position: gentleChip.style.position, right: gentleChip.style.right, bottom: gentleChip.style.bottom, order: gentleChip.style.order, width: gentleChip.style.width, height: gentleChip.style.height }, others: { land: { right: landBtn.style.right, bottom: landBtn.style.bottom, position: landBtn.style.position }, lamps: { right: lampBtn.style.right, bottom: lampBtn.style.bottom }, row: { right: cruiseBar.style.right, bottom: cruiseBar.style.bottom, left: cruiseBar.style.left, maxWidth: cruiseBar.style.maxWidth }, help: { left: helpBtn.style.left, right: helpBtn.style.right, bottom: helpBtn.style.bottom } } }); sky.pilot.gentleKey = gentleKey; sky.pilot.rowEmpty = () => [["U HUD", hudChip], ["SPACE ENGINES", engChip], ["G GENTLE", gentleChip], ["F BOOST", warpChip], ["C CRUISE", cruiseBtn], ["the view", viewBtn], ["the lamps", lampBtn], ["H CONTROLS", helpChip], ["B LAND", landBtn]].filter(x => x[1].style.display !== "none" && (typeof x[1].textContent !== "string" || !x[1].textContent.trim())).map(x => x[0]);   // (for tests: the engines' key, and gentle; and any chip of the row shown with no words)
 sky.pilot.hudHid = () => hudHid; sky.pilot.hudLooks = () => hudCues.map(q => (q.hid ? "hidden" : q.lit || "dim") + "@" + (typeof q.sv.style.opacity === "string" && q.sv.style.opacity !== "" ? q.sv.style.opacity : "1")); sky.pilot.hudChip = () => hudChip.look; sky.pilot.hud = () => hud.on ? hud.now : null;   // (for tests: what the head-up box is showing)
+sky.pilot.titleSays = () => ({ named: barNamed, on: titleOn, words: titleWait, first: barNamed ? "" : "POCKET SOLAR SYSTEM", under: noteAt, foot: barFoot });   // (for tests: the corner title, and where what stands under it is put)
 sky.pilot.land = landKey; sky.pilot.landOffer = few => landOffer(!!few);   // (for tests: B, and whether its chip, or by touch its button, would be shown)
 sky.pilot.worlds = WORLDS; sky.pilot.planets = PLANETS; sky.pilot.planetAt = planetAt; sky.pilot.adoptPlanets = adoptPlanets;   // (for tests: every world, the other planets among them once they have come)
 sky.pilot.shadeOf = b => { const r = shadeOf(b); return r ? { red: r.red, seen: sunPast(b.pos, planet) } : null; };   // (for tests: one of the other planets in the Earth's shadow — how much of the red is seen on it, and the share of the sun seen from its centre)
