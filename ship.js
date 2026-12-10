@@ -1532,7 +1532,7 @@ function buildGround(b, x0, z0, n, part){
   const buf = gl.createBuffer(); gl.bindBuffer(gl.ARRAY_BUFFER, buf); gl.bufferData(gl.ARRAY_BUFFER, shore ? shore.grid : grid, gl.STATIC_DRAW);
   let cutBuf = null;
   if (shore) { cutBuf = gl.createBuffer(); gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, cutBuf); gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, shore.idx, gl.STATIC_DRAW); }
-  return { b, grid: buf, most, hts, ds, who, was, W, cell, n, x0, z0, veg: null, vegN: 0, grass: null, grassN: 0, cutBuf, cutN: shore ? shore.idx.length : -1 };
+  return { b, grid: buf, most, hts, ds, who, was, W, cell, n, x0, z0, veg: null, vegN: 0, grass: null, grassN: 0, cutBuf, cutN: shore ? shore.idx.length : -1, cover: earth && n >= N ? chartCover(ds, W, n, cell, x0, z0) : null };   // (cover: which of the chart's texels this ground draws the land of, where it is a chunk of the ground near the camera — see chartMend)
 }
 // The moon's whole ball, coarsely: every chunk of its map with NC cells a side, all of them built before any of it
 // is drawn (tendLand), a few milliseconds' worth a frame — so that the Moon is whole from the first it is seen, not
@@ -1996,7 +1996,7 @@ function tendLand(busy){                              // busy: this frame has ha
       p.brew = p.brew || { rows: fine ? N / 2 + 1 : N + 3 };   // when nothing is seen yet. Till its last call it is no chunk at all: the piece keeps its place at the
       p.brew.ms = loading || placing ? 0 : CHUNK_MS;   // head of the queue, and is drawn as its far ground, or the sea's picture of it, as any unbuilt piece is.
       const c = buildChunk(p.x0 / CH, p.z0 / CH, fine ? 2 * N : N, p.brew);
-      if (c !== p.brew) { p.brew = null; p.near = c; nearQueue.shift(); if (p.near) p.near.hts = p.near.ds = p.near.who = null; }
+      if (c !== p.brew) { p.brew = null; p.near = c; nearQueue.shift(); if (p.near) p.near.hts = p.near.ds = p.near.who = null; chartDue.push(p); }
     } else { nearQueue.shift(); busy = tendLand.rich = true; p.near = buildGround(p.b, p.x0, p.z0, N); if (p.near) { if (p.b === moon) buildRocks(p.near, p.f); p.near.hts = p.near.ds = p.near.who = null; } }
   }
   let made = busy ? 9 : 0;                            // (a frame that builds a chunk with everything on it builds nothing else)
@@ -2048,10 +2048,11 @@ function tendLand(busy){                              // busy: this frame has ha
       p.d = awayOf(p);
       if (p.d < NEAR_REACH && !p.near) nearQueue.push(p);
       else if (p.d > NEAR_REACH + 8 && p.brew) { if (p.brew.made) for (const buf of [p.brew.made.grid, p.brew.made.veg, p.brew.made.grass, p.brew.made.cutBuf]) if (buf) gl.deleteBuffer(buf); p.brew = null; }
-      else if (p.d > NEAR_REACH + 8 && p.near) { for (const buf of [p.near.grid, p.near.veg, p.near.grass, p.near.rocks, p.near.cutBuf]) if (buf) gl.deleteBuffer(buf); p.near = null; }
+      else if (p.d > NEAR_REACH + 8 && p.near) { for (const buf of [p.near.grid, p.near.veg, p.near.grass, p.near.rocks, p.near.cutBuf]) if (buf) gl.deleteBuffer(buf); p.near = null; chartDue.push(p); }
     }
     nearQueue.sort((p, q) => p.d - q.d);
   }
+  chartMend();
 }
 
 // The chart: every island of the planet as a picture of its maps — how far inland or offshore each spot is, and
@@ -2084,6 +2085,76 @@ function chartLand(x, z){
     return b;
   };
   return (px(i, j) * (1 - fx) + px(i + 1, j) * fx) * (1 - fz) + (px(i, j + 1) * (1 - fx) + px(i + 1, j + 1) * fx) * fz >= 127.5;
+}
+// The land that the ground near the camera draws is taken out of the chart. The sea's own surface lies under
+// everything, and shows wherever the ground draws nothing: beyond the ground's own shallows, and where a cut
+// triangle's water is left out. There it painted land wherever the chart had land (SEA_FS); and the chart is far
+// coarser than the ground near the camera, so off a shore of that ground it painted a flat strand at a cliff's
+// foot, and a pale ring round an island, that the ground knows nothing of. So a texel of the chart whose land a
+// near chunk draws is made shallow water (as deep as the texels round it that are sea, and no deeper than a fifth
+// of a unit of the chart's number: the ground's own shallows end at three tenths), for as long as that chunk is
+// there, and is given its land back when the chunk is let go: the sea is pale at the foot of that shore, as it was
+// beside the land the chart had there, and no land is painted. The chart is read between its
+// texels, so land that no near chunk draws must keep its whole shape: a texel of land is so changed only if every
+// texel round it is the sea's, or is land that a near chunk draws too. Land beyond the near ground, and an islet
+// too small for the mesh to have found, are therefore painted from the chart to their last point, as they were.
+// (Not for the bare ground further off: its mesh is as coarse as the chart, and as much of what the chart paints
+// beside it is real land that the mesh has missed as is not. And only the chart's full size is rewritten, a
+// piece's worth at a time as its chunk comes and goes; its smaller copies, read from far off, are left.)
+let chartPx = null;                                   // the real Earth's chart as it was made, kept once it has been given to the GPU
+const chartDue = [], chartBit = new Uint8Array(18 * 18 * 4);   // the pieces whose near chunk has come or gone since the chart was last put right; and room for one piece's worth of it
+// Which of the chart's texels a piece's ground draws the land of: a texel is so where a corner of that ground's own
+// mesh, within the texel, is ashore. ds: how far inland the ground's corners are, W to a row (a row and a column
+// more all round), n cells a side.
+function chartCover(ds, W, n, cell, x0, z0){
+  const i0 = Math.ceil((x0 + MAPX) / MAPCELL - 0.5), j0 = Math.ceil((z0 + MAPZ) / MAPCELL - 0.5), w = Math.ceil((x0 + CH + MAPX) / MAPCELL - 0.5) - i0, h = Math.ceil((z0 + CH + MAPZ) / MAPCELL - 0.5) - j0, m = new Uint8Array(w * h);
+  for (let j = 0; j < h; j++) for (let i = 0; i < w; i++) {
+    const x = (i0 + i + 0.5) * MAPCELL - MAPX - x0, z = (j0 + j + 0.5) * MAPCELL - MAPZ - z0;   // (the texel's middle, from the piece's corner)
+    const a0 = Math.max(0, Math.floor((x - MAPCELL / 2) / cell)), a1 = Math.min(n, Math.ceil((x + MAPCELL / 2) / cell)), b0 = Math.max(0, Math.floor((z - MAPCELL / 2) / cell)), b1 = Math.min(n, Math.ceil((z + MAPCELL / 2) / cell));
+    look: for (let b = b0; b <= b1; b++) for (let a = a0; a <= a1; a++) if (ds[(b + 1) * W + a + 1] > 0) { m[j * w + i] = 1; break look; }
+  }
+  return { i0, j0, w, h, m };
+}
+// The column of the chart, within a face's own map, that a column stands for: itself; or, for the one column kept
+// beyond each side of a map (it repeats the map's edge: see chartReal), the edge's; or -1, between two maps.
+function chartCol(i){
+  const x = (i + 0.5) * MAPCELL - MAPX, u = x - faceX(clamp(Math.floor(x / PITCH + 3), 0, 5));
+  return Math.abs(u) <= MAPZ ? i : Math.abs(u) <= MAPZ + MAPCELL ? (u < 0 ? i + 1 : i - 1) : -1;
+}
+// Whether the land at a texel of the chart (a column within a face's own map) is drawn by the ground near the
+// camera: by its piece's chunk, if that is there and is what a frame draws.
+function chartDrawn(i, j){
+  const x = (i + 0.5) * MAPCELL - MAPX, f = clamp(Math.floor(x / PITCH + 3), 0, 5);
+  const p = pieces[(f * PIECES_SIDE + Math.min(PIECES_SIDE - 1, Math.floor((j + 0.5) * MAPCELL / CH))) * PIECES_SIDE + clamp(Math.floor((x - faceX(f) + MAPZ) / CH), 0, PIECES_SIDE - 1)];
+  const k = p.near && p.near.grid ? p.near.cover : null;
+  return !!k && i >= k.i0 && i < k.i0 + k.w && j >= k.j0 && j < k.j0 + k.h && k.m[(j - k.j0) * k.w + i - k.i0] === 1;
+}
+const chartIsLand = (i, j) => chartPx[(j * MAPW + i) * 4 + 1] > 0 && chartPx[(j * MAPW + i) * 4] > 127;   // (as the chart was made)
+// The chart put right about each piece whose near chunk has come or gone: its own texels and one more all round.
+function chartMend(){
+  if (!chartDue.length) return;
+  if (!chartPx) { chartDue.length = 0; return; }       // (the chart is not made yet: when it is, every piece with a chunk is put right at once — see tendChart)
+  gl.activeTexture(gl.TEXTURE2); gl.bindTexture(gl.TEXTURE_2D, mapTex);
+  for (const p of chartDue) {
+    if (p.b !== planet) continue;
+    const i0 = Math.max(0, Math.ceil((p.x0 + MAPX) / MAPCELL - 0.5) - 1), i1 = Math.min(MAPW - 1, Math.ceil((p.x0 + CH + MAPX) / MAPCELL - 0.5)), j0 = Math.max(0, Math.ceil((p.z0 + MAPZ) / MAPCELL - 0.5) - 1), j1 = Math.min(MAPH - 1, Math.ceil((p.z0 + CH + MAPZ) / MAPCELL - 0.5)), w = i1 - i0 + 1;
+    let q = 0;
+    for (let j = j0; j <= j1; j++) for (let i = i0; i <= i1; i++, q += 4) {
+      const at = (j * MAPW + i) * 4, ic = chartCol(i);
+      chartBit[q] = chartPx[at]; chartBit[q + 1] = chartPx[at + 1]; chartBit[q + 2] = chartPx[at + 2]; chartBit[q + 3] = chartPx[at + 3];
+      if (ic < 0 || !chartIsLand(i, j) || !chartDrawn(ic, j)) continue;
+      let sum = 0, seas = 0, whole = true;             // (the texels round it: the sea's depth among them; and is any of them land that no near chunk draws)
+      for (let b = -1; b <= 1 && whole; b++) for (let a = -1; a <= 1; a++) {
+        const jj = j + b, ii = chartCol(ic + a);
+        if ((!a && !b) || jj < 0 || jj >= MAPH || ii < 0) continue;
+        if (!chartIsLand(ic + a, jj)) { sum += chartPx[(jj * MAPW + ic + a) * 4]; seas++; } else if (!chartDrawn(ii, jj)) { whole = false; break; }
+      }
+      if (whole) chartBit[q] = seas ? Math.min(127, Math.max(118, Math.round(sum / seas))) : 118;   // (118: a fifth of a unit under water, by the chart's number)
+    }
+    gl.texSubImage2D(gl.TEXTURE_2D, 0, i0, j0, w, j1 - j0 + 1, gl.RGBA, gl.UNSIGNED_BYTE, chartBit.subarray(0, q));
+  }
+  gl.activeTexture(gl.TEXTURE0);
+  chartDue.length = 0;
 }
 function tendChart(budget){
   const job = chart;
@@ -2120,6 +2191,7 @@ function tendChart(budget){
   gl.generateMipmap(gl.TEXTURE_2D);
   gl.activeTexture(gl.TEXTURE0);
   chart = null;
+  if (real === 1) { chartPx = job.px; for (const p of pieces) if (p.b === planet && p.near) chartDue.push(p); chartMend(); }   // (kept, for the land that the ground near the camera draws to be taken out of it and put back)
   return true;
 }
 
