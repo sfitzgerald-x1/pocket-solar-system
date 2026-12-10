@@ -5452,6 +5452,7 @@ function step(dt){
   }
   for (let i = 0; i < 3; i++) s.lag[i] = (s.lag[i] + 0.7 * swing[i]) * Math.exp(-dt * 1.6);
   s.shipAx = s.rolled ? [spin(A[0], A[2].map(v => v * -s.rolled)), spin(A[1], A[2].map(v => v * -s.rolled)), A[2]] : A;
+  lampTend();
   lampGlow = clamp(lampGlow + (s.lamps ? dt / 0.4 : -dt / 0.2), 0, 1);   // (the lamps: 0.4 s coming up, 0.2 going out)
   // The ship's wash, for what grows under it: where it is now, and where it was a moment ago, fading.
   if (s.t - wakeAt[1] > 0.15) { wake.copyWithin(4, 0, 28); wakeAt.copyWithin(1, 0, 7); wakeBlow.copyWithin(1, 0, 7); }
@@ -5842,8 +5843,32 @@ function lampsNow(){
 // light again, so that it does not come and go along the line of dusk. And it stays for as long as they are on,
 // wherever the ship is: by day it is the one sign that they are, and on a touch screen the only way to put them out.
 let lampAsk = false, lampAskAt = -9;
+// THE LAMPS LIGHT THEMSELVES where they can do anything: the ship in the dark (by lampSun, as the button has it,
+// with the same two thresholds so that they do not come and go along the line of dusk), over a world with ground
+// in their reach, and low: standing, or in that world's flying air. Not in orbit, not between the worlds. They go
+// out again as the ship leaves that, if it was the game that lit them. Z IS THE PILOT'S: Z while they are lit puts
+// them out, and the game does not light them again that night; back in daylight that is forgotten. Z while they
+// are out lights them by hand, and those stay until Z, by day as by night. They are a light only: nothing of the
+// flight is changed by them. (lampBy: who lit them, "game" or "hand"; lampOut: put out by hand, this night;
+// lampWas: as the game last left them, so that a hand's change, by the key or the button, is known for one.)
+let lampDark = false, lampZone = false, lampBy = "", lampOut = false, lampSeen = -9, lampWas = false;
+function lampTend(){
+  if (s.lamps !== lampWas) { lampWas = s.lamps; lampBy = s.lamps ? "hand" : ""; lampOut = !s.lamps && lampZone; }
+  if (Math.abs(s.t - lampSeen) < 0.25) return;
+  lampSeen = s.t;
+  const at = sphereOf(s.pos), near = !!at && at !== sun && !s.boom;
+  const dark = near && lampSun() < (lampDark ? 0.30 : 0.05);
+  if (dark !== lampDark) { lampDark = dark; if (!dark && near) lampOut = false; }
+  let zone = false;
+  if (dark) { const rel = sub(s.pos, at.pos); zone = len(rel) - groundR(at, rel) < 30 && (!!s.on || s.fair > (lampZone ? 0 : 0.03)); }
+  if (zone === lampZone) return;
+  lampZone = zone;
+  if (zone) { if (!s.lamps && !lampOut) { s.lamps = lampWas = true; lampBy = "game"; } }
+  else if (s.lamps && lampBy === "game") { s.lamps = lampWas = false; lampBy = ""; }
+}
 function lampOffer(at){
   if (s.lamps) return true;
+  if (!touchy) return lampZone;           // (at a desk: where they are lit, or would be but for Z)
   if (Math.abs(s.t - lampAskAt) > 0.25) {
     lampAskAt = s.t;
     if (!at || at === sun) lampAsk = false;
@@ -8124,7 +8149,7 @@ function readout(){
       cruiseWord.textContent = s.cruise ? "CRUISE" : ""; cruiseWord.style.display = can && s.cruise && !wide ? "block" : "none";
       const disp = wide ? "flex" : "block", two = w => wide ? w.replace(" ", "\n") : w;   // (sideways on a phone each is a button of the right thumb's grid, its two words one over the other)
       cruiseBtn.textContent = (touchy ? "" : "C  ") + (s.cruise ? two("LEAVE CRUISE") : "CRUISE"); cruiseBtn.style.display = can && !hudFits() ? disp : "none"; viewBtn.textContent = (touchy ? "" : "V  ") + two(view); viewBtn.style.display = can && s.cruise ? disp : "none";
-      lampBtn.textContent = (touchy ? "" : "Z  ") + (s.lamps ? two("LIGHTS OFF") : "LIGHTS"); lampBtn.style.display = lamps ? disp : "none";
+      lampBtn.textContent = touchy ? (s.lamps ? two("LIGHTS OFF") : "LIGHTS") : "Z  LIGHTS"; lampBtn.style.background = s.lamps ? "rgba(255,255,255,.24)" : "rgba(8,12,28,.45)"; lampBtn.style.display = lamps ? disp : "none";
     }
     { const land = landOffer(few); if (land !== landBtn.shown || touchy !== landBtn.touchy) { landBtn.shown = land; landBtn.touchy = touchy; landBtn.textContent = touchy ? "LAND" : "B  LAND"; landBtn.style.display = land ? (wide ? "flex" : "block") : "none"; landBtn.boxed = null; }
       { const boxed = hudFits(); if (boxed !== landBtn.boxed) { landBtn.boxed = boxed; landBtn.style.display = landBtn.shown && !boxed ? (wide ? "flex" : "block") : "none"; } }   // (while the head-up box is drawn, B LAND is its cue, not the row's chip)
@@ -8582,6 +8607,7 @@ sky.pilot.worlds = WORLDS; sky.pilot.planets = PLANETS; sky.pilot.planetAt = pla
 sky.pilot.shadeOf = b => { const r = shadeOf(b); return r ? { red: r.red, seen: sunPast(b.pos, planet) } : null; };   // (for tests: one of the other planets in the Earth's shadow — how much of the red is seen on it, and the share of the sun seen from its centre)
 sky.pilot.lamp = { glsl: LAMP, tell: lampTell };   // (for the other files' shaders: the lamps' light as GLSL — u_lamp, u_lampTo, lamp(P, n) — and what sets its uniforms)
 sky.pilot.hover = (height, gain) => { HOVER[0] = height; HOVER[1] = gain; HOVER_ZONE = 3 * height + 2; };   // (for filming: R alone carries the ship to another height, and no faster than another pace, from now on. Nothing in the page calls it, and no key, touch or address reaches it)
+sky.pilot.lampWhy = () => ({ by: lampBy, out: lampOut, zone: lampZone, dark: lampDark, sun: lampSun() });   // (for tests: who lit the lamps, and why)
 sky.pilot.lamps = (on, now) => { if (on !== undefined) s.lamps = !!on; if (now) { lampGlow = s.lamps ? 1 : 0; lampFor = -1; } return { on: s.lamps, glow: lampGlow }; };   // (for tests: the lamps put on or out — at once, with `now` — and how far up they have come)
 sky.pilot.eclipse = () => ({ on: shade.on, seen: shade.seen, moonlit: shade.moonlit, by: shade.by === moon ? "moon" : shade.by.name });   // (for tests: the Moon's shadow on the Earth now — whether it is, the share of the sun seen from the camera — and the Moon's own light)
 sky.pilot.sunLeft = p => shade.on ? sunPast(p, shade.by) : 1;   // (for whatever else is lit by the sun over the Earth: the share of its disc the Moon leaves showing at a place — in the system's axes, as the ship's place is — 1 at once when the Moon's shadow is nowhere near)
