@@ -396,6 +396,7 @@ function isleEase(q, one, was){                        // how much of the Earth'
 }
 function earthLand(p){
   const m = terra.earth.height(p[0], p[1], -p[2]);   // (-z: see realUv)
+  earthLand.alt = m;                                  // (its true height over the sea, in metres: the shore is found by it — see shoreCut)
   if (m <= 0) { earthLand.was = m * EARTH_UP * EARTH_WAS / EARTH_TALL; return m * EARTH_UP; }
   // The small real islands (terrain.js: finer patches of the grid) are oceanic volcanoes, steeper than any range the
   // coarse grid can hold: drawn as many times too tall as the rest, the steepest would stand taller than they are wide.
@@ -1303,44 +1304,51 @@ const wild = (kind, like) => ({ kind, growth: GROWTH[like], real: true, seed: 0 
 const SWARD_REAL = [0.30, 0.50, 0.60, 1, 1, 0.40, 0.45, 0], SWARD_TALL = [1.0, 0.75, 0.8, 1.15, 1.0, 0.9, 0.55, 0.7], SWARD_SEED = [0, 0.03, 0.05, 0.14, 0.08, 0.10, 0, 0];
 const WILDS = { jungle: wild(RAINFOREST, JUNGLE), meadow: wild(VELD, MEADOW), taiga: wild(TAIGA, BAR), woods: wild(WOODS, BAR), plains: wild(PLAINS, BAR), bush: wild(BUSH, BAR), fell: wild(FELL, BAR), waste: wild(WASTE, BAR) };
 const COUNTRY = [null, null, WILDS.fell, WILDS.taiga, WILDS.woods, WILDS.jungle, WILDS.meadow, WILDS.plains, WILDS.bush, WILDS.waste];   // by terrain.js's class of land cover
-// The shore of a steep coast. A corner of the ground's mesh that is in the sea lies at the sea's own level (its bed
-// is not in the mesh), and the water is drawn only where a triangle stands under SHORE_H of height: or the sea would
-// be painted up a cliff's face (see LAND_FS). So where the first corner ashore stands high, the land was drawn from
-// the sea's corner up, and the coast followed the mesh's own edges and not the shore: a saw of teeth a cell deep, all
-// leaning the one way the squares are cut (quads). There the triangles the shore crosses are cut along it instead:
-// the corners made on the shore lie at the sea's level, the sea's side of them is flat water, and the land rises from
-// the shore itself. Only there: an edge whose shore stands under SHORE_H is left as it was, and so is every low
-// coast, to the last number. The ship stands on the ground as it is cut (standR), and so does what is planted
-// (buildChunk): the three go by shoreCut alone. (One thing more is the picture's alone. Beyond its own shallows the
+// The shore. A corner of the ground's mesh that is in the sea lies at the sea's own level (its bed is not in the
+// mesh), and the water is drawn where the number inland is under nothing and the ground stands under SHORE_H of
+// height: or the sea would be painted up a cliff's face (see LAND_FS). Left at that, a coast follows the mesh and
+// not the shore. Where the first corner ashore stands high, the land is drawn from the sea's corner up: a saw of
+// teeth a cell deep, all leaning the one way the squares are cut (quads). Where it stands low, the water ends
+// where the corners' numbers inland come to nothing between them; and the land's number is never small (the lowest
+// land is drawn, and numbered, as standing some metres up) while a shallow sea's is: so the water ends hard by the
+// sea's corner wherever the real shore lies between the two, and a low coast is stepped by the cell. So every
+// triangle the shore crosses is cut along it. On each edge from a corner in the sea to a corner ashore the shore is
+// put where the real ground comes to the sea's level between them, by the two corners' true heights (alt: metres,
+// under the sea's level and over it). The corners made there lie at the sea's level, with nothing for their number
+// inland; the sea's side of them is flat water, and the land rises from the shore itself. The ship stands on the
+// ground as it is cut (standR), and so does what is planted and the grass (buildChunk): all go by shoreCut alone.
+// And the beach is laid from that shore: each corner of the ground is told how far off it lies (shoreOff), and the
+// ground's sand and the grass's edge both go by that one number (see countryAt): so they meet along a line that
+// runs with the water.
+// (One thing more is the picture's alone. Beyond its own shallows — where the number inland is under -0.30 — the
 // ground draws no water: the sea's own surface shows there, and paints land wherever the chart has land (SEA_FS).
-// The chart is far coarser than the mesh, and has land in places off a steep shore; with the ground's water drawn
-// between that land and the cliff there would be a channel along the cliff's foot. So a cut triangle's water is left
-// out where the chart has land in it, and the chart's land lies against the shore as a strand: see shoreMesh.)
-const SHORE_H = 0.006, SHORE = { at: new Float64Array(27), d: [0, 0, 0], h: [0, 0, 0], x: [0, 0, 0], y: [0, 0, 0], up: [0, 0, 0], in: [0, 0, 0], inland: 0 };
+// The chart is far coarser than the mesh, and has land in places off a shore; where the sea is as deep as that at
+// a cut triangle's own corner, the ground's water would be a strip between that land and the shore, a channel
+// along a cliff's foot. So there a cut triangle's water is left out where the chart has land in it, and the chart's
+// land lies against the shore as a strand: see shoreMesh.)
+const SHORE_H = 0.006, SHORE = { at: new Float64Array(27), d: [0, 0, 0], h: [0, 0, 0], m: [0, 0, 0], x: [0, 0, 0], y: [0, 0, 0], up: [0, 0, 0], in: [0, 0, 0], inland: 0 };
 // How far inland the picture has a corner of the real ground. d: as the planting has it; was: its height as it stood at EARTH_WAS (see buildGround).
 const shownD = (d, was) => d > 0 ? d + (14 * was - d) * (1 - sstep(0.006, 0.03, was)) : d;
-// Where the shore crosses an edge of the mesh, as a share of the way from its corner in the sea (d0, under nothing)
-// to its corner ashore (d1, standing h1 over the sea): where the land would have been drawn from short of it; else 0.
-const shoreOn = (d0, d1, h1) => { const t = d0 / (d0 - d1); return t * h1 > SHORE_H ? t : 0; };
+// Where the shore crosses an edge of the mesh, as a share of the way from its corner in the sea to its corner
+// ashore: where the real ground comes to the sea's level, by the two corners' true heights (m0 under it, m1 over).
+const shoreOn = (m0, m1) => m0 / (m0 - m1);
 // A triangle of the mesh, cut along the shore. d0, d1, d2: how far inland its corners are drawn; h0, h1, h2: how
-// high they stand over the sea. Returns how many triangles it is cut into (none: it is left whole) and leaves their
-// corners in SHORE.at, three numbers each: from which of its corners, toward which, and what share of the way (one of
-// its own corners: toward itself, none of the way). A corner on the shore is always told from the sea's end of its
-// edge, so the two triangles that share an edge make the same corner on it.
-function shoreCut(d0, d1, d2, h0, h1, h2){
-  const wet = (d0 < 0) + (d1 < 0) + (d2 < 0);
-  if (wet % 3 === 0 || !(d0 * d1 * d2)) return 0;      // (all sea, or all land; or a corner on the shore itself)
-  const d = SHORE.d, h = SHORE.h, at = SHORE.at; d[0] = d0; d[1] = d1; d[2] = d2; h[0] = h0; h[1] = h1; h[2] = h2;
+// high they stand over the sea; m0, m1, m2: their true heights (alt). Returns how many triangles it is cut into
+// (none: the shore does not cross it) and leaves their corners in SHORE.at, three numbers each: from which of its
+// corners, toward which, and what share of the way (one of its own corners: toward itself, none of the way). A
+// corner on the shore is always told from the sea's end of its edge, so the two triangles that share an edge make
+// the same corner on it.
+function shoreCut(d0, d1, d2, h0, h1, h2, m0, m1, m2){
+  const wet = (m0 < 0) + (m1 < 0) + (m2 < 0);
+  if (wet % 3 === 0 || !(m0 * m1 * m2)) return 0;      // (all sea, or all land; or a corner on the shore itself)
+  const d = SHORE.d, h = SHORE.h, m = SHORE.m, at = SHORE.at; d[0] = d0; d[1] = d1; d[2] = d2; h[0] = h0; h[1] = h1; h[2] = h2; m[0] = m0; m[1] = m1; m[2] = m2;
   // o: the corner that is alone on its side of the shore; a, b: the two after it, in the triangle's own order
-  const sea = wet === 1, o = (sea ? d0 < 0 : d0 > 0) ? 0 : (sea ? d1 < 0 : d1 > 0) ? 1 : 2, a = (o + 1) % 3, b = (o + 2) % 3;
-  const ta = sea ? shoreOn(d[o], d[a], h[a]) : shoreOn(d[a], d[o], h[o]), tb = sea ? shoreOn(d[o], d[b], h[b]) : shoreOn(d[b], d[o], h[o]);
-  if (!ta && !tb) return 0;
+  const sea = wet === 1, o = (sea ? m0 < 0 : m0 > 0) ? 0 : (sea ? m1 < 0 : m1 > 0) ? 1 : 2, a = (o + 1) % 3, b = (o + 2) % 3;
+  const ta = sea ? shoreOn(m[o], m[a]) : shoreOn(m[a], m[o]), tb = sea ? shoreOn(m[o], m[b]) : shoreOn(m[b], m[o]);
   let n = 0;
   const own = c => { at[n++] = c; at[n++] = c; at[n++] = 0; }, A = () => { at[n++] = sea ? o : a; at[n++] = sea ? a : o; at[n++] = ta; }, B = () => { at[n++] = sea ? o : b; at[n++] = sea ? b : o; at[n++] = tb; };
-  if (ta && tb) { own(o); A(); B(); A(); own(a); own(b); A(); own(b); B(); }   // the corner that is alone, cut off; and the four-sided rest, as two
-  else if (ta) { own(o); A(); own(b); A(); own(a); own(b); }                   // (cut on one of the two edges only: from the corner made there to the corner across from it)
-  else { own(o); own(a); B(); B(); own(a); own(b); }
-  return n / 9;
+  own(o); A(); B(); A(); own(a); own(b); A(); own(b); B();   // the corner that is alone, cut off; and the four-sided rest, as two
+  return 3;
 }
 // How high over the sea a triangle that shoreCut has just cut into n stands at a place in it. w1, w2: the place, as
 // shares of the triangle's second and third corners. Leaves SHORE.inland: how far inland the place is drawn.
@@ -1361,19 +1369,49 @@ function shoreH(n, w1, w2){
 }
 // How high over the sea the ground is drawn at a place in a square of the mesh, where the triangle of the square that
 // the place is in (as quads cuts it) is cut along the shore; elsewhere -1. (fx, fz): how far across the square the
-// place is; ha, hb, hc, hd and da, db, dc, dd: the heights over the sea, and the numbers inland, of its corners
-// (0,0), (1,0), (0,1), (1,1).
-function shoreUp(fx, fz, ha, hb, hc, hd, da, db, dc, dd){
-  const low = fx + fz < 1, n = low ? shoreCut(da, dc, db, ha, hc, hb) : shoreCut(db, dc, dd, hb, hc, hd);
+// place is; ha, hb, hc, hd, da, db, dc, dd and ma, mb, mc, md: the heights over the sea, the numbers inland and
+// the true heights of its corners (0,0), (1,0), (0,1), (1,1).
+function shoreUp(fx, fz, ha, hb, hc, hd, da, db, dc, dd, ma, mb, mc, md){
+  const low = fx + fz < 1, n = low ? shoreCut(da, dc, db, ha, hc, hb, ma, mc, mb) : shoreCut(db, dc, dd, hb, hc, hd, mb, mc, md);
   return !n ? -1 : low ? shoreH(n, fz, fx) : shoreH(n, 1 - fx, fx + fz - 1);
 }
-// A chunk's ground, cut along the shore. grid: its corners as buildGround has made them, n cells a side. Returns
-// nothing where no triangle of it is cut; else its corners with those made on the shore after them, and its own list
-// of triangles. A corner on the shore has what its edge has there of everything (its normal, what grows), but lies
-// at the sea's level, on the shore. Of the triangles a triangle is cut into, one that is all water is left out of
-// the list where the chart has land (chartLand): the sea's surface draws that land there, against the shore.
-function shoreMesh(grid, n){
-  const own = (n + 1) * (n + 1);
+// How far from the shore each corner of a chunk's ground lies, along the map, in units: over nothing ashore, under
+// it out at sea; no further than SHORE_FAR either way, which is further than any beach is wide. alt: the corners'
+// true heights, n cells a side and a row and a column more all round, as buildGround keeps them. The shore is the
+// line the mesh is cut along (shoreCut: on each edge, where the real ground comes to the sea's level), in this
+// chunk and in the row of squares round it; nothing where there is none of it. (A height over a slope was how the
+// beach was told how far off the water was: but the lowest land is drawn as standing some metres up however little
+// it stands over the sea, so that told of a square's side and not of the shore.)
+const SHORE_FAR = 0.4;
+function shoreOff(alt, n, cell){
+  const W = n + 3, reach = Math.max(1, Math.ceil(SHORE_FAR / cell)), far = (SHORE_FAR / cell) * (SHORE_FAR / cell);
+  let off = null;
+  for (let j = 0; j < W - 1; j++) for (let i = 0; i < W - 1; i++) for (let h = 0; h < 2; h++) {
+    // (each square's two triangles, as quads cuts it: (0,0) (0,1) (1,0), and (1,0) (0,1) (1,1))
+    const k0 = j * W + i + h, k1 = (j + 1) * W + i, k2 = (j + h) * W + i + 1, m0 = alt[k0], m1 = alt[k1], m2 = alt[k2], wet = (m0 < 0) + (m1 < 0) + (m2 < 0);
+    if (wet % 3 === 0 || !(m0 * m1 * m2)) continue;
+    const sea = wet === 1, ko = (sea ? m0 < 0 : m0 > 0) ? k0 : (sea ? m1 < 0 : m1 > 0) ? k1 : k2, ka = ko === k0 ? k1 : ko === k1 ? k2 : k0, kb = ko === k0 ? k2 : ko === k1 ? k0 : k1;
+    const mo = alt[ko], ta = mo / (mo - alt[ka]), tb = mo / (mo - alt[kb]), xo = ko % W, zo = (ko - xo) / W;   // (the corner alone on its side of the shore, and where the shore crosses the two edges from it: in cells)
+    const ax = xo + (ka % W - xo) * ta, az = zo + (((ka / W) | 0) - zo) * ta, ux = xo + (kb % W - xo) * tb - ax, uz = zo + (((kb / W) | 0) - zo) * tb - az, l2 = ux * ux + uz * uz;
+    if (!off) off = new Float32Array(W * W).fill(far);
+    for (let cj = Math.max(0, j - reach + 1), cj1 = Math.min(W - 1, j + reach); cj <= cj1; cj++) for (let ci = Math.max(0, i - reach + 1), ci1 = Math.min(W - 1, i + reach); ci <= ci1; ci++) {
+      const t = l2 > 0 ? Math.min(1, Math.max(0, ((ci - ax) * ux + (cj - az) * uz) / l2)) : 0, dx = ci - ax - ux * t, dz = cj - az - uz * t, dd = dx * dx + dz * dz, q = cj * W + ci;
+      if (dd < off[q]) off[q] = dd;
+    }
+  }
+  if (off) for (let q = 0; q < W * W; q++) off[q] = (alt[q] < 0 ? -cell : cell) * Math.sqrt(off[q]);
+  return off;
+}
+// A chunk's ground, cut along the shore. grid: its corners as buildGround has made them, n cells a side; alt: their
+// true heights, as buildGround keeps them (a row and a column more all round). Returns nothing where no triangle of
+// it is cut; else its corners with those made for the cut after them, and its own list of triangles. A corner on
+// the shore has what its edge has there of everything (its normal, what grows), but lies at the sea's level, on the
+// shore, with nothing for its number inland and nothing for how far off the shore is. Of the triangles a triangle
+// is cut into, one that is all water, with the sea at a corner of its own too deep for the ground to draw (under
+// -0.30), is left out of the list where the chart has land (chartLand): the sea's surface draws that land there,
+// against the shore.
+function shoreMesh(grid, n, alt){
+  const own = (n + 1) * (n + 1), V = n + 1, W = n + 3, altOf = v => alt[(((v / V) | 0) + 1) * W + v % V + 1];
   let lo = 0, hi = 0;
   for (let v = 6; v < own * 11; v += 11) { const d = grid[v]; if (d < lo) lo = d; else if (d > hi) hi = d; }
   if (!(lo < 0 && hi > 0)) return null;                 // (all land, or all sea: no shore in it)
@@ -1381,23 +1419,24 @@ function shoreMesh(grid, n){
   let idx = null, m = 0;
   for (let q = 0; q < list.length; q += 3) {
     c[0] = list[q]; c[1] = list[q + 1]; c[2] = list[q + 2];
-    const k = shoreCut(grid[c[0] * 11 + 6], grid[c[1] * 11 + 6], grid[c[2] * 11 + 6], grid[c[0] * 11 + 1] - SEA, grid[c[1] * 11 + 1] - SEA, grid[c[2] * 11 + 1] - SEA);
+    const d0 = grid[c[0] * 11 + 6], d1 = grid[c[1] * 11 + 6], d2 = grid[c[2] * 11 + 6];
+    const k = (d0 < 0) === (d1 < 0) && (d0 < 0) === (d2 < 0) ? 0 : shoreCut(d0, d1, d2, grid[c[0] * 11 + 1] - SEA, grid[c[1] * 11 + 1] - SEA, grid[c[2] * 11 + 1] - SEA, altOf(c[0]), altOf(c[1]), altOf(c[2]));
     if (!k) { if (idx) { idx[m++] = c[0]; idx[m++] = c[1]; idx[m++] = c[2]; } continue; }
     if (!idx) { idx = new Uint16Array(3 * list.length); idx.set(list.subarray(0, q)); m = q; }   // (the first that is cut: the list so far is the grid's own; and no triangle is cut into more than three)
     for (let e = 0; e < k * 9; e += 3) {
-      if (e % 9 === 0) {                               // (the next of the triangles it is cut into: is it all the sea's, and has the chart land at a corner of it, or at its middle?)
-        let wet = true, land = false, mx = 0, mz = 0;
-        for (let q = e; q < e + 9; q += 3) if (at[q] === at[q + 1] && !(grid[c[at[q]] * 11 + 6] < 0)) wet = false;
-        if (wet) for (let q = e; q < e + 9; q += 3) { const u = c[at[q]] * 11, v = c[at[q + 1]] * 11, x = grid[u] + (grid[v] - grid[u]) * at[q + 2], z = grid[u + 2] + (grid[v + 2] - grid[u + 2]) * at[q + 2]; if (chartLand(x, z)) land = true; mx += x / 3; mz += z / 3; }
-        if (wet && (land || chartLand(mx, mz))) { e += 6; continue; }
+      if (e % 9 === 0) {                               // (the next of the triangles it is cut into: is it all the sea's, and deep at a corner of its own; and has the chart land at a corner of it, or at its middle?)
+        let wet = true, deep = false, land = false, mx = 0, mz = 0;
+        for (let q = e; q < e + 9; q += 3) if (at[q] === at[q + 1]) { const dq = grid[c[at[q]] * 11 + 6]; if (!(dq < 0)) wet = false; else if (dq < -0.30) deep = true; }
+        if (wet && deep) for (let q = e; q < e + 9; q += 3) { const u = c[at[q]] * 11, v = c[at[q + 1]] * 11, x = grid[u] + (grid[v] - grid[u]) * at[q + 2], z = grid[u + 2] + (grid[v + 2] - grid[u + 2]) * at[q + 2]; if (chartLand(x, z)) land = true; mx += x / 3; mz += z / 3; }
+        if (wet && deep && (land || chartLand(mx, mz))) { e += 6; continue; }
       }
       const u = c[at[e]], v = c[at[e + 1]], t = at[e + 2];
       if (u === v) { idx[m++] = u; continue; }
       let w = made.get(u * 65536 + v);
       if (w === undefined) {
-        made.set(u * 65536 + v, w = own + more.length / 11);
+        w = own + more.length / 11; made.set(u * 65536 + v, w);
         for (let i = 0; i < 11; i++) more.push(grid[u * 11 + i] + (grid[v * 11 + i] - grid[u * 11 + i]) * t);
-        more[more.length - 10] = SEA; more[more.length - 5] = 0;
+        const p = more.length - 11; more[p + 1] = SEA; more[p + 6] = 0; more[p + 10] = 0;
       }
       idx[m++] = w;
     }
@@ -1411,8 +1450,8 @@ function shoreMesh(grid, n){
 function buildGround(b, x0, z0, n, part){
   const cell = (b.ch || CH) / n, W = n + 3, earth = b === planet && real === 1, list = b === planet ? islesIn(x0 - cell, z0 - cell, x0 + CH + cell, z0 + CH + cell) : null;
   if (list && !list.length && !earth) return null;
-  const st = part && part.hts ? part : Object.assign(part || {}, { hts: new Float32Array(W * W), ds: new Float32Array(W * W), who: list ? new Array(W * W) : null, was: list ? new Float32Array(W * W) : null, more: new Float32Array(W * W * 3), most: -9, j: 0 });
-  const { hts, ds, who, was, more } = st, p = [0, 0, 0], j1 = part ? Math.min(W, st.j + part.rows) : W;
+  const st = part && part.hts ? part : Object.assign(part || {}, { hts: new Float32Array(W * W), ds: new Float32Array(W * W), who: list ? new Array(W * W) : null, was: list ? new Float32Array(W * W) : null, alt: earth ? new Float32Array(W * W) : null, more: new Float32Array(W * W * 3), most: -9, j: 0 });
+  const { hts, ds, who, was, alt, more } = st, p = [0, 0, 0], j1 = part ? Math.min(W, st.j + part.rows) : W;
   let most = st.most;
   for (let j = st.j; j < j1; j++) for (let i = 0; i < W; i++) {
     const k = j * W + i, x = x0 + (i - 1) * cell, z = z0 + (j - 1) * cell;
@@ -1425,6 +1464,7 @@ function buildGround(b, x0, z0, n, part){
         // and at sea, fourteen times its depth at that scale. was: that height, kept for the ground's corners and
         // the planting.)
         const g = earthLand(onGlobe(b, x, SEA, z, p));
+        alt[k] = earthLand.alt;
         if (g > h) {
           h = g; stood = earthLand.was; d = 0.06 + 9 * stood; isle = null; more[k * 3] = -1;
           const kind = terra.earth.cover(p[0], p[1], -p[2]), wt = terra.earth.weights, warm = Math.abs(p[1]) < 0.47 * Math.hypot(p[0], p[1], p[2]);
@@ -1464,7 +1504,10 @@ function buildGround(b, x0, z0, n, part){
     }
     else { const g = who[k] ? who[k].growth : GROWTH[0]; grid[q++] = g[0]; grid[q++] = g[1]; grid[q++] = g[2]; grid[q++] = g[3]; }
   }
-  const shore = earth ? shoreMesh(grid, n) : null;     // (a steep coast: cut along its shore, and then drawn by its own list of corners: cutBuf and cutN, as grounds takes them)
+  const off = earth ? shoreOff(alt, n, cell) : null;   // (how far from the shore each corner is: the last of a corner's numbers, on the real ground, which had no use for it)
+  if (earth) for (let j = 0, v = 7; j <= n; j++) for (let i = 0; i <= n; i++, v += 11) if (grid[v] === -1) grid[v + 3] = off ? off[(j + 1) * W + i + 1] : SHORE_FAR;
+  const shore = earth ? shoreMesh(grid, n, alt) : null;   // (a coast: cut along its shore, and then drawn by its own list of corners: cutBuf and cutN, as grounds takes them)
+  buildGround.alt = alt; buildGround.off = off;        // (the corners' true heights, and how far from the shore they are, for what is planted on this ground: see buildChunk)
   const buf = gl.createBuffer(); gl.bindBuffer(gl.ARRAY_BUFFER, buf); gl.bufferData(gl.ARRAY_BUFFER, shore ? shore.grid : grid, gl.STATIC_DRAW);
   let cutBuf = null;
   if (shore) { cutBuf = gl.createBuffer(); gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, cutBuf); gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, shore.idx, gl.STATIC_DRAW); }
@@ -1570,12 +1613,20 @@ function buildChunk(cx, cz, cells, part){
   const c = buildGround(planet, cx * CH, cz * CH, cells, part), cell = CH / cells;   // (cell: the ground's own cell; CELL and N stay the plants' grid)
   if (c && c === part) return part;                    // (its ground is not all built yet)
   if (!c) return { grid: null };
-  const { hts, ds, who, was, W, x0, z0 } = c;
-  c.hts = c.ds = c.who = c.was = null;
+  const { hts, ds, who, was, W, x0, z0 } = c, alt = buildGround.alt, off = buildGround.off;
+  c.hts = c.ds = c.who = c.was = buildGround.alt = buildGround.off = null;
   if (c.most <= 0.1) return c;
   const late = () => part && part.ms > 0 && performance.now() - part.began > part.ms;   // (this call has had its time)
-  // (A steep coast, cut along its shore — see shoreCut: how high the cut ground stands over the sea at (fx, fz) of the way across the square whose first corner is k; -1 where it is not cut there.)
-  const shown = k => Math.fround(shownD(ds[k], was[k])), cutAt = (k, fx, fz) => shoreUp(fx, fz, hts[k] - SEA, hts[k + 1] - SEA, hts[k + W] - SEA, hts[k + W + 1] - SEA, shown(k), shown(k + 1), shown(k + W), shown(k + W + 1));
+  // (A coast, cut along its shore — see shoreCut: how high the cut ground stands over the sea at (fx, fz) of the way across the square whose first corner is k; -1 where it is not cut there.)
+  const shown = k => Math.fround(shownD(ds[k], was[k])), cutAt = (k, fx, fz) => shoreUp(fx, fz, hts[k] - SEA, hts[k + 1] - SEA, hts[k + W] - SEA, hts[k + W + 1] - SEA, shown(k), shown(k + 1), shown(k + W), shown(k + W + 1), alt[k], alt[k + 1], alt[k + W], alt[k + W + 1]);
+  // (…and the sods on such a square. A sod lies on its square's four corners in two flat halves, as the ground did (see GRASS_VS); and a corner in the sea is at the sea's level, so a half the shore crosses
+  // would run out over the water, and over the ground as it is cut. So such a square has a sod for each of its halves that has land in it, the other half of each sunk out of sight. A half all ashore lies
+  // as it did. A half the shore crosses is laid along the real ground's own fall: each of its corners at its true height, at as much height drawn to the metre as whichever of its corners ashore has least
+  // (fall). That comes to the sea's level along the shore, where the cut ground does, and lies nowhere over it: no blade hangs over the water or the ground. fall: -1, a half all ashore; 9, a half all in the sea.
+  // And every sod of the real land carries how far from the shore its four corners are (offQ: as the ground's corners have it, a number of 0 to 254 each, two to a number of the sod's), for the grass's own beach
+  // and for its edge at the water: so on such a square the grass is as thick at a corner in the sea as on its land, and ends where the shore is and not across the square.)
+  const fall = (ma, ha, mb, hb, mc, hc) => ma > 0 && mb > 0 && mc > 0 ? -1 : Math.min(ma > 0 ? (ha - SEA) / ma : 9, mb > 0 ? (hb - SEA) / mb : 9, mc > 0 ? (hc - SEA) / mc : 9), laid = (f, m) => SEA + Math.max(-8, f * m);
+  const offQ = k => off ? Math.round(127 + 127 * Math.max(-1, Math.min(1, off[k] / SHORE_FAR))) : 254;
   // A spot on the ground as it is drawn: its height (returned), and at.d, at.isle and at.steep (rise over run) there.
   const at = (px, pz) => {
     const fx = (px - x0) / cell + 1, fz = (pz - z0) / cell + 1, ix = Math.min(W - 2, Math.floor(fx)), iz = Math.min(W - 2, Math.floor(fz)), tx = fx - ix, tz = fz - iz, k = iz * W + ix;
@@ -1789,7 +1840,8 @@ function buildChunk(cx, cz, cells, part){
         if (t00 + t10 + t01 + t11 <= 0 || n + 16 > SODS.length) continue;
         if (snowed[v] && snowed[v + 1] && snowed[v + V] && snowed[v + V + 1]) continue;   // (snow at all four corners: no blade would stand)
         const k = (j + 1) * W + i + 1, isle = who[k] || who[k + 1] || who[k + W] || who[k + W + 1], h00 = hts[k], h10 = hts[k + 1], h01 = hts[k + W], h11 = hts[k + W + 1];
-        if (c.cutN >= 0 && (cutAt(k, 0.25, 0.25) !== -1 || cutAt(k, 0.75, 0.75) !== -1)) continue;   // (a square cut along the shore: a sod lies on its four corners as they were, over ground that is no longer drawn so)
+        let halves = 1, fl = -1, fu = -1, m00 = 0, m10 = 0, m01 = 0, m11 = 0;
+        if (c.cutN >= 0) { m00 = alt[k]; m10 = alt[k + 1]; m01 = alt[k + W]; m11 = alt[k + W + 1]; if (m00 < 0 || m10 < 0 || m01 < 0 || m11 < 0) { halves = 2; fl = fall(m00, h00, m10, h10, m01, h01); fu = fall(m11, h11, m01, h01, m10, h10); const top = Math.max(m00 < 0 ? 0 : t00, m10 < 0 ? 0 : t10, m01 < 0 ? 0 : t01, m11 < 0 ? 0 : t11); if (m00 < 0) t00 = top; if (m10 < 0) t10 = top; if (m01 < 0) t01 = top; if (m11 < 0) t11 = top; } }   // (a square cut along the shore: a sod for each half — see fall)
         if (isle.real && !(who[k] && who[k + 1] && who[k + W] && who[k + W + 1])) {   // water at a corner, it may be: a lake the land cover tells of
           const l00 = lakeOf(i, j), l10 = lakeOf(i + 1, j), l01 = lakeOf(i, j + 1), l11 = lakeOf(i + 1, j + 1);
           if (Math.max(l00, l10, l01, l11) > 0.05) {     // the cell's grass at its thickest, less by the lake at each corner: under nothing from where the ground's lake passes 0.42 (it draws water from 0.45), and the shader has no blade there
@@ -1797,10 +1849,14 @@ function buildChunk(cx, cz, cells, part){
             t00 = by(t00, l00); t10 = by(t10, l10); t01 = by(t01, l01); t11 = by(t11, l11);
           }
         }
+        for (let half = 0; half < halves; half++) {
+        let s00 = h00, s10 = h10, s01 = h01, s11 = h11;
+        if (halves > 1) { const f = half ? fu : fl; if (f > 8 || n + 16 > SODS.length) continue; if (half) s00 = SEA - 8; else s11 = SEA - 8; if (f >= 0) { if (half) s11 = laid(f, m11); else s00 = laid(f, m00); s10 = laid(f, m10); s01 = laid(f, m01); } }
         SODS[n++] = x0 + i * cell; SODS[n++] = z0 + j * cell; SODS[n++] = cell; SODS[n++] = isle.real ? Math.min(Math.max((was[k] + was[k + 1] + was[k + W] + was[k + W + 1]) / Math.max(h00 + h10 + h01 + h11 - 4 * SEA, 1e-6), 1), Math.max(EARTH_WAS / EARTH_TALL, 1)) : 0;   // (the real land's: how many times taller it stood at EARTH_WAS — 1 or more; 0: an island's)
-        SODS[n++] = h00; SODS[n++] = h10; SODS[n++] = h01; SODS[n++] = h11;
+        SODS[n++] = s00; SODS[n++] = s10; SODS[n++] = s01; SODS[n++] = s11;
         SODS[n++] = t00; SODS[n++] = t10; SODS[n++] = t01; SODS[n++] = t11;
-        SODS[n++] = isle.real ? SWARD_TALL[isle.kind - RAINFOREST] : 1; SODS[n++] = isle.real ? SWARD_SEED[isle.kind - RAINFOREST] : 0.13; SODS[n++] = isle.growth[1]; SODS[n++] = (ds[k] + ds[k + 1] + ds[k + W] + ds[k + W + 1]) / 4 - isle.growth[0];
+        SODS[n++] = isle.real ? SWARD_TALL[isle.kind - RAINFOREST] : 1; SODS[n++] = isle.real ? SWARD_SEED[isle.kind - RAINFOREST] : 0.13; if (isle.real) { SODS[n++] = offQ(k) + 256 * offQ(k + 1); SODS[n++] = offQ(k + W) + 256 * offQ(k + W + 1); } else { SODS[n++] = isle.growth[1]; SODS[n++] = (ds[k] + ds[k + 1] + ds[k + W] + ds[k + W + 1]) / 4 - isle.growth[0]; }
+        }
         lo = Math.min(lo, h00, h10, h01, h11); hi = Math.max(hi, h00, h10, h01, h11); most = Math.max(most, t00, t10, t01, t11);
       }
       if (n / 16 > first) {                              // (the block: where its cells begin, how many; its middle on the globe and how far it reaches from there; how thick its thickest grass; a third of its width along the map's two axes, on the globe; how far a ninth of it reaches from its own middle)
@@ -2471,7 +2527,7 @@ const FS_HEAD = (FINE ? "#extension GL_OES_standard_derivatives : enable\n" : ""
 const COUNTRY_GLSL = `// What kind of country a place of the real land is, and (returned) its colour before anything is drawn on it. P: the
 // place in the map (y its height); upv: straight up there; steep: 1 less how nearly level it lies; v3: a fine number
 // of the place's own, 0..1 (the ground gives the turf picture's there; 0.5 is its mean). What it finds it leaves in K_….
-vec4 K_e; vec3 K_wood; float K_m, K_lat, K_v1, K_v2, K_g, K_warm, K_conifer, K_leafy, K_arid, K_tundra, K_savanna, K_level, K_rocky, K_beach, K_snow, K_run, K_shore = -1.0, K_was = ${(EARTH_WAS / EARTH_TALL).toFixed(4)}; vec3 K_true; vec4 K_hue;   // (K_true: the land's true colour at the place, as read; K_hue: what its colour close to is turned toward, and how far that is to be trusted: see hueOf)   // (K_shore: the place's height over the sea by its corners' numbers, set by the ground's own shader near a shore; else -1)
+vec4 K_e; vec3 K_wood; float K_m, K_lat, K_v1, K_v2, K_g, K_warm, K_conifer, K_leafy, K_arid, K_tundra, K_savanna, K_level, K_rocky, K_beach, K_snow, K_run, K_off = -9.0, K_was = ${(EARTH_WAS / EARTH_TALL).toFixed(4)}; vec3 K_true; vec4 K_hue;   // (K_true: the land's true colour at the place, as read; K_hue: what its colour close to is turned toward, and how far that is to be trusted: see hueOf)   // (K_off: how far off the shore the place is, where the ground's corners tell it — the built ground's, and the grass on it; else -9)
 vec3 K_rk = vec3(0.0); float K_close = 0.0, K_high = 0.0;   // (K_high: how much of a high plateau the place is. Rock seen close, from the ground's own shader; else nothing: the rock's face there, its tilt and its shade, and how much of the rock is such faces: see rockFace)
 // What the land's colour close to is to be turned toward, from its true colour t there: that colour's hue at a
 // brightness of 1, with a little of its darkness; and (w) how far to trust it: not where it is grey or white.
@@ -2522,15 +2578,16 @@ vec3 countryAt(vec3 P, vec3 upv, float steep, float v3){
   // green still: see countryDrawn.)
   K_high = ramp(1500.0, 3600.0, m);
   alb = mix(alb, mix(vec3(0.27, 0.20, 0.13), vec3(0.23, 0.18, 0.10), sg), 0.85 * K_high);
-  // A beach. How far off the sea is (run): the ground's height over its slope: if it runs on down as it slopes here,
-  // the water is that far away. (The height: the ground's own shader has it from the number its corners carry, which
-  // comes to nothing exactly at the waterline (K_shore: see LAND_FS); the grass takes the ground's height as drawn.) Sand lies on the
+  // A beach. How far off the sea is (run): the built ground's corners tell it, and the grass's sods after them
+  // (K_off: see shoreOff), so that the sand and the grass's edge are one line, and it runs with the shore. Where
+  // nothing tells it (the land the sea's surface paints from far off): the ground's height over its slope — if it
+  // runs on down as it slopes here, the water is that far away. Sand lies on the
   // last twentieth to seventh of a unit of that, more in one place than another, wherever the shore is low and not a cliff.
   // (Only land within 32 m of the sea's level can be a beach: the rest of the world, and every blade of its grass, is spared the working out.)
   float beach = 0.0, run = 9.0;
   if (m < 32.0) {
     float lie = 1.0 - drawn, strand = 0.07 + 0.09 * v2;   // (a height as it is drawn over the lie as it is drawn: the level distance to the water)
-    run = (K_shore >= 0.0 ? K_shore : max(P.y - u_sea, 0.0)) * lie / max(sqrt(max(1.0 - lie * lie, 0.0)), 0.008);
+    run = K_off > -8.0 ? K_off : max(P.y - u_sea, 0.0) * lie / max(sqrt(max(1.0 - lie * lie, 0.0)), 0.008);
     beach = (1.0 - smoothstep(0.50 * strand, strand, run)) * (1.0 - smoothstep(18.0, 32.0, m)) * (1.0 - smoothstep(0.30, 0.55, steep)) * (1.0 - smoothstep(0.80, 0.93, lat));
   }
   // Snow. Where it really lay in March (the fifth of u_lights' pictures: for how much of the month the ground was
@@ -3166,7 +3223,7 @@ const LAND_FS = FS_HEAD + `varying vec3 v_P; varying vec3 v_n; varying vec3 v_w;
   float d = max(v_d, 0.0);
   K_hue = v_hue;                                         // (what the land's colour is turned toward, from the ground's corners: see countryAt)
   K_was = v_k.x < -0.5 ? clamp(v_k.z, 1.0, ${Math.max(EARTH_WAS / EARTH_TALL, 1).toFixed(4)}) : 1.0;
-  if (!sea && v_d < 0.30) K_shore = d / (14.0 * K_was);  // (near a shore: the ground's height as its corners' numbers have it — theirs is of the ground as it stood at EARTH_WAS — which comes to nothing at the waterline: for the beach — see countryAt)
+  if (v_k.x < -0.5) K_off = v_k.w;                       // (the real ground: how far off the shore the place is, as its corners have it: for the beach — see countryAt)
   gl_FragColor = vec4(haze(sea ? seaShade(up * u_R, v_w.xz, rel, -v_d) + lampOn * LAMP_BACK : v_k.x < -0.5 ? realShade(v_w, normalize(v_n), up, d, v_k.y, length(rel), normalize(v_m), 0.0) : groundShade(v_w, normalize(v_n), up, d, v_k, smoothstep(14.0, 26.0, length(rel))), v_P, rel), 1.0);
 }`;
 // The light in the Earth's full shadow (see ECLIPSE, and shipLight, which share it): toward the shadow's edge, on its axis, the grey-blue at the very edge, and how deep that band is.
@@ -3583,6 +3640,9 @@ varying vec3 v_c;
   if (real > 0.5) {
 ${VTEX ? `    // the real land: its colour as the ground's own shader has it there (COUNTRY_GLSL), the fields' facets read at the blade's root
     float steep = 1.0 - gn.y;
+    { vec2 hi = floor(a_k.zw / 256.0), lo = a_k.zw - 256.0 * hi; vec4 so = (vec4(lo.x, hi.x, lo.y, hi.y) - 127.0) * ${(SHORE_FAR / 127).toFixed(6)};   // (how far off the shore the sod's four corners are: see buildChunk)
+      K_off = mix(so.w - (so.w - so.z) * (1.0 - tx) - (so.w - so.y) * (1.0 - tz), so.x + (so.y - so.x) * tx + (so.z - so.x) * tz, lower); }   // (…and the blade's root, across the sod's two halves as its height is)
+    if (K_off < 0.0) return;                             // (a root out past the shore: no blade)
     K_was = clamp(a_o.w, 1.0, ${Math.max(EARTH_WAS / EARTH_TALL, 1).toFixed(4)});   // (how many times taller this ground stood at EARTH_WAS: see buildChunk)
     alb = countryAt(root, fu, steep, 0.5);
     alb = countryDrawn(alb, steep, 0.5, vec4(0.5, 0.5, 1.0, 0.5), texture2DLod(u_detail, coarse(faceLoc(root)) * 0.03125, 0.0), 1.0, 1.0, 0.02, 0.02, 0.0);
@@ -4498,18 +4558,19 @@ const ICE_HOLDS = 0.8;
 // to within those hundredths and costs a quarter as much. The Moon's ground near the ship is drawn from its own
 // function already; the sea is the sea.
 const meshCell = (f, x, z) => fineMeshAt(x, z) ? CELL / 2 : CELL;   // the mesh's cell at a place in the maps: a fifth of a unit, or a tenth where the ground is built finer (the small real islands: fineAt, where the build has it)
-const st = { real: -1, cell: 0, i: 0, j: 0, a: 0, b: 0, c: 0, d: 0, da: 0, db: 0, dc: 0, dd: 0 }, stP = [0, 0, 0];
+const st = { real: -1, cell: 0, i: 0, j: 0, a: 0, b: 0, c: 0, d: 0, da: 0, db: 0, dc: 0, dd: 0, ma: 0, mb: 0, mc: 0, md: 0 }, stP = [0, 0, 0];
 const cornerH = (x, z) => Math.max(land(x, z) - SEA, earthLand(onGlobe(planet, x, SEA, z, stP)), 0);   // (as groundR has the Earth's ground, at a place given in the maps)
 const cornerD = () => earthLand.was > 0 ? shownD(0.06 + 9 * earthLand.was, earthLand.was) : Math.max(-9, 14 * earthLand.was);   // (how far inland the corner cornerH has just answered for is drawn: as buildGround has the real ground's, and the real sea's)
+const cornerAlt = () => Math.fround(earthLand.alt);   // (…and its true height, as buildGround keeps it)
 function standR(b, p){                                // p: from the world's centre, in the world's axes (as groundR takes it)
   if (b !== planet || real !== 1) return groundR(b, p);
   inMap(b, into(b, p));
   const cell = meshCell(inMap.f, inMap.x, inMap.z), u = inMap.x / cell, v = inMap.z / cell, i = Math.floor(u), j = Math.floor(v), fx = u - i, fz = v - j;
   if (st.i !== i || st.j !== j || st.cell !== cell || st.real !== real) {   // (the corners are kept for as long as it is over the same cell: several frames, as a rule)
     st.i = i; st.j = j; st.cell = cell; st.real = real;
-    st.a = cornerH(i * cell, j * cell); st.da = cornerD(); st.b = cornerH((i + 1) * cell, j * cell); st.db = cornerD(); st.c = cornerH(i * cell, (j + 1) * cell); st.dc = cornerD(); st.d = cornerH((i + 1) * cell, (j + 1) * cell); st.dd = cornerD();
+    st.a = cornerH(i * cell, j * cell); st.da = cornerD(); st.ma = cornerAlt(); st.b = cornerH((i + 1) * cell, j * cell); st.db = cornerD(); st.mb = cornerAlt(); st.c = cornerH(i * cell, (j + 1) * cell); st.dc = cornerD(); st.mc = cornerAlt(); st.d = cornerH((i + 1) * cell, (j + 1) * cell); st.dd = cornerD(); st.md = cornerAlt();
   }
-  const up = shoreUp(fx, fz, st.a, st.b, st.c, st.d, st.da, st.db, st.dc, st.dd);   // (a steep coast: the mesh is cut along its shore there, and the ship stands on it as cut: see shoreCut)
+  const up = shoreUp(fx, fz, st.a, st.b, st.c, st.d, st.da, st.db, st.dc, st.dd, st.ma, st.mb, st.mc, st.md);   // (a coast: the mesh is cut along its shore, and the ship stands on it as cut: see shoreCut)
   if (up !== -1) return b.R + up;
   return b.R + (fx + fz < 1 ? st.a + (st.b - st.a) * fx + (st.c - st.a) * fz : st.d + (st.c - st.d) * (1 - fx) + (st.b - st.d) * (1 - fz));
 }
