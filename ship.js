@@ -5158,8 +5158,15 @@ function tick(h){
   // it leans with the hill, and its lift engines' push leaned with it: more along the ground than off it, so that it
   // slid across the slope, and sometimes into it. Now it rights itself as they come up, and slow over the ground it
   // stays upright on them — until it is flying on its wings, or a hand turns it.
-  if (want[1] > 0 && !s.on && s.mode === "manual" && !turn[0] && !turn[2]) {
-    const b = AW !== planet ? AW : refOf(p), q = sub(p, b.pos), ql = len(q), c = cross(A[1], q), k = 6.0 * want[1] * (hov ? 1 : (1 - going) * (1 - sstep(1.5, 4.0, ql - b.R - (b.top || 0)))) * h / ql;   // (R alone: at any height and speed)
+  // AND IN THE TAKE-OFFS THE GAME MAKES BY ITSELF (s.rising: as the page begins, a ship left alone, a cruise asked
+  // for standing). They were left out, and nothing else levelled them: what such a take-off asks of the ship's
+  // attitude is cleared before it is read (see liftFirst). Lifted off a hillside with no hand on it, the ship kept
+  // the hill's lean, was pushed down the slope tail first, was swung round by its fins, and from some places struck
+  // the next rise: from a stand 13 degrees over in the Andes it was 60 degrees over and going 2 a second across the
+  // ground when it met the hillside. For these take-offs the righting comes in between about one degree of lean and
+  // three and a half (the sines below): a ship standing level, as where the page begins, is flown exactly as it was.
+  if (want[1] > 0 && !s.on && (s.mode === "manual" || s.rising) && !turn[0] && !turn[2]) {
+    const b = AW !== planet ? AW : refOf(p), q = sub(p, b.pos), ql = len(q), c = cross(A[1], q), k = 6.0 * want[1] * (hov ? 1 : (1 - going) * (1 - sstep(1.5, 4.0, ql - b.R - (b.top || 0)))) * (s.mode === "manual" ? 1 : sstep(0.02, 0.06, len(c) / ql)) * h / ql;   // (R alone: at any height and speed)
     if (k > 0) for (let i = 0; i < 3; i++) w[i] += c[i] * k;
   }
   let f = spin(A[2], w), u = spin(A[1], w);
