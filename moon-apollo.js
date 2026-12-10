@@ -253,20 +253,22 @@ void main(){
 // point of the ground meets the lander or the flag — its body as above, its legs, the pole and the dishes as rods
 // and balls, the cloth for the flat thing it is. So it lies on the real ground, into its hollows and over its
 // rises, however coarsely that ground is being drawn. v_o: the point of ground, from the lander's foot, in the
-// lander's own axes, metres.
+// lander's own axes, metres. v_P: the same point from the Moon's centre, for the ship's own shadow (ship.js's, where
+// it gives it: kit.glsl.SHIP).
 const SVS = `attribute vec3 a_p; attribute vec3 a_n; attribute float a_d; attribute vec4 a_k; attribute vec4 a_c;
 uniform float u_tall; uniform vec4 u_fine; uniform float u_cell, u_soft;
 uniform vec3 u_at; uniform mat3 u_inv;
-varying vec3 v_o;
+varying vec3 v_o; varying vec3 v_P;
 ` + G.WORLD + G.HEAD + `void main(){
   vec3 e, n, dir = onGlobe(vec3(a_p.x, u_sea, a_p.z), e, n) / u_R;
   float far = length(dir - u_fine.xyz) * u_R, f = u_fine.w > 0.0 ? max(smoothstep(0.60 * u_fine.w, 0.82 * u_fine.w, far), u_soft) : 0.0, y = mix(a_p.y, a_c.w, f);
   vec3 P = dir * (u_R + (y - u_sea) * u_tall);
-  v_o = u_inv * (P - u_at);
+  v_o = u_inv * (P - u_at); v_P = P;
   gl_Position = project((P - u_eye) * u_cam * 0.9992);   // (a hair nearer the eye than the ground it is laid on, and in the same place in the picture)
 }`;
-const SFS = `precision highp float;
-varying vec3 v_o;
+const SFS = (G.SHIP ? G.SHIP.head : "") + `precision highp float;
+varying vec3 v_o; varying vec3 v_P;
+` + (G.SHIP ? G.SHIP.glsl : "") + `
 uniform vec3 u_L;                 // toward the sun, in the lander's own axes
 uniform vec4 u_k;                 // how dark its full shadow is; how far from it any is laid, metres; the flag's size
 uniform vec4 u_flag, u_rod;       // the flag's foot (x, y, z) and how far its cloth is held out; the way its rod points (x, z), and how far it hangs down (its cosine and sine)
@@ -300,7 +302,7 @@ void main(){
       lit *= 1.0 - smoothstep(-soft, soft, min(min(r.x, u_flag.w - r.x), min(r.y + 0.83, -r.y))); } }
   }
   float edge = 1.0 - smoothstep(0.92 * u_k.y, u_k.y, length(o.xz));
-  gl_FragColor = vec4(0.0, 0.0, 0.0, (1.0 - lit) * u_k.x * edge);
+  gl_FragColor = vec4(0.0, 0.0, 0.0, (1.0 - lit) * u_k.x * edge${G.SHIP ? " * shipShade(v_P)" : ""});   // (where the ship's own shadow lies the sun is gone already: this one takes nothing more)
 }`;
 
 let job = null, progs, bufs = null;
