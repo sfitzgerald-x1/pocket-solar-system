@@ -5589,7 +5589,7 @@ function step(dt){
   for (const b of PLANETS) hNear = Math.min(hNear, len(sub(b.pos, camPos)) - b.R);   // (by one of the other planets, that planet's ground)
   nearPlane = clamp(NEAR + 0.05 * (hNear - 3), NEAR, 0.3);
   farPlane = Math.max(cl + PLANET_R + 20, len(toMoon) + MOON_R + 20, len(sub(sun.pos, camPos)) + 2.5 * sun.R);
-  readout();
+  readout(); hudDraw();
   if (!catching) tendLand(tendChart(s.t < 0.5 ? 8000 : 20000) || (s.t < 0.05 && !placing));   // (the first frame has the page's own work to do — but under a link's veil the clock stands still, and its ground is built all the same)
   if (!catching) { tendMoon(len(toMoon), s.t < 0.5); tendFine(tendLand.rich); }
   if (!apolloAsked && real === 1 && !catching && (len(toMoon) < MOON_R + 120 || AT_APOLLO)) { apolloAsked = true; fetchScript(SCRIPT_DIR + "moon-apollo.js").then(() => { if (window.moonApollo) window.moonApollo({ moon, kit: moonKit }); }).catch(() => {}); }   // (the Apollo landers: sent for the first time the ship comes near the real Moon — see moonKit)
@@ -7134,6 +7134,7 @@ addEventListener("keydown", e => {
   if (helpOn) { if (e.key === "Shift") { shut[key] = true; return; } if (e.key === "Control" || e.key === "Alt" || e.key === "Meta" || e.metaKey || e.ctrlKey || e.altKey) return; if (!e.repeat) { helpShow(false); shut[key] = true; } return; }   // (any other key closes it, and is used up in doing so; Shift and the browser's own keys close nothing)
   if (!e.repeat && (e.key === "z" || e.key === "Z" || e.key === "l" || e.key === "L") && !e.metaKey && !e.ctrlKey && !e.altKey) { s.lamps = !s.lamps; return; }   // (the lamps: a light, not a flying key — it takes the ship from nothing)
   if (!e.repeat && (e.key === "b" || e.key === "B") && !e.metaKey && !e.ctrlKey && !e.altKey) { stir(); landKey(); return; }   // (B: set the ship down — see landFly)
+  if (!e.repeat && !e.metaKey && !e.ctrlKey && !e.altKey && e.key.toLowerCase() === HUD_KEY) { hudKey(); return; }   // (the head-up box, hidden or shown: see hudKey. Not a flying key)
   const k = keyOf(e);
   if (!k || e.metaKey || e.ctrlKey || e.altKey) return;
   if (k === "back") { if (backWait) return; if (!e.repeat && !s.keys.back) { if (s.cruise || s.pilot || s.land || s.away || s.stay || s.mode !== "manual") { backWait = performance.now(); return; } backWas = { t: performance.now(), lock: s.lock }; } }   // (see above: is it the Shift of a "?")
@@ -7424,7 +7425,8 @@ engChip.addEventListener("pointerdown", e => {
 });
 for (const ev of ["pointerup", "pointercancel", "lostpointercapture"]) engChip.addEventListener(ev, () => { s.keys.fwd = false; });
 engChip.addEventListener("contextmenu", e => e.preventDefault());
-cruiseBar.append(engChip, warpChip, cruiseWord, cruiseBtn, viewBtn, lampBtn);
+const hudChip = document.createElement("div");   // (the head-up box's own chip: see hudKey)
+cruiseBar.append(hudChip, engChip, warpChip, cruiseWord, cruiseBtn, viewBtn, lampBtn);
 engChip.title = "Hold SPACE for the engines; press it twice quickly to lock them on"; warpChip.title = "F: boost, four times the engines, the way up to space; F again cuts it"; cruiseBtn.title = "C: cruise. The ship flies low over the ground by itself; C again, or any flying key, takes it back"; viewBtn.title = "V: the cruise's other view"; lampBtn.title = "Z: the lights";
 document.body.appendChild(cruiseBar);
 let cruiseShown = "", quiet = false;
@@ -7468,20 +7470,21 @@ const promptFor = {};                                // how long each has been u
 // chip draws the eye as the engines' does: a brighter edge, its brightness breathing slowly, nothing moving, and
 // steady for a visitor who has asked for less motion. ALL ITS WORDS ARE IN THIS ONE TABLE: a heading, then rows of a name and what to do; a row after `null` stands
 // apart, below the rest.
+const HUD_KEY = "u";                                // the key that hides the head-up box and shows it again (see hudKey)
 const CARD_SAYS = {
   keys: ["FLYING THE SHIP", [
     ["FLY", "hold SPACE for the engines   \u00b7   press it twice quickly to lock them on"],
     ["STEER", "the arrows or W A S D: left and right bank and turn, up and down climb and dive   \u00b7   Q E rudder"],
-    ["", "or hold the mouse button: the ship follows the pointer"],
     ["BOOST", "F: four times the engines, the way up to space; F again cuts it"],
-    ["", "or click, then press and hold: boost while held"],
     ["STOP", "SHIFT brakes   \u00b7   R lifts straight up and hovers"],
     ["GO", "click a world (or T) to lock on   \u00b7   ENTER: the autopilot flies you there   \u00b7   X matches its speed"],
     ["CRUISE", "C: it flies low over the ground by itself   \u00b7   V for the side view"],
     ["LIGHTS", "Z, at night"],
     ["LAND", "B: it sets the ship down gently, from anywhere in a world's air"],
+    ["HUD", HUD_KEY.toUpperCase() + ": hide it or show it"],
     null,
-    ["ROLLS", "a barrel roll: flick the mouse sideways while it is held, or double tap A or D (\u2190 or \u2192)"]], "H, ANY KEY OR A CLICK CLOSES THIS"],
+    ["ROLLS", "a barrel roll: flick the mouse sideways while it is held, or double tap A or D (\u2190 or \u2192)"],
+    ["MOUSE", "hold a click: the engines, steering to the pointer   \u00b7   hold a double click: boost"]], "H, ANY KEY OR A CLICK CLOSES THIS"],
   touch: ["FLYING THE SHIP", [
     ["FLY", "hold anywhere"],
     ["STEER", "slide the finger"],
@@ -7514,7 +7517,7 @@ function helpShow(on){
 }
 cardEl.addEventListener("pointerdown", e => { e.preventDefault(); e.stopPropagation(); helpShow(false); });
 const helpChip = document.createElement("div");      // at a desk: the last chip of the row
-helpChip.setAttribute("role", "button"); helpChip.style.cssText = viewBtn.style.cssText; helpChip.style.display = "none"; helpChip.textContent = "?  CONTROLS"; helpChip.title = "? or H: the controls";
+helpChip.setAttribute("role", "button"); helpChip.style.cssText = viewBtn.style.cssText; helpChip.style.display = "none"; helpChip.textContent = "H  CONTROLS"; helpChip.title = "H: the controls";
 helpChip.addEventListener("pointerdown", e => { e.preventDefault(); e.stopPropagation(); helpShow(!helpOn); });
 cruiseBar.appendChild(helpChip);
 // B  LAND: a chip that is in the row wherever B would set the ship down and nothing is flying it: anywhere in a
@@ -7536,6 +7539,123 @@ let landTap = null;                                  // the last tap on LAND: wh
 landBtn.addEventListener("pointerdown", e => { e.preventDefault(); e.stopPropagation(); stir(); landKey(); landTap = { t: performance.now(), x: e.clientX, y: e.clientY }; });
 landBtn.addEventListener("contextmenu", e => e.preventDefault());
 cruiseBar.appendChild(landBtn);
+// THE HEAD-UP BOX (a trial; at a desk, not by touch). In the middle of the picture, round the ship: four corner
+// brackets and nothing between them but the ship. Inside its left edge the ship's SPEED; inside its right its
+// ELEVATION, and under that figure, small, the world it is measured from. They are the foot's readout's own figures
+// by its own rules: the world is the one whose sphere the ship is in, the speed is against that world (through its
+// air, in its air), the elevation is over that world's ground (the sun's: over its surface). In no world's sphere
+// the readout gives no elevation and names no world, and nor does this.
+// In its foot, two cues, dim until they are so: SPACE ENGINES (burning, or locked on: then it says LOCKED) and F BOOST
+// (lit: F lights it and F cuts it). OVER EACH, A CUE FOR WHERE THE SHIP IS, shown only where its key will do what it
+// says, and nothing in its place where it will not: over the engines', R LIFT while the ship stands on a world (lit
+// while R is held, and while the game is lifting the ship off by itself, as the page's opening does: R is that), and
+// B LAND in the air wherever B sets it down (the row's own rule for its B LAND chip; lit while it is being set down);
+// over the boost's, C CRUISE wherever C will take the cruise (lit while it cruises). While the box is drawn the row's
+// own C CRUISE and B LAND chips are not, as with the other two. A cue can be clicked for its key, as the chips can:
+// a click on one is not the mouse held to fly.
+// THE TWO CUES ALSO SPEAK UP, ONCE EACH A VISIT. When a pilot's first act is to steer, which takes the ship from the
+// opening and stops its engines (see promptNow's "engoff"), the engines' cue reads ENGINES OFF · HOLD SPACE until the
+// engines are first asked for. And the first time the ship has been out of every world's air for a few seconds in the
+// pilot's own hands with the boost never yet lit, the boost's cue says what it is for, for twenty seconds at the most.
+// A cue that speaks up does so calmly: it is as it is when lit, with one soft pulse in a little over a second.
+// U HIDES THE BOX AND SHOWS IT AGAIN (HUD_KEY), and which it was is remembered from one visit to the next. Hidden, the
+// two cues are the chips in their row again, as they were without it. (?hud=0 or ?hud=1 in the address says which a
+// page begins with, whatever is remembered.) It is not a flying key: it takes the ship from nothing. The row at the foot
+// has a chip for it, first in the row: U HUD, lit while the box is shown and dim while it is hidden (HUD_CHIP_DIM:
+// false leaves the chip out while the box is hidden); a click on it is the key.
+// It is drawn in SVG over the picture and under every word, mark and button (they are a layer above it), in the
+// readout's own ink and type; nothing in it takes a pointer. A frame costs the page nothing (but one opacity while the
+// engines' cue speaks up, where Space is held to burn); its words are brought up to date five times a second, as the readout's are.
+const HUD_ASK = (/[?&]hud=([01])\b/.exec(location.search) || [])[1], HUD_BODY_TOP = false, HUD_CHIP_DIM = true, HUD_FIGURES = false, HUD_BRACKETS = false, HUD_QUIET = 0, HUD_ENG_FIT = 0, HUD_NS = "http://www.w3.org/2000/svg", HUD_TYPE = "font:500 11px ui-monospace,SFMono-Regular,Menlo,monospace;letter-spacing:.12em;paint-order:stroke;stroke:rgba(0,0,0,.5);stroke-width:2.5px;stroke-linejoin:round";
+const hud = document.createElement("div");
+hud.setAttribute("aria-hidden", "true");
+hud.style.cssText = "position:fixed;left:50%;top:calc(50% - 8px);width:0;height:0;z-index:1;pointer-events:none;opacity:0;transition:opacity .8s";
+const hudSvg = inside => { const e = document.createElementNS(HUD_NS, "svg"); e.style.cssText = "position:absolute;overflow:visible;pointer-events:none"; (inside || hud).appendChild(e); return e; };
+const hudSize = (e, x, y, w, h) => { e.style.left = x.toFixed(1) + "px"; e.style.top = y.toFixed(1) + "px"; e.style.width = w.toFixed(1) + "px"; e.style.height = h.toFixed(1) + "px"; e.setAttribute("viewBox", [x, y, w, h].map(v => v.toFixed(1)).join(" ")); };
+const hudS = hudSvg();
+const hudNew = (tag, at, inside) => { const e = document.createElementNS(HUD_NS, tag); for (const k in at) e.setAttribute(k, at[k]); (inside || hudS).appendChild(e); return e; };
+const hudBox = hudNew("g", { fill: "none", "stroke-width": "1" });
+// (each line is drawn twice, a dark one under the light one, so that it reads over a bright sky as over space: no
+// shadow filter over the whole picture, which a slow machine pays for every frame)
+const hudPath = (inside, w, dash) => { const at = dash ? { "stroke-dasharray": dash } : {}, under = hudNew("path", Object.assign({ stroke: "rgba(0,0,0,.42)", "stroke-width": String(w + 2) }, at), inside), over = hudNew("path", Object.assign({ "stroke-width": String(w) }, at), inside); return d => { under.setAttribute("d", d); over.setAttribute("d", d); }; };
+const hudFrame = hudPath(hudBox, 1);
+const hudWord = (anchor, inside, faint) => hudNew("text", { "text-anchor": anchor, style: HUD_TYPE, opacity: faint ? ".62" : "1" }, inside || hudBox);
+const hudSpdL = hudWord("start", null, true), hudSpd = hudWord("start"), hudAltL = hudWord("end", null, true), hudAlt = hudWord("end"), hudBody = hudWord(HUD_BODY_TOP ? "middle" : "end", null, true);   // (hudBody: the world the elevation is over — under the figure; HUD_BODY_TOP: at the top of the box, in the middle)
+hudSpdL.textContent = "SPEED";
+// (there is room for it in a window of a desk's size; in a smaller one it is not drawn, and the two chips stay in their row)
+let hudHid = HUD_ASK ? HUD_ASK === "0" : (() => { try { return localStorage.getItem("pocket-solar-system-hud") === "off"; } catch (e) { return false; } })();
+function hudKey(){ if (touchy) return; hudHid = !hudHid; try { localStorage.setItem("pocket-solar-system-hud", hudHid ? "off" : "on"); } catch (e) {} dialAt = -1; }
+const hudRoomy = () => !touchy && innerWidth >= 700 && innerHeight >= 480;
+hudChip.setAttribute("role", "button"); hudChip.style.cssText = viewBtn.style.cssText; hudChip.style.display = "none"; hudChip.textContent = HUD_KEY.toUpperCase() + "  HUD"; hudChip.title = HUD_KEY.toUpperCase() + ": the head-up box, hidden or shown"; hudChip.look = "";
+hudChip.addEventListener("pointerdown", e => { e.preventDefault(); e.stopPropagation(); hudKey(); });
+hudChip.addEventListener("contextmenu", e => e.preventDefault());
+const hudFits = () => !hudHid && !touchy && innerWidth >= 700 && innerHeight >= 480;
+const hudCue = (anchor, row) => { const sv = hudSvg(); sv.style.willChange = "opacity"; const g = hudNew("g", { fill: "none", "stroke-width": "1" }, sv), r = hudNew("rect", { rx: "3" }, g), w = hudWord(anchor, g); r.style.pointerEvents = "all"; r.style.cursor = "pointer"; return { sv, g, r, w, anchor, row, says: null, lit: null, hid: false }; };
+// TWO STACKS OF THREE, one each side of the ship, each cue in a place of its own and ALWAYS THERE: at the left
+// R LIFT, C CRUISE, B LAND; at the right F BOOST, SPACE ENGINE (and under it a third: see where it is made). Each is
+// lit while it is so and dim while it is not; its words do not change. (row: 0 the top.)
+const HUD_CW = n => 7.92 * n + 9;                      // a cue's width, by the letters of its words
+const hudLift = hudCue("start", 0), hudCru = hudCue("start", 1), hudLand = hudCue("start", 2);
+const hudBst = hudCue("end", 0), hudEng = hudCue("end", 1), hudCues = [hudLift, hudCru, hudLand, hudBst, hudEng];
+const hudHide = (q, hid) => { if (hid !== q.hid) { q.hid = hid; q.sv.style.visibility = hid ? "hidden" : "visible"; } };
+// A click on a cue is its key (held, for the two that are held), and is nothing to the picture under it.
+const hudPress = (q, down, up) => { q.r.addEventListener("pointerdown", e => { e.preventDefault(); e.stopPropagation(); if (up) { try { q.r.setPointerCapture(e.pointerId); } catch (_) {} } stir(); down(e); }); if (up) for (const ev of ["pointerup", "pointercancel", "lostpointercapture"]) q.r.addEventListener(ev, () => up()); q.r.addEventListener("contextmenu", e => e.preventDefault()); };
+const hudTake = k => { s.keys[k] = true; note(k); s.touched = true; s.pilot = null; s.held = false; if (s.cruise) setCruise(false); };
+hudPress(hudEng, () => hudTake("fwd"), () => { s.keys.fwd = false; });
+hudPress(hudBst, () => warpKey());
+hudPress(hudCru, () => cruiseKey());
+hudPress(hudLift, () => { hud.lifting = true; hudTake("up"); }, () => { if (hud.lifting) { hud.lifting = false; s.keys.up = false; } });
+hudPress(hudLand, e => { landKey(); landTap = { t: performance.now(), x: e.clientX, y: e.clientY }; });
+document.body.appendChild(hud);
+hud.on = false; hud.W = 0; hud.H = 0; hud.hw = 0; hud.hh = 0; hud.body = null; hud.ink = ""; hud.at = -1; hud.now = null; hud.stood = -9; hud.lifting = false; hud.eo = 0;
+if (!HUD_FIGURES) for (const e of [hudSpdL, hudSpd, hudAltL, hudAlt, hudBody]) e.style.display = "none";   // (the box without its figures: the foot's readout has them. HUD_FIGURES: with them)
+function hudLay(W, H){
+  const hw = clamp(0.17 * W, 120, 230), hh = Math.min(0.7 * hw, 0.2 * H), c = 14, f1 = v => v.toFixed(1);
+  hud.W = W; hud.H = H; hud.hw = hw; hud.hh = hh;
+  hudSize(hudS, -hw - 12, -hh - 12, 2 * hw + 24, 2 * hh + 48); for (const q of hudCues) hudSize(q.sv, -hw - 2, hh - 46, 2 * hw + 4, 70);
+  hudFrame(!HUD_BRACKETS ? "" : `M${f1(-hw)},${f1(-hh + c)}V${f1(-hh)}H${f1(-hw + c)}M${f1(hw - c)},${f1(-hh)}H${f1(hw)}V${f1(-hh + c)}M${f1(hw)},${f1(hh - c)}V${f1(hh)}H${f1(hw - c)}M${f1(-hw + c)},${f1(hh)}H${f1(-hw)}V${f1(hh - c)}`);
+  for (const [e, x, y] of [[hudSpdL, -hw + 9, -5], [hudSpd, -hw + 9, 12], [hudAltL, hw - 9, -5], [hudAlt, hw - 9, 12], HUD_BODY_TOP ? [hudBody, 0, -hh + 13] : [hudBody, hw - 9, 29]]) { e.setAttribute("x", f1(x)); e.setAttribute("y", f1(y)); }
+  for (const q of hudCues) q.says = null;
+}
+function hudSay(q, says, lit){
+  if (says !== q.says) { q.says = says; q.w.textContent = says; const fit = q === hudEng && HUD_ENG_FIT ? HUD_ENG_FIT : 0, w = fit ? fit + 9 : HUD_CW(says.length), up = 22 * (1 - q.row);   // (the stacks' upper two rows are where the two rows of cues were; the third is under them)
+    const x = q.anchor === "start" ? -hud.hw + 6 : hud.hw - 6 - w;
+    if (fit) { q.w.setAttribute("textLength", fit.toFixed(1)); q.w.setAttribute("lengthAdjust", "spacing"); }   // (HUD_ENG_FIT: the engines' words drawn that wide, their letters closer)
+    q.w.setAttribute("x", (q.anchor === "start" ? x + 5 : x + w - 4).toFixed(1)); q.w.setAttribute("y", (hud.hh - 10 - up).toFixed(1));
+    q.r.setAttribute("x", x.toFixed(1)); q.r.setAttribute("y", (hud.hh - 22 - up).toFixed(1)); q.r.setAttribute("width", w.toFixed(1)); q.r.setAttribute("height", "17"); q.at = [x, hud.hh - 22 - up, w]; }
+  // (lit: "" dim, "lit" so, "call" speaking up: as lit, with one soft pulse — see hudDraw; "quiet": its key does nothing here, if HUD_QUIET gives that a look of its own)
+  if (lit !== q.lit) { q.lit = lit; q.g.setAttribute("opacity", lit === "quiet" ? String(HUD_QUIET) : lit ? "1" : ".5"); q.r.setAttribute("fill", lit && lit !== "quiet" ? "rgba(255,255,255,.26)" : "rgba(8,12,28,.3)"); if (lit !== "call") q.sv.style.opacity = "1"; }
+}
+const hudShow = (q, can, says, lit) => hudSay(q, says, !lit && !can && HUD_QUIET ? "quiet" : lit);   // (every cue is always in its place. can: its key will do what it says here; where it will not, the cue is as when it is off, or, with HUD_QUIET an opacity under a half, quieter still)
+function hudDraw(){
+  { const look = !hudRoomy() ? "" : hudHid ? (HUD_CHIP_DIM ? "dim" : "") : "lit"; if (look !== hudChip.look) { hudChip.look = look; hudChip.style.display = look ? "block" : "none"; hudChip.style.background = look === "lit" ? "rgba(255,255,255,.24)" : "rgba(8,12,28,.45)"; } }   // (its chip in the row)
+  const want = hudFits() && s.mode !== "intro" && !s.boom && !veilOn && !placing && !helpOn;
+  if (want !== hud.on) { hud.on = want; hud.style.opacity = want ? "1" : "0"; }
+  if (!want) return;
+  if (innerWidth !== hud.W || innerHeight !== hud.H) hudLay(innerWidth, innerHeight);
+  const ink = murk ? "rgba(255,255,255,.95)" : "rgba(255,255,255,.66)";
+  if (ink !== hud.ink) { hud.ink = ink; for (const g of [hudBox, ...hudCues.map(q => q.g)]) g.setAttribute("stroke", ink); for (const e of [hudSpdL, hudSpd, hudAltL, hudAlt, hudBody, ...hudCues.map(q => q.w)]) e.setAttribute("fill", murk ? "rgba(255,255,255,1)" : INK); }
+  if (hudEng.lit === "call") hudEng.sv.style.opacity = LESS_MOTION ? "1" : (0.6 + 0.4 * (0.5 + 0.5 * Math.cos(performance.now() / 190))).toFixed(2);   // (speaking up: one soft pulse in a little over a second)
+  if (engOff !== hud.eo || (engOff === 1 && hudEng.lit !== "call")) { hud.eo = engOff; hud.at = -1; }   // (the engines' cue speaks up, and stops, on the frame, not at the words' next beat: and the first of those frames is while the engines' last thrust dies away)
+  if (s.t - hud.at < 0.2 && hud.at <= s.t) return;      // (the words, five times a second, as the readout's)
+  hud.at = s.t;
+  const at = sphereOf(s.pos), ref = at || planet, speed = ref === AW && s.fair > 0 ? s.v : len(sub(s.vel, ref.vel));
+  let high = null; if (at) { const d = sub(s.pos, at.pos), r = len(d); high = Math.max(at === sun ? r - sun.R : r - (r < at.R + at.top + 0.5 ? standR(at, d) : groundR(at, d)) - REST, 0); }
+  const body = at ? (HUD_BODY_TOP ? "OVER " + at.the : at.label) : "";
+  hudSpd.textContent = fig(speed); hudAlt.textContent = at ? fig(high) : "";
+  if (body !== hud.body) { hud.body = body; hudBody.textContent = body; hudAltL.textContent = at ? "ELEVATION" : ""; }
+  const burning = s.thr > 0.05 || (!!s.keys.fwd && !s.keys.back), boost = !!s.warp || s.drive > 1.05;
+  let eLook = burning || s.lock ? "lit" : "", bLook = boost ? "lit" : "";   // (each cue is lit while it is so and dim while it is not: its words do not change)
+  if (engOff === 1 && !burning && !s.lock) eLook = "call";   // (the prompt line has the words: see promptNow)
+  hudSay(hudEng, "SPACE ENGINE", eLook); hudSay(hudBst, "F  " + DRIVE_SAYS, bLook);
+  // the cue over each, for where the ship is: only where its key will do what it says, else nothing
+  if (s.on) hud.stood = s.t;                           // (standing: for a moment after, too, so that a take-off run that skips does not blink it)
+  const rising = !!s.rising && s.mode !== "manual" && Math.abs(s.t - s.rising.seen) < 0.25;   // (a take-off the game is making by itself: up on its lift engines alone, as R does. See liftFirst)
+  const mine = !s.pilot && !s.land, lift = mine && (rising || !!s.on || (s.t >= hud.stood && s.t - hud.stood < 0.4)), land = !lift && (!!s.land || (landBtn.shown === true && !touchy)), by = sphereOf(s.pos), cru = !!s.cruise || (!!by && !(by.of && !by.mu));   // (cru: setCruise's own rule for taking the cruise)
+  hudShow(hudLift, lift, "R  LIFT", s.keys.up || rising ? "lit" : ""); hudShow(hudLand, land, "B  LAND", s.land ? "lit" : "");
+  hudShow(hudCru, cru, "C  CRUISE", s.cruise ? "lit" : "");
+  hud.now = { speed, elevation: high, body, word: hudAltL.textContent, over: [lift ? "R  LIFT: " + (hudLift.lit || "dim") : land ? "B  LAND: " + (hudLand.lit || "dim") : "(nothing)", cru ? "C  CRUISE: " + (hudCru.lit || "dim") : "(nothing)"], stacks: hudCues.map(q => q.hid ? "(nothing)" : q.says + ": " + (q.lit || "dim")), places: hudCues.map(q => q.hid ? null : q.at), engines: hudEng.says, enginesLit: hudEng.lit || "dim", boost: hudBst.says, boostLit: hudBst.lit || "dim" };
+}
 let landSince = -1, landNear = false;
 function landOffer(few){
   let ok = false;
@@ -7996,17 +8116,18 @@ function readout(){
     const few = TOUCH2 && touchy, can = s.mode !== "intro" && !s.boom && (s.cruise || !!at) && (!few || TOUCH_BTN.cruise), view = cruiseView === "side" ? "CHASE VIEW" : "SIDE VIEW";
     const lamps = !s.boom && lampOffer(at) && (!few || TOUCH_BTN.lamps);       // (the lamps' button: with the cruise's, or by itself where those are not offered — before the controls are first taken, at night)
     if (s.keys.fwd) engTried = true;
-    const chip = !touchy && !!warpChip.look, eng = touchy ? "" : s.keys.fwd || s.lock ? "lit" : engTried ? "may" : "new", key = (!can ? "" : s.cruise ? "on " + view : "off") + (lamps ? (s.lamps ? " lit" : " dark") : "") + (touchy ? "t" : "k") + (chip ? "w" : "") + eng;
+    const chip = !touchy && !!warpChip.look, eng = touchy ? "" : s.keys.fwd || s.lock ? "lit" : engTried ? "may" : "new", key = (!can ? "" : s.cruise ? "on " + view : "off") + (lamps ? (s.lamps ? " lit" : " dark") : "") + (touchy ? "t" : "k") + (chip ? "w" : "") + eng + (hudFits() ? "h" : "");
     if (eng === "new" && !LESS_MOTION) engChip.style.background = "rgba(255,255,255," + (0.05 + 0.17 * (0.5 - 0.5 * Math.cos(performance.now() / 573))).toFixed(3) + ")";   // (a breath every 3.6 s)
     if (key !== cruiseShown) {
-      cruiseShown = key; cruiseBar.style.display = can || lamps || chip || eng ? "flex" : "none"; warpChip.style.display = chip ? "block" : "none";
-      engChip.style.display = eng ? "block" : "none"; engChip.style.background = eng === "lit" ? "rgba(255,255,255,.24)" : eng === "new" ? "rgba(255,255,255,.14)" : "rgba(8,12,28,.45)"; engChip.style.borderColor = eng === "new" ? "rgba(255,255,255,.75)" : "rgba(255,255,255,.4)";
+      cruiseShown = key; cruiseBar.style.display = can || lamps || chip || eng ? "flex" : "none"; warpChip.style.display = chip && !hudFits() ? "block" : "none";
+      engChip.style.display = eng && !hudFits() ? "block" : "none"; engChip.style.background = eng === "lit" ? "rgba(255,255,255,.24)" : eng === "new" ? "rgba(255,255,255,.14)" : "rgba(8,12,28,.45)"; engChip.style.borderColor = eng === "new" ? "rgba(255,255,255,.75)" : "rgba(255,255,255,.4)";
       cruiseWord.textContent = s.cruise ? "CRUISE" : ""; cruiseWord.style.display = can && s.cruise && !wide ? "block" : "none";
       const disp = wide ? "flex" : "block", two = w => wide ? w.replace(" ", "\n") : w;   // (sideways on a phone each is a button of the right thumb's grid, its two words one over the other)
-      cruiseBtn.textContent = (touchy ? "" : "C  ") + (s.cruise ? two("LEAVE CRUISE") : "CRUISE"); cruiseBtn.style.display = can ? disp : "none"; viewBtn.textContent = (touchy ? "" : "V  ") + two(view); viewBtn.style.display = can && s.cruise ? disp : "none";
+      cruiseBtn.textContent = (touchy ? "" : "C  ") + (s.cruise ? two("LEAVE CRUISE") : "CRUISE"); cruiseBtn.style.display = can && !hudFits() ? disp : "none"; viewBtn.textContent = (touchy ? "" : "V  ") + two(view); viewBtn.style.display = can && s.cruise ? disp : "none";
       lampBtn.textContent = (touchy ? "" : "Z  ") + (s.lamps ? two("LIGHTS OFF") : "LIGHTS"); lampBtn.style.display = lamps ? disp : "none";
     }
-    { const land = landOffer(few); if (land !== landBtn.shown || touchy !== landBtn.touchy) { landBtn.shown = land; landBtn.touchy = touchy; landBtn.textContent = touchy ? "LAND" : "B  LAND"; landBtn.style.display = land ? (wide ? "flex" : "block") : "none"; }
+    { const land = landOffer(few); if (land !== landBtn.shown || touchy !== landBtn.touchy) { landBtn.shown = land; landBtn.touchy = touchy; landBtn.textContent = touchy ? "LAND" : "B  LAND"; landBtn.style.display = land ? (wide ? "flex" : "block") : "none"; landBtn.boxed = null; }
+      { const boxed = hudFits(); if (boxed !== landBtn.boxed) { landBtn.boxed = boxed; landBtn.style.display = landBtn.shown && !boxed ? (wide ? "flex" : "block") : "none"; } }   // (while the head-up box is drawn, B LAND is its cue, not the row's chip)
       if (!(landBtn.shown && touchy && !wide)) landBtn.row = "";
       else { const row = [cruiseBtn.style.display, cruiseBtn.textContent, viewBtn.style.display, viewBtn.textContent, lampBtn.style.display, lampBtn.textContent, innerWidth].join("|"); if (row !== landBtn.row) { landBtn.row = row; landBtn.style.marginLeft = "8px"; if (landBtn.offsetLeft <= 9) landBtn.style.marginLeft = "0"; } } }   // (its 8 px more than the row's gap is to keep it from the button before it — looked at when the row's buttons, their words or the screen's width change, not at every redraw: first on a line of the row — where a narrow phone wraps it at night — there is none before it, and it stands at the row's edge)
     if (can || lamps || chip || eng) { const foot = wide ? (TOUCH2 ? padB + (TOUCH_BTN.brake ? 53 : 0) : padB + 106 + (lamps || warpShown ? 53 : 0)) : Math.max(Math.round(innerHeight - dial.getBoundingClientRect().top + 8), touchy ? padUp : 0); if (foot !== cruiseBar.foot) { cruiseBar.foot = foot; cruiseBar.style.bottom = foot + "px"; } }
@@ -8455,6 +8576,7 @@ function atApollo(tries){
 }
 if (AT_APOLLO) atApollo();
 sky.pilot.exhaust = () => ({ vapour: trailAir[0], hot: trailHot[0], glow: 0.30 * s.lit * (s.mains === undefined ? 1 : s.mains) + 1.6 * s.boost, blows: 0.55 * s.lit + 0.75 * s.boost });   // (for tests: what the engines are laying behind the ship and showing in its nozzles this frame)
+sky.pilot.hudHid = () => hudHid; sky.pilot.hudLooks = () => hudCues.map(q => (q.hid ? "hidden" : q.lit || "dim") + "@" + (typeof q.sv.style.opacity === "string" && q.sv.style.opacity !== "" ? q.sv.style.opacity : "1")); sky.pilot.hudChip = () => hudChip.look; sky.pilot.hud = () => hud.on ? hud.now : null;   // (for tests: what the head-up box is showing)
 sky.pilot.land = landKey; sky.pilot.landOffer = few => landOffer(!!few);   // (for tests: B, and whether its chip, or by touch its button, would be shown)
 sky.pilot.worlds = WORLDS; sky.pilot.planets = PLANETS; sky.pilot.planetAt = planetAt; sky.pilot.adoptPlanets = adoptPlanets;   // (for tests: every world, the other planets among them once they have come)
 sky.pilot.shadeOf = b => { const r = shadeOf(b); return r ? { red: r.red, seen: sunPast(b.pos, planet) } : null; };   // (for tests: one of the other planets in the Earth's shadow — how much of the red is seen on it, and the share of the sun seen from its centre)
