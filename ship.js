@@ -1303,6 +1303,109 @@ const wild = (kind, like) => ({ kind, growth: GROWTH[like], real: true, seed: 0 
 const SWARD_REAL = [0.30, 0.50, 0.60, 1, 1, 0.40, 0.45, 0], SWARD_TALL = [1.0, 0.75, 0.8, 1.15, 1.0, 0.9, 0.55, 0.7], SWARD_SEED = [0, 0.03, 0.05, 0.14, 0.08, 0.10, 0, 0];
 const WILDS = { jungle: wild(RAINFOREST, JUNGLE), meadow: wild(VELD, MEADOW), taiga: wild(TAIGA, BAR), woods: wild(WOODS, BAR), plains: wild(PLAINS, BAR), bush: wild(BUSH, BAR), fell: wild(FELL, BAR), waste: wild(WASTE, BAR) };
 const COUNTRY = [null, null, WILDS.fell, WILDS.taiga, WILDS.woods, WILDS.jungle, WILDS.meadow, WILDS.plains, WILDS.bush, WILDS.waste];   // by terrain.js's class of land cover
+// The shore of a steep coast. A corner of the ground's mesh that is in the sea lies at the sea's own level (its bed
+// is not in the mesh), and the water is drawn only where a triangle stands under SHORE_H of height: or the sea would
+// be painted up a cliff's face (see LAND_FS). So where the first corner ashore stands high, the land was drawn from
+// the sea's corner up, and the coast followed the mesh's own edges and not the shore: a saw of teeth a cell deep, all
+// leaning the one way the squares are cut (quads). There the triangles the shore crosses are cut along it instead:
+// the corners made on the shore lie at the sea's level, the sea's side of them is flat water, and the land rises from
+// the shore itself. Only there: an edge whose shore stands under SHORE_H is left as it was, and so is every low
+// coast, to the last number. The ship stands on the ground as it is cut (standR), and so does what is planted
+// (buildChunk): the three go by shoreCut alone. (One thing more is the picture's alone. Beyond its own shallows the
+// ground draws no water: the sea's own surface shows there, and paints land wherever the chart has land (SEA_FS).
+// The chart is far coarser than the mesh, and has land in places off a steep shore; with the ground's water drawn
+// between that land and the cliff there would be a channel along the cliff's foot. So a cut triangle's water is left
+// out where the chart has land in it, and the chart's land lies against the shore as a strand: see shoreMesh.)
+const SHORE_H = 0.006, SHORE = { at: new Float64Array(27), d: [0, 0, 0], h: [0, 0, 0], x: [0, 0, 0], y: [0, 0, 0], up: [0, 0, 0], in: [0, 0, 0], inland: 0 };
+// How far inland the picture has a corner of the real ground. d: as the planting has it; was: its height as it stood at EARTH_WAS (see buildGround).
+const shownD = (d, was) => d > 0 ? d + (14 * was - d) * (1 - sstep(0.006, 0.03, was)) : d;
+// Where the shore crosses an edge of the mesh, as a share of the way from its corner in the sea (d0, under nothing)
+// to its corner ashore (d1, standing h1 over the sea): where the land would have been drawn from short of it; else 0.
+const shoreOn = (d0, d1, h1) => { const t = d0 / (d0 - d1); return t * h1 > SHORE_H ? t : 0; };
+// A triangle of the mesh, cut along the shore. d0, d1, d2: how far inland its corners are drawn; h0, h1, h2: how
+// high they stand over the sea. Returns how many triangles it is cut into (none: it is left whole) and leaves their
+// corners in SHORE.at, three numbers each: from which of its corners, toward which, and what share of the way (one of
+// its own corners: toward itself, none of the way). A corner on the shore is always told from the sea's end of its
+// edge, so the two triangles that share an edge make the same corner on it.
+function shoreCut(d0, d1, d2, h0, h1, h2){
+  const wet = (d0 < 0) + (d1 < 0) + (d2 < 0);
+  if (wet % 3 === 0 || !(d0 * d1 * d2)) return 0;      // (all sea, or all land; or a corner on the shore itself)
+  const d = SHORE.d, h = SHORE.h, at = SHORE.at; d[0] = d0; d[1] = d1; d[2] = d2; h[0] = h0; h[1] = h1; h[2] = h2;
+  // o: the corner that is alone on its side of the shore; a, b: the two after it, in the triangle's own order
+  const sea = wet === 1, o = (sea ? d0 < 0 : d0 > 0) ? 0 : (sea ? d1 < 0 : d1 > 0) ? 1 : 2, a = (o + 1) % 3, b = (o + 2) % 3;
+  const ta = sea ? shoreOn(d[o], d[a], h[a]) : shoreOn(d[a], d[o], h[o]), tb = sea ? shoreOn(d[o], d[b], h[b]) : shoreOn(d[b], d[o], h[o]);
+  if (!ta && !tb) return 0;
+  let n = 0;
+  const own = c => { at[n++] = c; at[n++] = c; at[n++] = 0; }, A = () => { at[n++] = sea ? o : a; at[n++] = sea ? a : o; at[n++] = ta; }, B = () => { at[n++] = sea ? o : b; at[n++] = sea ? b : o; at[n++] = tb; };
+  if (ta && tb) { own(o); A(); B(); A(); own(a); own(b); A(); own(b); B(); }   // the corner that is alone, cut off; and the four-sided rest, as two
+  else if (ta) { own(o); A(); own(b); A(); own(a); own(b); }                   // (cut on one of the two edges only: from the corner made there to the corner across from it)
+  else { own(o); own(a); B(); B(); own(a); own(b); }
+  return n / 9;
+}
+// How high over the sea a triangle that shoreCut has just cut into n stands at a place in it. w1, w2: the place, as
+// shares of the triangle's second and third corners. Leaves SHORE.inland: how far inland the place is drawn.
+function shoreH(n, w1, w2){
+  const at = SHORE.at, h = SHORE.h, d = SHORE.d, x = SHORE.x, y = SHORE.y, up = SHORE.up, inl = SHORE.in;
+  let best = -9, out = 0;
+  for (let k = 0; k < n; k++) {
+    for (let c = 0; c < 3; c++) {                      // each corner of this one: where it is, in the same shares; and how high (one on the shore: at the sea's level)
+      const u = at[k * 9 + c * 3], v = at[k * 9 + c * 3 + 1], t = at[k * 9 + c * 3 + 2];
+      x[c] = (u === 1 ? 1 - t : 0) + (v === 1 ? t : 0); y[c] = (u === 2 ? 1 - t : 0) + (v === 2 ? t : 0); up[c] = u === v ? h[u] : 0; inl[c] = u === v ? d[u] : 0;
+    }
+    const den = (y[1] - y[2]) * (x[0] - x[2]) + (x[2] - x[1]) * (y[0] - y[2]);
+    if (!den) continue;
+    const l0 = ((y[1] - y[2]) * (w1 - x[2]) + (x[2] - x[1]) * (w2 - y[2])) / den, l1 = ((y[2] - y[0]) * (w1 - x[2]) + (x[0] - x[2]) * (w2 - y[2])) / den, l2 = 1 - l0 - l1, m = Math.min(l0, l1, l2);
+    if (m > best) { best = m; out = l0 * up[0] + l1 * up[1] + l2 * up[2]; SHORE.inland = l0 * inl[0] + l1 * inl[1] + l2 * inl[2]; }   // (the one the place is in; on the edge between two, either)
+  }
+  return out;
+}
+// How high over the sea the ground is drawn at a place in a square of the mesh, where the triangle of the square that
+// the place is in (as quads cuts it) is cut along the shore; elsewhere -1. (fx, fz): how far across the square the
+// place is; ha, hb, hc, hd and da, db, dc, dd: the heights over the sea, and the numbers inland, of its corners
+// (0,0), (1,0), (0,1), (1,1).
+function shoreUp(fx, fz, ha, hb, hc, hd, da, db, dc, dd){
+  const low = fx + fz < 1, n = low ? shoreCut(da, dc, db, ha, hc, hb) : shoreCut(db, dc, dd, hb, hc, hd);
+  return !n ? -1 : low ? shoreH(n, fz, fx) : shoreH(n, 1 - fx, fx + fz - 1);
+}
+// A chunk's ground, cut along the shore. grid: its corners as buildGround has made them, n cells a side. Returns
+// nothing where no triangle of it is cut; else its corners with those made on the shore after them, and its own list
+// of triangles. A corner on the shore has what its edge has there of everything (its normal, what grows), but lies
+// at the sea's level, on the shore. Of the triangles a triangle is cut into, one that is all water is left out of
+// the list where the chart has land (chartLand): the sea's surface draws that land there, against the shore.
+function shoreMesh(grid, n){
+  const own = (n + 1) * (n + 1);
+  let lo = 0, hi = 0;
+  for (let v = 6; v < own * 11; v += 11) { const d = grid[v]; if (d < lo) lo = d; else if (d > hi) hi = d; }
+  if (!(lo < 0 && hi > 0)) return null;                 // (all land, or all sea: no shore in it)
+  const list = n === N ? gridIdx : n === 2 * N ? fineIdx : n === NF ? farIdx : n === 2 * NF ? farFineIdx : quads(n), at = SHORE.at, more = [], made = new Map(), c = [0, 0, 0];
+  let idx = null, m = 0;
+  for (let q = 0; q < list.length; q += 3) {
+    c[0] = list[q]; c[1] = list[q + 1]; c[2] = list[q + 2];
+    const k = shoreCut(grid[c[0] * 11 + 6], grid[c[1] * 11 + 6], grid[c[2] * 11 + 6], grid[c[0] * 11 + 1] - SEA, grid[c[1] * 11 + 1] - SEA, grid[c[2] * 11 + 1] - SEA);
+    if (!k) { if (idx) { idx[m++] = c[0]; idx[m++] = c[1]; idx[m++] = c[2]; } continue; }
+    if (!idx) { idx = new Uint16Array(3 * list.length); idx.set(list.subarray(0, q)); m = q; }   // (the first that is cut: the list so far is the grid's own; and no triangle is cut into more than three)
+    for (let e = 0; e < k * 9; e += 3) {
+      if (e % 9 === 0) {                               // (the next of the triangles it is cut into: is it all the sea's, and has the chart land at a corner of it, or at its middle?)
+        let wet = true, land = false, mx = 0, mz = 0;
+        for (let q = e; q < e + 9; q += 3) if (at[q] === at[q + 1] && !(grid[c[at[q]] * 11 + 6] < 0)) wet = false;
+        if (wet) for (let q = e; q < e + 9; q += 3) { const u = c[at[q]] * 11, v = c[at[q + 1]] * 11, x = grid[u] + (grid[v] - grid[u]) * at[q + 2], z = grid[u + 2] + (grid[v + 2] - grid[u + 2]) * at[q + 2]; if (chartLand(x, z)) land = true; mx += x / 3; mz += z / 3; }
+        if (wet && (land || chartLand(mx, mz))) { e += 6; continue; }
+      }
+      const u = c[at[e]], v = c[at[e + 1]], t = at[e + 2];
+      if (u === v) { idx[m++] = u; continue; }
+      let w = made.get(u * 65536 + v);
+      if (w === undefined) {
+        made.set(u * 65536 + v, w = own + more.length / 11);
+        for (let i = 0; i < 11; i++) more.push(grid[u * 11 + i] + (grid[v * 11 + i] - grid[u * 11 + i]) * t);
+        more[more.length - 10] = SEA; more[more.length - 5] = 0;
+      }
+      idx[m++] = w;
+    }
+  }
+  if (!idx) return null;
+  const all = new Float32Array(grid.length + more.length); all.set(grid); all.set(more, grid.length);
+  return { grid: all, idx: idx.subarray(0, m) };
+}
 // part: where given, the build is spread over several calls — part.rows of the grid's rows a call; until the last
 // of them the part itself is handed back, and nothing has been given to the GPU (see tendLand).
 function buildGround(b, x0, z0, n, part){
@@ -1353,7 +1456,7 @@ function buildGround(b, x0, z0, n, part){
     grid[q++] = x0 + i * cell; grid[q++] = hts[k]; grid[q++] = z0 + j * cell;
     if (smooth < 0) { grid[q++] = nx / nl; grid[q++] = ny / nl; grid[q++] = nz / nl; } else { moonTilt(smooth, x0 + i * cell - faceX(smooth), z0 + j * cell, tilt); grid[q++] = tilt[0]; grid[q++] = tilt[1]; grid[q++] = tilt[2]; }
     // (how far inland, for the picture: near the shore the real land's is 14 times its height as it stood at EARTH_WAS, as the sea's is 14 times its depth, so that it comes to nothing where the height does: see LAND_FS. The planting keeps the number as it was, in ds.)
-    grid[q++] = list && more[k * 3] < 0 && ds[k] > 0 ? ds[k] + (14 * was[k] - ds[k]) * (1 - sstep(0.006, 0.03, was[k])) : ds[k];
+    grid[q++] = list && more[k * 3] < 0 ? shownD(ds[k], was[k]) : ds[k];
     if (!list) { grid[q++] = more[k * 3]; grid[q++] = more[k * 3 + 1]; grid[q++] = more[k * 3 + 2]; q++; }
     else if (more[k * 3] < 0) {                        // real ground: marked so (−1), how much of a lake it is, and how many times taller it stood at EARTH_WAS than it is drawn (a corner in the sea: as the lowest land beside it)
       let t = taller(k); if (!t) { t = Math.min(taller(k - 1) || 9, taller(k + 1) || 9, taller(k - W) || 9, taller(k + W) || 9); if (t > 8) t = EARTH_WAS / EARTH_TALL; }
@@ -1361,8 +1464,11 @@ function buildGround(b, x0, z0, n, part){
     }
     else { const g = who[k] ? who[k].growth : GROWTH[0]; grid[q++] = g[0]; grid[q++] = g[1]; grid[q++] = g[2]; grid[q++] = g[3]; }
   }
-  const buf = gl.createBuffer(); gl.bindBuffer(gl.ARRAY_BUFFER, buf); gl.bufferData(gl.ARRAY_BUFFER, grid, gl.STATIC_DRAW);
-  return { b, grid: buf, most, hts, ds, who, was, W, cell, n, x0, z0, veg: null, vegN: 0, grass: null, grassN: 0 };
+  const shore = earth ? shoreMesh(grid, n) : null;     // (a steep coast: cut along its shore, and then drawn by its own list of corners: cutBuf and cutN, as grounds takes them)
+  const buf = gl.createBuffer(); gl.bindBuffer(gl.ARRAY_BUFFER, buf); gl.bufferData(gl.ARRAY_BUFFER, shore ? shore.grid : grid, gl.STATIC_DRAW);
+  let cutBuf = null;
+  if (shore) { cutBuf = gl.createBuffer(); gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, cutBuf); gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, shore.idx, gl.STATIC_DRAW); }
+  return { b, grid: buf, most, hts, ds, who, was, W, cell, n, x0, z0, veg: null, vegN: 0, grass: null, grassN: 0, cutBuf, cutN: shore ? shore.idx.length : -1 };
 }
 // The moon's whole ball, coarsely: every chunk of its map with NC cells a side, all of them built before any of it
 // is drawn (tendLand), a few milliseconds' worth a frame — so that the Moon is whole from the first it is seen, not
@@ -1468,6 +1574,8 @@ function buildChunk(cx, cz, cells, part){
   c.hts = c.ds = c.who = c.was = null;
   if (c.most <= 0.1) return c;
   const late = () => part && part.ms > 0 && performance.now() - part.began > part.ms;   // (this call has had its time)
+  // (A steep coast, cut along its shore — see shoreCut: how high the cut ground stands over the sea at (fx, fz) of the way across the square whose first corner is k; -1 where it is not cut there.)
+  const shown = k => Math.fround(shownD(ds[k], was[k])), cutAt = (k, fx, fz) => shoreUp(fx, fz, hts[k] - SEA, hts[k + 1] - SEA, hts[k + W] - SEA, hts[k + W + 1] - SEA, shown(k), shown(k + 1), shown(k + W), shown(k + W + 1));
   // A spot on the ground as it is drawn: its height (returned), and at.d, at.isle and at.steep (rise over run) there.
   const at = (px, pz) => {
     const fx = (px - x0) / cell + 1, fz = (pz - z0) / cell + 1, ix = Math.min(W - 2, Math.floor(fx)), iz = Math.min(W - 2, Math.floor(fz)), tx = fx - ix, tz = fz - iz, k = iz * W + ix;
@@ -1476,6 +1584,7 @@ function buildChunk(cx, cz, cells, part){
     at.d = (ds[k] * (1 - tx) + ds[k + 1] * tx) * (1 - tz) + (ds[k + W] * (1 - tx) + ds[k + W + 1] * tx) * tz;
     at.isle = who[tx < 0.5 ? (tz < 0.5 ? k : k + W) : (tz < 0.5 ? k + 1 : k + W + 1)];
     at.steep = at.isle && at.isle.real ? Math.hypot(lower ? was[k + 1] - was[k] : was[k + W + 1] - was[k + W], lower ? was[k + W] - was[k] : was[k + W + 1] - was[k + 1]) / cell : Math.hypot(gx, gz) / cell;   // (of the real land: as steep as it stood at EARTH_WAS, which is what the planting's tests were written for)
+    if (c.cutN >= 0) { const up = cutAt(k, tx, tz); if (up !== -1) { if (SHORE.inland < 0 && up < SHORE_H) at.d = Math.min(at.d, 0); return SEA + up; } }   // (on the cut ground: and where that is drawn as water, it is the sea, in which nothing is planted)
     return lower ? a + gx * tx + gz * tz : dd - gx * (1 - tx) - gz * (1 - tz);
   };
   // what grows here, the same every time this chunk is built
@@ -1680,6 +1789,7 @@ function buildChunk(cx, cz, cells, part){
         if (t00 + t10 + t01 + t11 <= 0 || n + 16 > SODS.length) continue;
         if (snowed[v] && snowed[v + 1] && snowed[v + V] && snowed[v + V + 1]) continue;   // (snow at all four corners: no blade would stand)
         const k = (j + 1) * W + i + 1, isle = who[k] || who[k + 1] || who[k + W] || who[k + W + 1], h00 = hts[k], h10 = hts[k + 1], h01 = hts[k + W], h11 = hts[k + W + 1];
+        if (c.cutN >= 0 && (cutAt(k, 0.25, 0.25) !== -1 || cutAt(k, 0.75, 0.75) !== -1)) continue;   // (a square cut along the shore: a sod lies on its four corners as they were, over ground that is no longer drawn so)
         if (isle.real && !(who[k] && who[k + 1] && who[k + W] && who[k + W + 1])) {   // water at a corner, it may be: a lake the land cover tells of
           const l00 = lakeOf(i, j), l10 = lakeOf(i + 1, j), l01 = lakeOf(i, j + 1), l11 = lakeOf(i + 1, j + 1);
           if (Math.max(l00, l10, l01, l11) > 0.05) {     // the cell's grass at its thickest, less by the lake at each corner: under nothing from where the ground's lake passes 0.42 (it draws water from 0.45), and the shader has no blade there
@@ -1843,7 +1953,7 @@ function tendLand(busy){                              // busy: this frame has ha
   if (due) {
     nearFrom = camL.slice(); nearAge = 0; nearQueue = [];
     if (real === 1) {                                 // (the Earth: ground left far behind is let go, to be built again if the camera comes back)
-      for (const p of pieces) if ((p.b === planet ? FAR_REACH : p.b.sight ? p.b.sight[0] : 1e9) + 18 < awayOf(p) && p.far !== undefined && !p.near && !p.brew) { if (p.far) gl.deleteBuffer(p.far.grid); p.far = undefined; }   // (…and so with a world built only within its `sight`. A piece with a chunk built, or half built, keeps its far ground this once: the chunk is let go first, below, and the far ground the next time round.)
+      for (const p of pieces) if ((p.b === planet ? FAR_REACH : p.b.sight ? p.b.sight[0] : 1e9) + 18 < awayOf(p) && p.far !== undefined && !p.near && !p.brew) { if (p.far) { gl.deleteBuffer(p.far.grid); if (p.far.cutBuf) gl.deleteBuffer(p.far.cutBuf); } p.far = undefined; }   // (…and so with a world built only within its `sight`. A piece with a chunk built, or half built, keeps its far ground this once: the chunk is let go first, below, and the far ground the next time round.)
       if (landAt && landAt.fresh) { landAt.fresh = false; landAt.todo = 0; for (const p of landAt.pieces) if (p.far === undefined && awayOf(p) < landAt.sight[0]) landAt.todo++; }   // (what of it must be built before it is shown: what is within sight, this once)
       const rest = pieces.filter(p => p.far === undefined); for (const p of rest) p.d = awayOf(p);
       farOrder = rest.sort((p, q) => p.d - q.d); farAt = 0;
@@ -1860,7 +1970,7 @@ function tendLand(busy){                              // busy: this frame has ha
       if (!p.far && !(p.far === null && p.fine)) continue;   // (an island can be too small for its far ground to have found: its chunk is built all the same)
       p.d = awayOf(p);
       if (p.d < NEAR_REACH && !p.near) nearQueue.push(p);
-      else if (p.d > NEAR_REACH + 8 && p.brew) { if (p.brew.made) for (const buf of [p.brew.made.grid, p.brew.made.veg, p.brew.made.grass]) if (buf) gl.deleteBuffer(buf); p.brew = null; }
+      else if (p.d > NEAR_REACH + 8 && p.brew) { if (p.brew.made) for (const buf of [p.brew.made.grid, p.brew.made.veg, p.brew.made.grass, p.brew.made.cutBuf]) if (buf) gl.deleteBuffer(buf); p.brew = null; }
       else if (p.d > NEAR_REACH + 8 && p.near) { for (const buf of [p.near.grid, p.near.veg, p.near.grass, p.near.rocks, p.near.cutBuf]) if (buf) gl.deleteBuffer(buf); p.near = null; }
     }
     nearQueue.sort((p, q) => p.d - q.d);
@@ -1873,6 +1983,31 @@ function tendLand(busy){                              // busy: this frame has ha
 const MAPW = 2048, MAPH = 256, MAPCELL = 6 * PITCH / MAPW, MAPX = 3 * PITCH, MAPZ = planet.half;   // texels, and units to a texel (0.5625): the six maps side by side, 1152 by 144 units; and where the picture's corner is in the maps
 let chart = { i: 0, at: 0, list: null, d: new Float32Array(MAPW * MAPH).fill(-9), px: new Uint8Array(MAPW * MAPH * 4) };
 const chartP = [0, 0, 0];
+// The chart's number for the real Earth at one of its texels: how far inland, or (under nothing) how deep; nothing at
+// all between two faces' maps. Leaves chartP at the texel's middle on the globe.
+function chartReal(i, j){
+  const x = (i + 0.5) * MAPCELL - MAPX, z = (j + 0.5) * MAPCELL - MAPZ, f = clamp(Math.floor(x / PITCH + 3), 0, 5);
+  if (Math.abs(x - faceX(f)) > MAPZ + MAPCELL) return undefined;
+  let g = earthLand(onGlobe(planet, clamp(x, faceX(f) - MAPZ, faceX(f) + MAPZ), SEA, z, chartP)), stood = earthLand.was;
+  if (terra.earth.hit && g <= 0) {                  // (among the islands' finer ground, and the texel's middle is sea: the highest of eight more places in the texel, for an island smaller than it)
+    for (let q = 0; q < 9; q++) if (q !== 4) { const g2 = earthLand(onGlobe(planet, clamp(x + (q % 3 - 1) * MAPCELL / 3, faceX(f) - MAPZ, faceX(f) + MAPZ), SEA, z + (Math.floor(q / 3) - 1) * MAPCELL / 3, chartP)); if (g2 > g) { g = g2; stood = earthLand.was; } }
+    onGlobe(planet, clamp(x, faceX(f) - MAPZ, faceX(f) + MAPZ), SEA, z, chartP);   // (chartP: back to the texel's middle, for what follows)
+  }
+  return g > 0 ? 0.06 + 9 * stood : Math.max(stood * 14, -2.5);   // (as buildGround makes it: from the ground as it stood at EARTH_WAS)
+}
+// Whether the sea's own surface paints land at a place in the real Earth's maps, where the ground draws nothing: it
+// does where the chart, read between its texels as the picture reads it, comes to no water (see SEA_FS, and
+// shoreMesh, which asks). The texels are made as tendChart makes them, and kept as they are asked for.
+const chartSeen = new Map();
+function chartLand(x, z){
+  const u = (x + MAPX) / MAPCELL - 0.5, v = (z + MAPZ) / MAPCELL - 0.5, i = Math.floor(u), j = Math.floor(v), fx = u - i, fz = v - j;
+  const px = (ii, jj) => {
+    const key = clamp(jj, 0, MAPH - 1) * MAPW + clamp(ii, 0, MAPW - 1); let b = chartSeen.get(key);
+    if (b === undefined) { if (chartSeen.size > 4096) chartSeen.clear(); const d = chartReal(key % MAPW, Math.floor(key / MAPW)); chartSeen.set(key, b = d === undefined ? 0 : Math.round(255 * clamp(Math.fround(d) / 5.12 + 0.5, 0, 1))); }
+    return b;
+  };
+  return (px(i, j) * (1 - fx) + px(i + 1, j) * fx) * (1 - fz) + (px(i, j + 1) * (1 - fx) + px(i + 1, j + 1) * fx) * fz >= 127.5;
+}
 function tendChart(budget){
   const job = chart;
   if (!job || !real) return false;
@@ -1880,15 +2015,10 @@ function tendChart(budget){
     const t0 = performance.now();
     for (; job.at < MAPW * MAPH; job.at++) {
       if ((job.at & 255) === 0 && performance.now() - t0 > (s.t < 3 ? 2.5 : 1.5)) return false;
-      const i = job.at % MAPW, j = (job.at - i) / MAPW, x = (i + 0.5) * MAPCELL - MAPX, z = (j + 0.5) * MAPCELL - MAPZ, f = clamp(Math.floor(x / PITCH + 3), 0, 5);
-      if (Math.abs(x - faceX(f)) > MAPZ + MAPCELL) continue;                     // (between two faces' maps: nothing)
-      let g = earthLand(onGlobe(planet, clamp(x, faceX(f) - MAPZ, faceX(f) + MAPZ), SEA, z, chartP)), stood = earthLand.was;
-      if (terra.earth.hit && g <= 0) {                  // (among the islands' finer ground, and the texel's middle is sea: the highest of eight more places in the texel, for an island smaller than it)
-        for (let q = 0; q < 9; q++) if (q !== 4) { const g2 = earthLand(onGlobe(planet, clamp(x + (q % 3 - 1) * MAPCELL / 3, faceX(f) - MAPZ, faceX(f) + MAPZ), SEA, z + (Math.floor(q / 3) - 1) * MAPCELL / 3, chartP)); if (g2 > g) { g = g2; stood = earthLand.was; } }
-        onGlobe(planet, clamp(x, faceX(f) - MAPZ, faceX(f) + MAPZ), SEA, z, chartP);   // (chartP: back to the texel's middle, for what follows)
-      }
-      if (g > 0) { job.d[job.at] = 0.06 + 9 * stood; terra.earth.cover(chartP[0], chartP[1], -chartP[2]); job.px[job.at * 4 + 1] = 255; job.px[job.at * 4 + 2] = Math.round(255 * terra.earth.weights[0]); job.px[job.at * 4 + 3] = 255; }   // (marked in two channels at once, as no island is)
-      else job.d[job.at] = Math.max(stood * 14, -2.5);   // (as buildGround makes it: from the ground as it stood at EARTH_WAS)
+      const i = job.at % MAPW, d = chartReal(i, (job.at - i) / MAPW);
+      if (d === undefined) continue;                    // (between two faces' maps: nothing)
+      job.d[job.at] = d;
+      if (d > 0) { terra.earth.cover(chartP[0], chartP[1], -chartP[2]); job.px[job.at * 4 + 1] = 255; job.px[job.at * 4 + 2] = Math.round(255 * terra.earth.weights[0]); job.px[job.at * 4 + 3] = 255; }   // (land: marked in two channels at once, as no island is)
     }
   }
   if (!job.list) { job.list = []; for (let f = 0; f < 6; f++) job.list.push(...islesIn(faceX(f) - MAPZ, -MAPZ, faceX(f) + MAPZ, MAPZ)); }
@@ -4368,16 +4498,19 @@ const ICE_HOLDS = 0.8;
 // to within those hundredths and costs a quarter as much. The Moon's ground near the ship is drawn from its own
 // function already; the sea is the sea.
 const meshCell = (f, x, z) => fineMeshAt(x, z) ? CELL / 2 : CELL;   // the mesh's cell at a place in the maps: a fifth of a unit, or a tenth where the ground is built finer (the small real islands: fineAt, where the build has it)
-const st = { real: -1, cell: 0, i: 0, j: 0, a: 0, b: 0, c: 0, d: 0 }, stP = [0, 0, 0];
+const st = { real: -1, cell: 0, i: 0, j: 0, a: 0, b: 0, c: 0, d: 0, da: 0, db: 0, dc: 0, dd: 0 }, stP = [0, 0, 0];
 const cornerH = (x, z) => Math.max(land(x, z) - SEA, earthLand(onGlobe(planet, x, SEA, z, stP)), 0);   // (as groundR has the Earth's ground, at a place given in the maps)
+const cornerD = () => earthLand.was > 0 ? shownD(0.06 + 9 * earthLand.was, earthLand.was) : Math.max(-9, 14 * earthLand.was);   // (how far inland the corner cornerH has just answered for is drawn: as buildGround has the real ground's, and the real sea's)
 function standR(b, p){                                // p: from the world's centre, in the world's axes (as groundR takes it)
   if (b !== planet || real !== 1) return groundR(b, p);
   inMap(b, into(b, p));
   const cell = meshCell(inMap.f, inMap.x, inMap.z), u = inMap.x / cell, v = inMap.z / cell, i = Math.floor(u), j = Math.floor(v), fx = u - i, fz = v - j;
   if (st.i !== i || st.j !== j || st.cell !== cell || st.real !== real) {   // (the corners are kept for as long as it is over the same cell: several frames, as a rule)
     st.i = i; st.j = j; st.cell = cell; st.real = real;
-    st.a = cornerH(i * cell, j * cell); st.b = cornerH((i + 1) * cell, j * cell); st.c = cornerH(i * cell, (j + 1) * cell); st.d = cornerH((i + 1) * cell, (j + 1) * cell);
+    st.a = cornerH(i * cell, j * cell); st.da = cornerD(); st.b = cornerH((i + 1) * cell, j * cell); st.db = cornerD(); st.c = cornerH(i * cell, (j + 1) * cell); st.dc = cornerD(); st.d = cornerH((i + 1) * cell, (j + 1) * cell); st.dd = cornerD();
   }
+  const up = shoreUp(fx, fz, st.a, st.b, st.c, st.d, st.da, st.db, st.dc, st.dd);   // (a steep coast: the mesh is cut along its shore there, and the ship stands on it as cut: see shoreCut)
+  if (up !== -1) return b.R + up;
   return b.R + (fx + fz < 1 ? st.a + (st.b - st.a) * fx + (st.c - st.a) * fz : st.d + (st.c - st.d) * (1 - fx) + (st.b - st.d) * (1 - fz));
 }
 planet.stand = p => standR(planet, p);                // (for tests: how far from the Earth's centre the ship stands, at a place)
@@ -6007,8 +6140,11 @@ function grounds(P){
   const lunar = bare.length && bare[0].b === moon;
   gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, lunar ? moonIdxBuf : farIdxBuf);
   finer = 0;
-  for (const p of bare) if (!lunar && p.far.n === 2 * NF) finer++; else ground(P, p.far, p, lunar ? moonIdx.length : farIdx.length);
-  if (finer) { gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, farFineIdxBuf); for (const p of bare) if (p.far.n === 2 * NF) ground(P, p.far, p, farFineIdx.length); }
+  for (const p of bare) {
+    if (p.far.cutN >= 0) { gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, p.far.cutBuf); ground(P, p.far, p, p.far.cutN); gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, lunar ? moonIdxBuf : farIdxBuf); }   // (a steep coast's, cut along its shore: see shoreMesh)
+    else if (!lunar && p.far.n === 2 * NF) finer++; else ground(P, p.far, p, lunar ? moonIdx.length : farIdx.length);
+  }
+  if (finer) { gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, farFineIdxBuf); for (const p of bare) if (p.far.n === 2 * NF && !(p.far.cutN >= 0)) ground(P, p.far, p, farFineIdx.length); }
 }
 // The Earth's life: the pictures /earth-life.js makes for the ground's shaders (kept on texture units 8 to 11), once
 // that file and the real Earth are both in; and what each program that draws the planet is told of them and of the
