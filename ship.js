@@ -282,24 +282,45 @@ const trailHot = new Float32Array(TRAIL_N);        // how hard the boosters were
 const trailFar = new Float32Array(TRAIL_N);        // …and how much of the autopilot's deep-space drive was in it (see /drive.js)
 const trailVel = [new Float32Array(TRAIL_N * 3), new Float32Array(TRAIL_N * 3)];   // and which way the gas there is still going
 const trailBuf = new Float32Array(2 * (TRAIL_N - 1) * 12 * 10);
-// The first stretch of a trail eases from its flame's line into the gas's own. The flame is drawn straight back along
+// The first stretch of a trail bends from its flame's line onto the gas's own. The flame is drawn straight back along
 // the hull; the gas lies where it has gone, which in air is back along the ship's way. With the nose off that way
-// (turned freely in thin air, or by the rudder) a ribbon drawn through the gas alone left the nozzle at an angle to
-// its flame, the two standing as a V. So for a few flame's lengths the ribbon is drawn between the hull's line and
-// the gas: on the hull's line at the nozzle, on the gas where the easing ends, and one smooth bend between.
-const TRAIL_EASE = 3, EASE_N = 10;   // how far the easing runs, in flame's lengths along the gas's path; and how many points draw it
-function trailEase(raw, age, back, reach){   // raw: the gas, the nozzle first; age: how long each point has been out; back: the hull's way back (all as the camera sees them)
+// (in a turn, a roll, or turned freely in thin air) a ribbon drawn through the gas alone left the nozzle at an angle
+// to its flame, the two standing as a V. So the ribbon is drawn between the hull's line and the gas: on the hull's
+// line at the nozzle, half-way to the gas two and a half flame's lengths along, and nearer the gas the further back,
+// without end. It turns the one way and stays turned: seen from behind, down the flame, a few degrees between hull
+// and gas are a wide angle on the screen, and a ribbon that swung out past the gas's line to be back on it by a
+// set distance (as this did: three quarters as far again, then back, with a corner where it landed) showed as a
+// kink in every turn. What is left of that is an eighth, spread over the length of the trail.
+const TRAIL_EASE = 2.5, EASE_N = 10;   // how far along the gas's path the ribbon is half-way from the hull's line to the gas, in flame's lengths; and how many points draw the bend
+// A smooth line through points that are not evenly spaced: the place u of the way from p1 to p2 (p0 before them, p3
+// after). Each point's direction is fitted to its two neighbours by how far off each is. (Taken as evenly spaced, a
+// short stretch beside a long one overshot its own end and came back: a fold in the ribbon where the bend's close
+// points met the gas's far ones.)
+function trailBetween(p0, p1, p2, p3, u){
+  const l0 = Math.hypot(p1[0] - p0[0], p1[1] - p0[1], p1[2] - p0[2]), l1 = Math.hypot(p2[0] - p1[0], p2[1] - p1[1], p2[2] - p1[2]), l2 = Math.hypot(p3[0] - p2[0], p3[1] - p2[1], p3[2] - p2[2]);
+  const u2 = u * u, u3 = u2 * u, h1 = 2 * u3 - 3 * u2 + 1, h2 = u3 - 2 * u2 + u, h3 = 3 * u2 - 2 * u3, h4 = u3 - u2, q = [0, 0, 0];
+  for (let j = 0; j < 3; j++) {
+    const d0 = p1[j] - p0[j], d1 = p2[j] - p1[j], d2 = p3[j] - p2[j];
+    const m1 = l0 > 1e-9 && l1 > 1e-9 ? (d0 * l1 * l1 / l0 + d1 * l0) / (l0 + l1) : d1, m2 = l2 > 1e-9 && l1 > 1e-9 ? (d1 * l2 + d2 * l1 * l1 / l2) / (l1 + l2) : d1;
+    q[j] = h1 * p1[j] + h2 * m1 + h3 * p2[j] + h4 * m2;
+  }
+  return q;
+}
+function trailEase(raw, age, back, half){   // raw: the gas, the nozzle first; age: how long each point has been out; back: the hull's way back (all as the camera sees them); half: how far along the ribbon is half-way to the gas
   const s = [0]; let total = 0;
   for (let i = 1; i < raw.length; i++) { total += Math.hypot(raw[i][0] - raw[i - 1][0], raw[i][1] - raw[i - 1][1], raw[i][2] - raw[i - 1][2]); s.push(total); }
-  const L = Math.min(reach, total), p = [], a = [];
+  const L = Math.min(2 * half, total), p = [], a = [];
   if (!(L > 1e-6)) return { p: raw, a: age };
+  const lean = (q, d) => {   /* a place of the gas, d along it, drawn towards the place as far along the hull's line: all of the way at the nozzle, half of it at `half`, less and less after (and never so far as to bring it nearer the camera than the trail is let come) */
+    const x = d / half, h = [raw[0][0] + back[0] * d, raw[0][1] + back[1] * d, raw[0][2] + back[2] * d], k = Math.max(0, Math.min(1 / (1 + x * x), h[2] < 0.10 && q[2] > h[2] ? (q[2] - 0.10) / (q[2] - h[2]) : 1));
+    return [q[0] + (h[0] - q[0]) * k, q[1] + (h[1] - q[1]) * k, q[2] + (h[2] - q[2]) * k];
+  };
   for (let k = 0, j = 0; k <= EASE_N; k++) {
     const d = L * k / EASE_N; while (j < raw.length - 2 && s[j + 1] < d) j++;
-    const t = s[j + 1] > s[j] ? (d - s[j]) / (s[j + 1] - s[j]) : 0, x = d / reach, w = x * x * x * (x * (6 * x - 15) + 10), q = [0, 0, 0];   // (w: none of the gas's place at the nozzle, all of it at the reach, and no corner at either end. By how far along it is of the whole reach, whatever length of the trail is in the picture: a trail that runs back past the camera is cut short there, and the bend must not move as it is)
-    for (let m = 0; m < 3; m++) q[m] = raw[0][m] + back[m] * d * (1 - w) + (raw[j][m] + (raw[j + 1][m] - raw[j][m]) * t - raw[0][m]) * w;
-    p.push(q); a.push(age[j] + (age[j + 1] - age[j]) * t);
+    const u = s[j + 1] > s[j] ? (d - s[j]) / (s[j + 1] - s[j]) : 0;
+    p.push(lean(trailBetween(raw[Math.max(j - 1, 0)], raw[j], raw[j + 1], raw[Math.min(j + 2, raw.length - 1)], u), d)); a.push(age[j] + (age[j + 1] - age[j]) * u);
   }
-  for (let i = 1; i < raw.length; i++) if (s[i] > 1.1 * reach) { p.push(raw[i]); a.push(age[i]); }
+  for (let i = 1; i < raw.length; i++) if (s[i] > 2.2 * half) { p.push(lean(raw[i], s[i])); a.push(age[i]); }
   return { p, a };
 }
 let trailT = 0, trailLive = 0;
@@ -7109,21 +7130,23 @@ function draw(){
     let n = 0;
     const frac = clamp(trailT / TRAIL_DT, 0, 1), lerpAt = (arr, a) => { const i = Math.min(Math.floor(a), TRAIL_N - 2); return arr[i] + (arr[i + 1] - arr[i]) * (a - i); };
     for (let e = 0; e < 2; e++) {
-      const raw = [], side = [], alpha = [], heat = [];
+      const raw = [], old = [], side = [], alpha = [], heat = [];
       for (let i = 0; i < trailLive; i++) {
         const q = toLocal(camView, [trailPts[e][3 * i] - camPos[0], trailPts[e][3 * i + 1] - camPos[1], trailPts[e][3 * i + 2] - camPos[2]]);
-        if (q[2] < 0.10) break;                                                    // the trail ends before it reaches the camera
-        raw.push(q);
+        if (q[2] < 0.10) {   // the trail ends short of the camera: at that depth itself, wherever between two of its points that falls, and its fade has taken it to nothing by then. (Ended at the last point short of it, it stopped in an edge; and with fewer than three points short of it, as at speed, none of it was drawn: gone for a frame each time a point came by.)
+          if (i) { const p = raw[i - 1], u = (p[2] - 0.10) / (p[2] - q[2]); raw.push([p[0] + (q[0] - p[0]) * u, p[1] + (q[1] - p[1]) * u, 0.10]); old.push(old[i - 1] + (i > 1 ? 1 : frac) * u); }
+          break;
+        }
+        raw.push(q); old.push(i ? i - 1 + frac : 0);   // (how long each has been out: the newest is at the nozzle, the next a part of a step, the rest each a step longer)
       }
-      if (raw.length < 3) continue;
-      const eased = trailEase(raw, raw.map((q, i) => i ? i - 1 + frac : 0), [-ax[2][0], -ax[2][1], -ax[2][2]], Math.max(TRAIL_EASE * 2.3 * SCALE * s.boost * (deepFx ? deepFx.flame : 1), 0.5 * SCALE)), P = eased.p, A = eased.a;   // (see trailEase)
+      if (raw.length < 2) continue;
+      const eased = trailEase(raw, old, [-ax[2][0], -ax[2][1], -ax[2][2]], Math.max(TRAIL_EASE * 2.3 * SCALE * s.boost * (deepFx ? deepFx.flame : 1), 0.25 * SCALE)), P = eased.p, A = eased.a;   // (see trailEase)
       const c = [], at = [];                             // the ribbon's middle line, two points to each one kept; and how far down the trail each is
       for (let i = 0; i < P.length - 1; i++) {
         const p0 = P[Math.max(i - 1, 0)], p1 = P[i], p2 = P[i + 1], p3 = P[Math.min(i + 2, P.length - 1)];
         for (let k = 0; k < 2; k++) {
-          const u = k * 0.5, u2 = u * u, u3 = u2 * u, q = [0, 0, 0];
-          for (let j = 0; j < 3; j++) q[j] = 0.5 * (2 * p1[j] + (p2[j] - p0[j]) * u + (2 * p0[j] - 5 * p1[j] + 4 * p2[j] - p3[j]) * u2 + (3 * p1[j] - p0[j] - 3 * p2[j] + p3[j]) * u3);
-          c.push(q); at.push(A[i] + (A[i + 1] - A[i]) * u);                    // (the newest point is at the nozzle; the rest have each been out a step longer)
+          const u = k * 0.5;
+          c.push(u ? trailBetween(p0, p1, p2, p3, u) : p1); at.push(A[i] + (A[i + 1] - A[i]) * u);                    // (the newest point is at the nozzle; the rest have each been out a step longer)
         }
       }
       c.push(P[P.length - 1]); at.push(A[A.length - 1]);
