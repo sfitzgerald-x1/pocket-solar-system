@@ -4163,7 +4163,7 @@ let lightUp = [0, 1, 0], nearPlane = NEAR, farPlane = 600;
 // THE ENGINES' KEY, AND GENTLE. At a desk SPACE TURNS THE MAIN ENGINES ON AND OFF: one press lights them and they
 // stay lit; the next cuts them. (It is the engines' lock, set by one press where it used to take two.) L changes
 // that to HOLD SPACE TO BURN, as it was, with its two quick taps to lock; and back. The choice is kept from one
-// visit to the next; ?space=hold or ?space=toggle in the address says which a page begins with. By touch nothing
+// visit to the next. By touch nothing
 // of that: a finger is the engines.
 // G IS GENTLE: the engines at a share of their thrust (GENTLE), for flying slowly and low; G again, and they are
 // whole. As F is the boost: and the two are never lit together (the boost lit puts gentle out; G with the boost lit
@@ -4176,8 +4176,7 @@ let lightUp = [0, 1, 0], nearPlane = NEAR, farPlane = 600;
 // engines were asked for is eased to the gentle share over HAND_EASE seconds, so that nothing leaps under the hand.
 // What cuts a lit engine: Space, the brake, B, C, the autopilot, coming down onto a world, and whatever puts the
 // ship somewhere. Not the boost, and not the mouse.
-const SPACE_ASK = (/[?&]space=(hold|toggle)/.exec(location.search) || [])[1] || "";
-let spaceHold = SPACE_ASK ? SPACE_ASK === "hold" : (() => { try { return localStorage.getItem("pocket-solar-system-space") === "hold"; } catch (e) { return false; } })();
+let spaceHold = (() => { try { return localStorage.getItem("pocket-solar-system-space") === "hold"; } catch (e) { return false; } })();
 const GENTLE = 0.5, START_GENTLE = true, HAND_EASE = 1;   // gentle: that share of the engines' thrust; whether a ship taken from the game's flight is taken gentle; and over how long (s) its engines come from what the game was asking to what the pilot has
 let gentle = false, engAvg = 0, engLit = false, engSeen = -1e9, handT = -1e9, handFrom = 0;   // (handT, handFrom: when the ship was last taken from the game's flight, and the thrust it had then)
 const engShare = () => { const to = gentle ? GENTLE : 1, k = (s.t - handT) / HAND_EASE; return k >= 0 && k < 1 ? handFrom + (to - handFrom) * k : to; };   // the share of the engines' thrust a lit engine burns at
@@ -7656,14 +7655,13 @@ cruiseBar.appendChild(landBtn);
 // pilot's own hands with the boost never yet lit, the boost's cue says what it is for, for twenty seconds at the most.
 // A cue that speaks up does so calmly: it is as it is when lit, with one soft pulse in a little over a second.
 // U HIDES THE BOX AND SHOWS IT AGAIN (HUD_KEY), and which it was is remembered from one visit to the next. Hidden, the
-// two cues are the chips in their row again, as they were without it. (?hud=0 or ?hud=1 in the address says which a
-// page begins with, whatever is remembered.) It is not a flying key: it takes the ship from nothing. The row at the foot
+// two cues are the chips in their row again, as they were without it. It is not a flying key: it takes the ship from nothing. The row at the foot
 // has a chip for it, first in the row: U HUD, lit while the box is shown and dim while it is hidden (HUD_CHIP_DIM:
 // false leaves the chip out while the box is hidden); a click on it is the key.
 // It is drawn in SVG over the picture and under every word, mark and button (they are a layer above it), in the
 // readout's own ink and type; nothing in it takes a pointer. A frame costs the page nothing (but one opacity while the
 // engines' cue speaks up, where Space is held to burn); its words are brought up to date five times a second, as the readout's are.
-const HUD_ASK = (/[?&]hud=([01])\b/.exec(location.search) || [])[1], HUD_BODY_TOP = false, HUD_CHIP_DIM = true, HUD_FIGURES = false, HUD_BRACKETS = false, HUD_QUIET = 0, HUD_ENG_FIT = 0, HUD_NS = "http://www.w3.org/2000/svg", HUD_TYPE = "font:500 11px ui-monospace,SFMono-Regular,Menlo,monospace;letter-spacing:.12em;paint-order:stroke;stroke:rgba(0,0,0,.5);stroke-width:2.5px;stroke-linejoin:round";
+const HUD_BODY_TOP = false, HUD_CHIP_DIM = true, HUD_FIGURES = false, HUD_BRACKETS = false, HUD_QUIET = 0, HUD_ENG_FIT = 0, HUD_NS = "http://www.w3.org/2000/svg", HUD_TYPE = "font:500 11px ui-monospace,SFMono-Regular,Menlo,monospace;letter-spacing:.12em;paint-order:stroke;stroke:rgba(0,0,0,.5);stroke-width:2.5px;stroke-linejoin:round";
 const hud = document.createElement("div");
 hud.setAttribute("aria-hidden", "true");
 hud.style.cssText = "position:fixed;left:50%;top:calc(50% - 8px);width:0;height:0;z-index:1;pointer-events:none;opacity:0;transition:opacity .8s";
@@ -7680,7 +7678,7 @@ const hudWord = (anchor, inside, faint) => hudNew("text", { "text-anchor": ancho
 const hudSpdL = hudWord("start", null, true), hudSpd = hudWord("start"), hudAltL = hudWord("end", null, true), hudAlt = hudWord("end"), hudBody = hudWord(HUD_BODY_TOP ? "middle" : "end", null, true);   // (hudBody: the world the elevation is over — under the figure; HUD_BODY_TOP: at the top of the box, in the middle)
 hudSpdL.textContent = "SPEED";
 // (there is room for it in a window of a desk's size; in a smaller one it is not drawn, and the two chips stay in their row)
-let hudHid = HUD_ASK ? HUD_ASK === "0" : (() => { try { return localStorage.getItem("pocket-solar-system-hud") === "off"; } catch (e) { return false; } })();
+let hudHid = (() => { try { return localStorage.getItem("pocket-solar-system-hud") === "off"; } catch (e) { return false; } })();
 function hudKey(){ if (touchy) return; hudHid = !hudHid; try { localStorage.setItem("pocket-solar-system-hud", hudHid ? "off" : "on"); } catch (e) {} dialAt = -1; }
 const hudRoomy = () => !touchy && innerWidth >= 700 && innerHeight >= 480;
 hudChip.setAttribute("role", "button"); hudChip.style.cssText = viewBtn.style.cssText; hudChip.style.display = "none"; hudChip.textContent = HUD_KEY.toUpperCase() + "  HUD"; hudChip.title = HUD_KEY.toUpperCase() + ": the head-up box, hidden or shown"; hudChip.look = "";
