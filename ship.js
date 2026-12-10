@@ -7228,9 +7228,9 @@ addEventListener("keydown", e => {
   if (!k || e.metaKey || e.ctrlKey || e.altKey) return;
   if (k === "back") { if (backWait) return; if (!e.repeat && !s.keys.back) { if (s.cruise || s.pilot || s.land || s.away || s.stay || s.mode !== "manual") { backWait = performance.now(); return; } backWas = { t: performance.now(), lock: s.lock }; } }   // (see above: is it the Shift of a "?")
   stir();
+  if (e.key === " " && spaceToggles()) { e.preventDefault(); if (!e.repeat && s.mode !== "intro" && !s.boom) { spaceTap = -1e9; spacePress(e.shiftKey); } return; }   // (Space turns the engines on and off: one press, once. The key is never "held": its own repeat, and a press under the title or in a wreck, set nothing)
   if (e.key === " " && !e.repeat && s.mode !== "intro" && !s.boom) {   // Space twice quickly: the main engines locked on; Space once lets them go
     e.preventDefault(); const now = performance.now();
-    if (spaceToggles()) { spaceTap = -1e9; spacePress(e.shiftKey); return; }   // (on and off: see spacePress)
     if (now - spaceTap < 320 && !spaceLetGo && !s.keys.back && !e.shiftKey) { spaceTap = -1e9; s.lock = true; used.engLock++; s.touched = true; s.pilot = null; s.held = false; dialAt = -1; return; }   // (twice quickly: the engines are locked on, and burn with the key let go. Not with the brake held, and not across a press of it — Space, Shift, Space is not a double tap: see below)
     spaceTap = s.keys.back || e.shiftKey ? -1e9 : now; spaceLetGo = s.lock;   // (a tap with the brake held is not the first of two, whenever the brake is let go)
     if (s.lock) { s.lock = false; dialAt = -1; }       // (once, with them locked: let go)
@@ -7685,7 +7685,7 @@ hudChip.setAttribute("role", "button"); hudChip.style.cssText = viewBtn.style.cs
 hudChip.addEventListener("pointerdown", e => { e.preventDefault(); e.stopPropagation(); hudKey(); });
 hudChip.addEventListener("contextmenu", e => e.preventDefault());
 const hudFits = () => !hudHid && !touchy && innerWidth >= 700 && innerHeight >= 480;
-const hudCue = (anchor, row) => { const sv = hudSvg(); sv.style.willChange = "opacity"; const g = hudNew("g", { fill: "none", "stroke-width": "1" }, sv), r = hudNew("rect", { rx: "3" }, g), w = hudWord(anchor, g); r.style.pointerEvents = "all"; r.style.cursor = "pointer"; return { sv, g, r, w, anchor, row, says: null, lit: null, hid: false }; };
+const hudCue = (anchor, row) => { const sv = hudSvg(); sv.style.willChange = "opacity"; const g = hudNew("g", { fill: "none", "stroke-width": "1" }, sv), r = hudNew("rect", { rx: "3" }, g), w = hudWord(anchor, g); r.style.pointerEvents = "none"; r.style.cursor = "pointer"; return { sv, g, r, w, anchor, row, says: null, lit: null, hid: false }; };
 // TWO STACKS OF THREE, one each side of the ship, each cue in a place of its own and ALWAYS THERE: at the left
 // R LIFT, C CRUISE, B LAND; at the right F BOOST, SPACE ENGINE (and under it a third: see where it is made). Each is
 // lit while it is so and dim while it is not; its words do not change. (row: 0 the top.)
@@ -7696,7 +7696,7 @@ const hudHide = (q, hid) => { if (hid !== q.hid) { q.hid = hid; q.sv.style.visib
 // A click on a cue is its key (held, for the two that are held), and is nothing to the picture under it.
 const hudPress = (q, down, up) => { q.r.addEventListener("pointerdown", e => { e.preventDefault(); e.stopPropagation(); if (up) { try { q.r.setPointerCapture(e.pointerId); } catch (_) {} } stir(); down(e); }); if (up) for (const ev of ["pointerup", "pointercancel", "lostpointercapture"]) q.r.addEventListener(ev, () => up()); q.r.addEventListener("contextmenu", e => e.preventDefault()); };
 const hudTake = k => { s.keys[k] = true; note(k); s.touched = true; s.pilot = null; s.held = false; if (s.cruise) setCruise(false); };
-hudPress(hudEng, () => { if (spaceToggles()) spacePress(false); else hudTake("fwd"); }, () => { s.keys.fwd = false; });
+hudPress(hudEng, () => { if (spaceToggles()) spacePress(false); else { hud.burn = true; hudTake("fwd"); } }, () => { if (hud.burn) { hud.burn = false; s.keys.fwd = false; } });
 hudPress(hudGen, () => gentleKey());
 hudPress(hudBst, () => warpKey());
 hudPress(hudCru, () => cruiseKey());
@@ -7726,7 +7726,8 @@ const hudShow = (q, can, says, lit) => hudSay(q, says, !lit && !can && HUD_QUIET
 function hudDraw(){
   { const look = !hudRoomy() ? "" : hudHid ? (HUD_CHIP_DIM ? "dim" : "") : "lit"; if (look !== hudChip.look) { hudChip.look = look; hudChip.style.display = look ? "block" : "none"; hudChip.style.background = look === "lit" ? "rgba(255,255,255,.24)" : "rgba(8,12,28,.45)"; } }   // (its chip in the row)
   const want = hudFits() && s.mode !== "intro" && !s.boom && !veilOn && !placing && !helpOn;
-  if (want !== hud.on) { hud.on = want; hud.style.opacity = want ? "1" : "0"; }
+  // (the cues take a pointer only while they are shown, and from the moment they are, not when the fade is done; a press still held on one as they are hidden is let go)
+  if (want !== hud.on) { hud.on = want; hud.style.opacity = want ? "1" : "0"; for (const q of hudCues) q.r.style.pointerEvents = want ? "all" : "none"; if (!want) { if (hud.lifting) { hud.lifting = false; s.keys.up = false; } if (hud.burn) { hud.burn = false; s.keys.fwd = false; } } }
   if (!want) return;
   if (innerWidth !== hud.W || innerHeight !== hud.H) hudLay(innerWidth, innerHeight);
   const ink = murk ? "rgba(255,255,255,.95)" : "rgba(255,255,255,.66)";
