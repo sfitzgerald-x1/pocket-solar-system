@@ -5762,19 +5762,23 @@ function comeBack(away){
 }
 // The picture the ship's shadow is read from (see SHIP_SHADE): the solid ship drawn flat, white on nothing, as the
 // sun sees it, and its smaller copies made. Drawn at a frame's beginning, before anything is drawn to the page; only
-// over the Moon's close ground by day, where that shadow is; and only when the sun has moved in the ship's own axes:
-// not for a ship that stands. shipSh.x, y, z: where a place in the model is across the picture, up it, and along the
+// by day over ground that asks for that shadow (the Moon's close ground; a planet's own ground, where no cloud hides
+// the sun: shipSh.by, the world); and only when the sun has moved in the ship's own axes: not for a ship that stands. shipSh.x, y, z: where a place in the model is across the picture, up it, and along the
 // ray (SHIP_SHADE's u_shipX, u_shipY, u_shipZ), as the picture was last drawn. shipSh.ok: there is a shadow this frame.
 const SHADE_UNIT = 14;                                 // the texture unit the picture is read on: one no other picture of the game's is given (a machine with fewer units than that has no ship's shadow: none such has the Earth's pictures either)
 const PIC_VS = `attribute vec3 a_p; uniform vec4 u_x, u_y;
 void main(){ gl_Position = vec4(2.0 * (dot(a_p, u_x.xyz) + u_x.w) - 1.0, 2.0 * (dot(a_p, u_y.xyz) + u_y.w) - 1.0, 0.0, 1.0); }`;
 const PIC_FS = `precision mediump float; void main(){ gl_FragColor = vec4(1.0); }`;
-const shipSh = { x: new Float32Array(4), y: new Float32Array(4), z: new Float32Array(4), d: [9, 9, 9], job: null, P: undefined, tex: null, fbo: null, ok: false };
+const shipSh = { x: new Float32Array(4), y: new Float32Array(4), z: new Float32Array(4), d: [9, 9, 9], job: null, P: undefined, tex: null, fbo: null, ok: false, by: null };
 function shipPicture(){
   shipSh.ok = false;
-  if (!moonClose || moonProg !== moonClose || s.boom || !s.shipAx || catching) return;
-  const at = sub(s.pos, moon.pos), far = len(at), toSun = norm(sub(sun.pos, s.pos));
-  if (far - moon.R > 6 || dot(toSun, at) < -0.3 * far) return;   // (too high for a shadow; or night there)
+  if (s.boom || !s.shipAx || catching) return;
+  let by = moonClose && moonProg === moonClose && len(sub(s.pos, moon.pos)) - moon.R <= 6 ? moon : null;
+  if (!by) for (const b of PLANETS) if (b.land && !b.cloud && !b.ghost && !b.of && len(sub(s.pos, b.pos)) - b.R <= 6) by = b;   // (one of the other planets, its ground built: not Venus, whose cloud lets no sun through; nor a moon of one or the station, whose programs do not ask)
+  if (!by) return;                                     // (no ground near that asks for it; or too high for a shadow)
+  const at = sub(s.pos, by.pos), far = len(at), toSun = norm(sub(sun.pos, s.pos));
+  if (dot(toSun, at) < -0.3 * far) return;             // (night there)
+  shipSh.by = by;
   if (shipSh.P === undefined) {                         // its program, made without a frame waiting for it
     if (gl.getParameter(gl.MAX_TEXTURE_IMAGE_UNITS) <= SHADE_UNIT) { shipSh.P = null; return; }   // (the picture is read in a fragment shader: it is the fragment shader's units that count)
     if (!shipSh.job) shipSh.job = later(PIC_VS, PIC_FS, ["a_none", "a_p"]);   // (its corners are read as attribute 1: attribute 0 is left as the sky has it)
@@ -5815,7 +5819,19 @@ function shipPicture(){
   if (blend) gl.enable(gl.BLEND); if (cull) gl.enable(gl.CULL_FACE);
   gl.useProgram(prog); gl.bindBuffer(gl.ARRAY_BUFFER, buf);
 }
-// …and what a program that has SHIP_SHADE is told of it: one of the Moon's ground's, in the Moon's own axes.
+// …and what a program that has SHIP_SHADE is told of it. One of another file's (a planet's ground, what stands on
+// it): its places are told from origin, in the axes toFrame turns one of the system's vectors into.
+function shipTellAt(g, U, origin, toFrame){
+  if (!U.ship) return;
+  if (!shipSh.ok) { g.uniform4f(U.ship, 0, 0, 0, 0); return; }   // (no picture: the sampler is left where it is, and is not read)
+  const at = toFrame(sub(add(s.pos, norm(sub(s.pos, shipSh.by.pos)), footLift), origin));   // (where it is drawn: lifted off any foot that would be under the ground, see feetClear)
+  g.uniform4f(U.ship, at[0], at[1], at[2], 1);
+  g.uniform1i(U.shipPic, SHADE_UNIT);
+  g.activeTexture(g.TEXTURE0 + SHADE_UNIT); g.bindTexture(g.TEXTURE_2D, shipSh.tex); g.activeTexture(g.TEXTURE0);
+  for (let i = 0; i < 3; i++) { const a = toFrame((s.shipAx || s.ax)[i]); shipM[i] = a[0] / SCALE; shipM[3 + i] = a[1] / SCALE; shipM[6 + i] = a[2] / SCALE; }
+  g.uniformMatrix3fv(U.shipAx, false, shipM); g.uniform4fv(U.shipX, shipSh.x); g.uniform4fv(U.shipY, shipSh.y); g.uniform4fv(U.shipZ, shipSh.z);
+}
+// One of the Moon's ground's, in the Moon's own axes.
 function shipTell(P){
   if (!P.u.ship) return;
   const at = into(moon, sub(s.pos, moon.pos)), k = 1 + footLift / len(at);   // (where it is drawn: lifted off any foot that would be under the ground, see feetClear)
@@ -7130,7 +7146,7 @@ function adoptPlanets(){
   if (planetsOk !== null || !window.planetsFx) return;
   try {
     const list = window.planetsFx.worlds({ sun, toSun: SUN_DIR, ecliptic: ECLIPTIC, pole: POLE, earthR: PLANET_R, earthG: planet.g });
-    planetsOk = window.planetsFx.init(gl, { gl, glsl: WORLD + HEAD, eclipse: ECLIPSE, lamp: { glsl: LAMP, tell: lampTell }, later, faceX, onGlobe: (b, x, z, out) => onGlobe(b, x, SEA, z, out) }) !== false;
+    planetsOk = window.planetsFx.init(gl, { gl, glsl: WORLD + HEAD, eclipse: ECLIPSE, lamp: { glsl: LAMP, tell: lampTell }, ship: { head: SHIP_HEAD, glsl: SHIP_SHADE, tell: shipTellAt }, later, faceX, onGlobe: (b, x, z, out) => onGlobe(b, x, SEA, z, out) }) !== false;
     if (planetsOk) for (const b of list) { b.move(s.t); PLANETS.push(b); WORLDS.push(b); OTHERS.push(b); HAILS.push(b); }
   } catch (e) { planetsOk = false; }
   gl.activeTexture(gl.TEXTURE0);
