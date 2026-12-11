@@ -5771,7 +5771,7 @@ function shipPicture(){
   const at = sub(s.pos, moon.pos), far = len(at), toSun = norm(sub(sun.pos, s.pos));
   if (far - moon.R > 6 || dot(toSun, at) < -0.3 * far) return;   // (too high for a shadow; or night there)
   if (shipSh.P === undefined) {                         // its program, made without a frame waiting for it
-    if (gl.getParameter(gl.MAX_COMBINED_TEXTURE_IMAGE_UNITS) <= SHADE_UNIT) { shipSh.P = null; return; }
+    if (gl.getParameter(gl.MAX_TEXTURE_IMAGE_UNITS) <= SHADE_UNIT) { shipSh.P = null; return; }   // (the picture is read in a fragment shader: it is the fragment shader's units that count)
     if (!shipSh.job) shipSh.job = later(PIC_VS, PIC_FS, ["a_none", "a_p"]);   // (its corners are read as attribute 1: attribute 0 is left as the sky has it)
     shipSh.P = shipSh.job.done(); if (shipSh.P === undefined) return;
     shipSh.job = null;
@@ -5815,8 +5815,8 @@ function shipTell(P){
   if (!P.u.ship) return;
   const at = into(moon, sub(s.pos, moon.pos)), k = 1 + footLift / len(at);   // (where it is drawn: lifted off any foot that would be under the ground, see feetClear)
   gl.uniform4f(P.u.ship, at[0] * k, at[1] * k, at[2] * k, shipSh.ok ? 1 : 0);
+  if (!shipSh.ok) return;                               // (no picture: the sampler is left where it is, and is not read)
   gl.uniform1i(P.u.shipPic, SHADE_UNIT);
-  if (!shipSh.ok) return;
   gl.activeTexture(gl.TEXTURE0 + SHADE_UNIT); gl.bindTexture(gl.TEXTURE_2D, shipSh.tex); gl.activeTexture(gl.TEXTURE0);
   for (let i = 0; i < 3; i++) { const a = into(moon, (s.shipAx || s.ax)[i]); shipM[i] = a[0] / SCALE; shipM[3 + i] = a[1] / SCALE; shipM[6 + i] = a[2] / SCALE; }
   gl.uniformMatrix3fv(P.u.shipAx, false, shipM); gl.uniform4fv(P.u.shipX, shipSh.x); gl.uniform4fv(P.u.shipY, shipSh.y); gl.uniform4fv(P.u.shipZ, shipSh.z);
