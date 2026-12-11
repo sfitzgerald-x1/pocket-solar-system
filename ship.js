@@ -3199,6 +3199,65 @@ ${FINE ? `  { float pr = 0.5 * (a1 - 0.004), wq = u_life * (1.0 - ramp(0.009, 0.
 `;
 // The sea: a cap of the globe, rings of it round the point under the eye and out to the edge of the world, fine
 // close by. And on it every island whose ground is not built yet: painted from the chart.
+// The ship's own shadow on the ground: the ship itself, as the sun sees it. Its model is drawn flat into a small
+// picture, looking down the sun's ray (shipPicture, further on): white where the ship stands in the sun's way. A
+// place on the ground is in its shadow where the ray from it to the sun goes through the white. So the shadow has
+// the ship's own outline (its nose, its wings, its two tails, its engines and its pods) as it lies, banked or
+// pitched; and it lies on the ground as the ground is, into a crater and over its rim.
+// The sun is a disc, so a shadow's edge is as wide as the ground is far from the ship along the ray: SHADE_SUN of
+// that. Sharp at its feet, then, and soft under a ship in the air: read from the picture's smaller copies, which
+// are the picture blurred (where the browser cannot ask for a copy by name, SHADE_LOD, the edge is the sharp one at
+// every height). From higher still the whole of it pales, from SHADE_FAR[0] units along the ray, and is gone by
+// SHADE_FAR[1]: under which no ground further than 3 units from the ship is asked.
+const SHADE_N = 512, SHADE_R = 1.35 * SHIP_OUT, SHADE_SUN = 0.02, SHADE_FAR = [0.5, 3.0];   // the picture: so many points across, and so far in the model from the ship's middle to its edge (the room about the ship is for its blurred copies)
+const SHADE_LOD = !!gl.getExtension("EXT_shader_texture_lod");
+const SHIP_HEAD = SHADE_LOD ? "#extension GL_EXT_shader_texture_lod : enable\n" : "";
+const SHIP_SHADE = `uniform vec4 u_ship; uniform mat3 u_shipAx;   // where the ship is, and how much of its shadow is wanted; and its axes (a place from the ship, in the ship's own model)
+uniform sampler2D u_shipPic; uniform vec4 u_shipX, u_shipY, u_shipZ;   // the picture; a place in the model, across the picture and up it (0 to 1); and along the ray (how far short of the ship a place is, units: w, how far toward the sun the ship's furthest corner is)
+float shipRead(vec2 q, float lod){ return ${SHADE_LOD ? "texture2DLodEXT(u_shipPic, q, lod).r" : "texture2D(u_shipPic, q).r"}; }
+float shipPic(vec2 q, float lod){                      // the picture there, at one of its copies: a smooth curve through its points (four reads), so that neither its own points nor a small copy's are seen as squares
+  vec2 n = vec2(${SHADE_N.toFixed(1)} * exp2(-lod)), p = q * n - 0.5, i = floor(p), f = p - i, f2 = f * f, f3 = f2 * f;
+  vec2 w0 = (1.0 - f) * (1.0 - f) * (1.0 - f) / 6.0, w1 = (4.0 - 6.0 * f2 + 3.0 * f3) / 6.0, w3 = f3 / 6.0, w2 = 1.0 - w0 - w1 - w3;
+  vec2 g0 = w0 + w1, g1 = w2 + w3, h0 = (i - 0.5 + w1 / g0) / n, h1 = (i + 1.5 + w3 / g1) / n;
+  return g0.y * (g0.x * shipRead(vec2(h0.x, h0.y), lod) + g1.x * shipRead(vec2(h1.x, h0.y), lod)) + g1.y * (g0.x * shipRead(vec2(h0.x, h1.y), lod) + g1.x * shipRead(vec2(h1.x, h1.y), lod));
+}
+float shipShade(vec3 P){
+  vec3 rel = P - u_ship.xyz;
+  if (u_ship.w <= 0.0 || dot(rel, rel) > 9.0) return 1.0;
+  vec3 o = u_shipAx * rel;
+  float t = dot(o, u_shipZ.xyz);                        // how far short of the ship this place is, along the ray
+  vec2 q = vec2(dot(o, u_shipX.xyz) + u_shipX.w, dot(o, u_shipY.xyz) + u_shipY.w);
+  if (t < -u_shipZ.w || min(q.x, q.y) < 0.0 || max(q.x, q.y) > 1.0) return 1.0;   // (on the sun's side of all of it; or the ray passes clear of the picture: most of the ground's does)
+  float far = max(t, 0.0), lie = abs(u_shipZ.y);        // how far off the ship is, for its shadow's softness here: by its middle; or, where the sun looks on it flatwise, by the plane its wings lie in (which is what the ground under a standing ship is in the shadow of)
+  if (lie > 0.02) far = mix(far, max((o.y + 0.03) * 0.01 / u_shipZ.y, 0.0), smoothstep(0.02, 0.05, lie));
+  float lod = ${SHADE_LOD ? "min(log2(1.0 + " + (SHADE_SUN * SHADE_N / (2 * SHADE_R * 0.10)).toFixed(2) + " * far), 6.0)" : "0.0"};   // (the edge's width in the picture's points; no copy smaller than the sixth, whose points are still clear of the picture's edge)
+  return 1.0 - u_ship.w * shipPic(q, lod) * (1.0 - smoothstep(${SHADE_FAR[0].toFixed(2)}, ${SHADE_FAR[1].toFixed(2)}, far));
+}
+`;
+const SHADE_UNIT = 14;                                 // the texture unit the picture is read on: one no other picture of the game's is given (a machine with fewer units than that has no ship's shadow: none such has the Earth's pictures either)
+// On the Earth the ground and the sea ask as the Moon's ground does, at each point of the picture. Its grass and its plants are lit at
+// their corners (a blade at its root), and ask there, in their vertex shaders: one reading of the picture's copy
+// (shipShadeV; the ship's place is u_shipS there, the grass having a u_ship of its own, its engines' wash). Each only
+// where the machine has a unit to spare for one picture more in that shader; where it has not, that part of the
+// world is without the ship's shadow, as all of it was.
+const SHADE_OK = gl.getParameter(gl.MAX_TEXTURE_IMAGE_UNITS) > SHADE_UNIT;
+const SHIP_SHADE_FS = SHADE_OK ? SHIP_SHADE : "float shipShade(vec3 P){ return 1.0; }\n";
+const SHIP_SHADE_V = `uniform vec4 u_shipS; uniform mat3 u_shipAx; uniform sampler2D u_shipPic; uniform vec4 u_shipX, u_shipY, u_shipZ;
+float shipShadeV(vec3 P){
+  vec3 rel = P - u_shipS.xyz;
+  if (u_shipS.w <= 0.0 || dot(rel, rel) > 9.0) return 1.0;
+  vec3 o = u_shipAx * rel;
+  float far = dot(o, u_shipZ.xyz);
+  vec2 q = vec2(dot(o, u_shipX.xyz) + u_shipX.w, dot(o, u_shipY.xyz) + u_shipY.w);
+  if (far < -u_shipZ.w || min(q.x, q.y) < 0.0 || max(q.x, q.y) > 1.0) return 1.0;
+  far = max(far, 0.0);
+  return 1.0 - u_shipS.w * texture2DLod(u_shipPic, q, min(log2(1.0 + ${(SHADE_SUN * SHADE_N / (2 * SHADE_R * 0.10)).toFixed(2)} * far), 6.0)).r * (1.0 - smoothstep(${SHADE_FAR[0].toFixed(2)}, ${SHADE_FAR[1].toFixed(2)}, far));
+}
+`;
+const shipShadeV = most => SHADE_OK && gl.getParameter(gl.MAX_VERTEX_TEXTURE_IMAGE_UNITS) > most ? SHIP_SHADE_V : "float shipShadeV(vec3 P){ return 1.0; }\n";   // (most: how many pictures that vertex shader reads already)
+// With the sun on the horizon a shadow has no end, and what the picture would lay along the ground is scraps of
+// one: under SHADE_LOW[0] degrees of sun the Earth has none, and all of it from SHADE_LOW[1].
+const SHADE_LOW = [1.5, 5.0].map(a => Math.sin(a * Math.PI / 180));
 const SEA_VS = `attribute vec2 a_p;       // how far out a ring is (0 under the eye, 1 at the edge), and which way round
 uniform vec3 u_capE, u_capN; uniform float u_cap;   // two ways across the sea under the eye; the angle, at the planet's centre, out to the edge
 varying vec3 v_P;
@@ -3207,7 +3266,7 @@ varying vec3 v_P;
   v_P = u_R * (cos(th) * normalize(u_eye) + sin(th) * (cos(a_p.y) * u_capE + sin(a_p.y) * u_capN));
   gl_Position = project((v_P - u_eye) * u_cam);
 }`;
-const SEA_FS = FS_HEAD + `varying vec3 v_P;
+const SEA_FS = (SHADE_OK ? SHIP_HEAD : "") + FS_HEAD + SHIP_SHADE_FS + `varying vec3 v_P;
 uniform sampler2D u_map;    // the chart: the planet's six maps side by side
 #define FAR_LAND
 float MAPF, EDGE, EDGEPX;   // which of the six maps mapOf last answered from; and, for the point being drawn: 1 where it and a point beside it are on different maps, and how much of the globe a pixel covers there (see main)
@@ -3236,7 +3295,7 @@ ${FINE ? "  EDGE = step(0.5, abs(dFdx(MAPF)) + abs(dFdy(MAPF))); EDGEPX = u_R * 
   float d = m.r * 5.12 - 2.56;
   ECL = sunLeft(P);
   daylight(up);
-  SUNC *= sunThrough(P) * ridgeShade(P);
+  SUNC *= sunThrough(P) * ridgeShade(P) * shipShade(P);   // (the ship's own shadow, on the water as on the shallows the ground draws beside it)
   vec3 lampOn = lamp(P, up); AMBC += LAMP_SEA * lampOn;   // (the ship's lamps: water takes less of them than land does)
   vec3 col;
   if (d < 0.0) col = seaShade(P, x, rel, -d) + lampOn * LAMP_BACK;   // (…and what its own body throws back of them: see LAMP_BACK)
@@ -3297,7 +3356,7 @@ void main(){
   v_ec = sunLeft(v_P);                                   // (the Moon's shadow, worked out at the ground's corners: they are close set beside the shadow's edge)
   gl_Position = project((v_P - u_eye) * u_cam);
 }`;
-const LAND_FS = FS_HEAD + `varying vec3 v_P; varying vec3 v_n; varying vec3 v_w; varying float v_d; varying vec4 v_k; varying vec3 v_m; varying float v_ec; varying vec4 v_hue;
+const LAND_FS = (SHADE_OK ? SHIP_HEAD : "") + FS_HEAD + SHIP_SHADE_FS + `varying vec3 v_P; varying vec3 v_n; varying vec3 v_w; varying float v_d; varying vec4 v_k; varying vec3 v_m; varying float v_ec; varying vec4 v_hue;
 #define K_GIVEN
 ` + WORLD + SURFACE + `void main(){
   // Beyond its own shallows the sea is the sea's to draw: what lies in the sea's surface there is left to it. But only
@@ -3308,7 +3367,7 @@ const LAND_FS = FS_HEAD + `varying vec3 v_P; varying vec3 v_n; varying vec3 v_w;
   vec3 up = normalize(v_P), rel = v_P - u_eye;
   ECL = v_ec;
   daylight(up);
-  SUNC *= sunThrough(v_P) * ridgeShade(v_P);
+  SUNC *= sunThrough(v_P) * ridgeShade(v_P) * shipShade(v_P);   // (the ship's own shadow: the sun itself is hidden there, as under a cloud)
   // The waterline is where the ground comes up out of the sea, found here, at each point of the picture, by the
   // ground's own height: what lies in the sea's surface is water (shallow over the sand near the shore), and whatever
   // stands above it is land, however near the shore it is — so against a cliff the sea runs level along its foot.
@@ -3517,41 +3576,6 @@ uniform float u_soft;       // fine ground: how much of the coarser ground's sha
   v_sun = sunlight(vec3(1.60, 1.52, 1.40), v_P);
   gl_Position = project((v_P - u_eye) * u_cam);
 }`;
-// The ship's own shadow on the ground: the ship itself, as the sun sees it. Its model is drawn flat into a small
-// picture, looking down the sun's ray (shipPicture, further on): white where the ship stands in the sun's way. A
-// place on the ground is in its shadow where the ray from it to the sun goes through the white. So the shadow has
-// the ship's own outline (its nose, its wings, its two tails, its engines and its pods) as it lies, banked or
-// pitched; and it lies on the ground as the ground is, into a crater and over its rim.
-// The sun is a disc, so a shadow's edge is as wide as the ground is far from the ship along the ray: SHADE_SUN of
-// that. Sharp at its feet, then, and soft under a ship in the air: read from the picture's smaller copies, which
-// are the picture blurred (where the browser cannot ask for a copy by name, SHADE_LOD, the edge is the sharp one at
-// every height). From higher still the whole of it pales, from SHADE_FAR[0] units along the ray, and is gone by
-// SHADE_FAR[1]: under which no ground further than 3 units from the ship is asked.
-const SHADE_N = 512, SHADE_R = 1.35 * SHIP_OUT, SHADE_SUN = 0.02, SHADE_FAR = [0.5, 3.0];   // the picture: so many points across, and so far in the model from the ship's middle to its edge (the room about the ship is for its blurred copies)
-const SHADE_LOD = !!gl.getExtension("EXT_shader_texture_lod");
-const SHIP_HEAD = SHADE_LOD ? "#extension GL_EXT_shader_texture_lod : enable\n" : "";
-const SHIP_SHADE = `uniform vec4 u_ship; uniform mat3 u_shipAx;   // where the ship is, and how much of its shadow is wanted; and its axes (a place from the ship, in the ship's own model)
-uniform sampler2D u_shipPic; uniform vec4 u_shipX, u_shipY, u_shipZ;   // the picture; a place in the model, across the picture and up it (0 to 1); and along the ray (how far short of the ship a place is, units: w, how far toward the sun the ship's furthest corner is)
-float shipRead(vec2 q, float lod){ return ${SHADE_LOD ? "texture2DLodEXT(u_shipPic, q, lod).r" : "texture2D(u_shipPic, q).r"}; }
-float shipPic(vec2 q, float lod){                      // the picture there, at one of its copies: a smooth curve through its points (four reads), so that neither its own points nor a small copy's are seen as squares
-  vec2 n = vec2(${SHADE_N.toFixed(1)} * exp2(-lod)), p = q * n - 0.5, i = floor(p), f = p - i, f2 = f * f, f3 = f2 * f;
-  vec2 w0 = (1.0 - f) * (1.0 - f) * (1.0 - f) / 6.0, w1 = (4.0 - 6.0 * f2 + 3.0 * f3) / 6.0, w3 = f3 / 6.0, w2 = 1.0 - w0 - w1 - w3;
-  vec2 g0 = w0 + w1, g1 = w2 + w3, h0 = (i - 0.5 + w1 / g0) / n, h1 = (i + 1.5 + w3 / g1) / n;
-  return g0.y * (g0.x * shipRead(vec2(h0.x, h0.y), lod) + g1.x * shipRead(vec2(h1.x, h0.y), lod)) + g1.y * (g0.x * shipRead(vec2(h0.x, h1.y), lod) + g1.x * shipRead(vec2(h1.x, h1.y), lod));
-}
-float shipShade(vec3 P){
-  vec3 rel = P - u_ship.xyz;
-  if (u_ship.w <= 0.0 || dot(rel, rel) > 9.0) return 1.0;
-  vec3 o = u_shipAx * rel;
-  float t = dot(o, u_shipZ.xyz);                        // how far short of the ship this place is, along the ray
-  vec2 q = vec2(dot(o, u_shipX.xyz) + u_shipX.w, dot(o, u_shipY.xyz) + u_shipY.w);
-  if (t < -u_shipZ.w || min(q.x, q.y) < 0.0 || max(q.x, q.y) > 1.0) return 1.0;   // (on the sun's side of all of it; or the ray passes clear of the picture: most of the ground's does)
-  float far = max(t, 0.0), lie = abs(u_shipZ.y);        // how far off the ship is, for its shadow's softness here: by its middle; or, where the sun looks on it flatwise, by the plane its wings lie in (which is what the ground under a standing ship is in the shadow of)
-  if (lie > 0.02) far = mix(far, max((o.y + 0.03) * 0.01 / u_shipZ.y, 0.0), smoothstep(0.02, 0.05, lie));
-  float lod = ${SHADE_LOD ? "min(log2(1.0 + " + (SHADE_SUN * SHADE_N / (2 * SHADE_R * 0.10)).toFixed(2) + " * far), 6.0)" : "0.0"};   // (the edge's width in the picture's points; no copy smaller than the sixth, whose points are still clear of the picture's edge)
-  return 1.0 - u_ship.w * shipPic(q, lod) * (1.0 - smoothstep(${SHADE_FAR[0].toFixed(2)}, ${SHADE_FAR[1].toFixed(2)}, far));
-}
-`;
 // A boulder's shadow: the boulder itself, drawn again laid flat on the ground under it along the sun's ray — each
 // corner slid down the ray to the ground's plane there (a_k: the way that ground faces) — and drawn dark over what
 // is there. Its true outline, hard-edged and as long as the sun is low; but no longer than five times the boulder's
@@ -3623,7 +3647,7 @@ uniform vec4 u_form;        // the shape being drawn, at size 1: how far out fro
 uniform float u_hush;       // how much of the leaves' mottle is hidden: none with the eye at rest, all of it with the eye moving (see FLOW, at the plants' draw)
 uniform vec2 u_near;        // detail: none beyond this distance, and all of it once so much nearer (1 over that)
 varying vec3 v_c; varying vec4 v_t;
-` + WORLD + HEAD + SHADOWS_VS + `void main(){
+` + WORLD + HEAD + SHADOWS_VS + shipShadeV(1) + `void main(){
   vec3 foot = a_i.xyz, e, n, at = onGlobe(foot, e, n), up = normalize(at);
   float dist = length(at - u_eye);
   v_c = vec3(0.0); v_t = vec4(0.0); gl_Position = vec4(0.0, 0.0, 2.0, 1.0);    // (a corner that is not there: outside the view)
@@ -3676,7 +3700,7 @@ varying vec3 v_c; varying vec4 v_t;
   vec3 W = at + e * (P.x - foot.x) + up * (P.y - foot.y) + n * (P.z - foot.z), rel = W - u_eye, view = normalize(rel);
   ECL = sunLeft(at);
   daylight(up);
-  SUNC *= sunThrough(at) * ridgeShade(at);
+  SUNC *= sunThrough(at) * ridgeShade(at) * shipShadeV(W);   // (the ship's own shadow: asked at this corner, not at the plant's foot)
   AMBC += lamp(W, e * N.x + up * N.y + n * N.z);     // (the ship's lamps)
   float facing = dot(e * N.x + up * N.y + n * N.z, LDIR);
   float winter = u_form.w * smoothstep(0.25, 0.60, a_j.z) * step(0.05, flut);   // a leaf of a tree that stands leafless where snow lies, and how much lies there
@@ -3734,7 +3758,7 @@ uniform float u_ripple;     // 1; 0 where the visitor has asked for less motion
 uniform vec4 u_front;       // how far the lift engines' bloom has spread from under the ship, and how strong its edge still is; the same for the main engines' fan
 uniform float u_slow;       // 1 about a ship standing or barely moving, when the wash that follows a ship in flight gives way to its engines' own
 varying vec3 v_c;
-` + WORLD + HEAD + REAL + SHADOWS_VS + `uniform sampler2D u_earth, u_biome, u_detail, u_lights, u_waters; uniform float u_life, u_tint, u_lit, u_hue;
+` + WORLD + HEAD + REAL + SHADOWS_VS + shipShadeV(6) + `uniform sampler2D u_earth, u_biome, u_detail, u_lights, u_waters; uniform float u_life, u_tint, u_lit, u_hue;
 #define ramp(a, b, x) clamp(((x) - (a)) / ((b) - (a)), 0.0, 1.0)
 ` + LIGHTS_GLSL + RIVERS_GLSL + COUNTRY_GLSL + `void main(){
   float size = a_o.z, t = a_c.y;
@@ -3855,7 +3879,7 @@ ${VTEX ? `    // the real land: its colour as the ground's own shader has it the
   tip = mix(tip, alb * (1.12 + 0.30 * g * g), 0.55 * sparse);
   ECL = sunLeft(root3);
   daylight(fu);
-  SUNC *= sunThrough(root3) * ridgeShade(root3);
+  SUNC *= sunThrough(root3) * ridgeShade(root3) * shipShadeV(root3);   // (the ship's own shadow: where the blade stands)
   AMBC += lamp(root3, fe * gn.x + fu * gn.y + fn * gn.z);   // (the ship's lamps: the light its ground has)
   float through = 0.8 * pow(max(dot(away / dist, LDIR), 0.0), 3.0);
   vec3 light = AMBC * (0.75 + 0.25 * gn.y) + SUNC * (0.22 + 0.9 * max(dot(fe * gn.x + fu * gn.y + fn * gn.z, LDIR), 0.0));   // the light its ground has
@@ -5763,22 +5787,24 @@ function comeBack(away){
 // The picture the ship's shadow is read from (see SHIP_SHADE): the solid ship drawn flat, white on nothing, as the
 // sun sees it, and its smaller copies made. Drawn at a frame's beginning, before anything is drawn to the page; only
 // by day over ground that asks for that shadow (the Moon's close ground; a planet's own ground, where no cloud hides
-// the sun: shipSh.by, the world); and only when the sun has moved in the ship's own axes: not for a ship that stands. shipSh.x, y, z: where a place in the model is across the picture, up it, and along the
+// the sun; the Earth's: shipSh.by, the world; shipSh.k, how much of it there is, less than all only under a low sun
+// on the Earth); and only when the sun has moved in the ship's own axes: not for a ship that stands. shipSh.x, y, z: where a place in the model is across the picture, up it, and along the
 // ray (SHIP_SHADE's u_shipX, u_shipY, u_shipZ), as the picture was last drawn. shipSh.ok: there is a shadow this frame.
-const SHADE_UNIT = 14;                                 // the texture unit the picture is read on: one no other picture of the game's is given (a machine with fewer units than that has no ship's shadow: none such has the Earth's pictures either)
 const PIC_VS = `attribute vec3 a_p; uniform vec4 u_x, u_y;
 void main(){ gl_Position = vec4(2.0 * (dot(a_p, u_x.xyz) + u_x.w) - 1.0, 2.0 * (dot(a_p, u_y.xyz) + u_y.w) - 1.0, 0.0, 1.0); }`;
 const PIC_FS = `precision mediump float; void main(){ gl_FragColor = vec4(1.0); }`;
-const shipSh = { x: new Float32Array(4), y: new Float32Array(4), z: new Float32Array(4), d: [9, 9, 9], job: null, P: undefined, tex: null, fbo: null, ok: false, by: null };
+const shipSh = { x: new Float32Array(4), y: new Float32Array(4), z: new Float32Array(4), d: [9, 9, 9], job: null, P: undefined, tex: null, fbo: null, ok: false, by: null, k: 1 };
 function shipPicture(){
   shipSh.ok = false;
   if (s.boom || !s.shipAx || catching) return;
   let by = moonClose && moonProg === moonClose && len(sub(s.pos, moon.pos)) - moon.R <= 6 ? moon : null;
-  if (!by) for (const b of PLANETS) if (b.land && !b.cloud && !b.ghost && !b.of && len(sub(s.pos, b.pos)) - b.R <= 6) by = b;   // (one of the other planets, its ground built: not Venus, whose cloud lets no sun through; nor a moon of one or the station, whose programs do not ask)
+  if (!by) for (const b of PLANETS) if (b.solid && b.land && !b.cloud && !b.ghost && !b.of && len(sub(s.pos, b.pos)) - b.R <= 6) by = b;   // (one of the other planets, its ground built: not Venus, whose cloud lets no sun through; nor a moon of one or the station, whose programs do not ask)
+  if (!by && SHADE_OK && len(sub(s.pos, planet.pos)) - planet.R <= 9) by = planet;   // (the Earth: its highest ground is 2.6 over its sea)
   if (!by) return;                                     // (no ground near that asks for it; or too high for a shadow)
   const at = sub(s.pos, by.pos), far = len(at), toSun = norm(sub(sun.pos, s.pos));
   if (dot(toSun, at) < -0.3 * far) return;             // (night there)
-  shipSh.by = by;
+  shipSh.by = by; shipSh.k = by === planet ? sstep(SHADE_LOW[0], SHADE_LOW[1], dot(toSun, at) / far) : 1;
+  if (shipSh.k <= 0) return;                           // (the sun too low for one)
   if (shipSh.P === undefined) {                         // its program, made without a frame waiting for it
     if (gl.getParameter(gl.MAX_TEXTURE_IMAGE_UNITS) <= SHADE_UNIT) { shipSh.P = null; return; }   // (the picture is read in a fragment shader: it is the fragment shader's units that count)
     if (!shipSh.job) shipSh.job = later(PIC_VS, PIC_FS, ["a_none", "a_p"]);   // (its corners are read as attribute 1: attribute 0 is left as the sky has it)
@@ -5820,12 +5846,14 @@ function shipPicture(){
   gl.useProgram(prog); gl.bindBuffer(gl.ARRAY_BUFFER, buf);
 }
 // …and what a program that has SHIP_SHADE is told of it. One of another file's (a planet's ground, what stands on
-// it): its places are told from origin, in the axes toFrame turns one of the system's vectors into.
-function shipTellAt(g, U, origin, toFrame){
-  if (!U.ship) return;
-  if (!shipSh.ok) { g.uniform4f(U.ship, 0, 0, 0, 0); return; }   // (no picture: the sampler is left where it is, and is not read)
+// it): its places are told from origin, in the axes toFrame turns one of the system's vectors into. (where: the
+// uniform its place goes to, if not u_ship; null, and nothing is told.)
+function shipTellAt(g, U, origin, toFrame, where){
+  if (where === undefined) where = U.ship;
+  if (!where) return;
+  if (!shipSh.ok) { g.uniform4f(where, 0, 0, 0, 0); return; }   // (no picture: the sampler is left where it is, and is not read)
   const at = toFrame(sub(add(s.pos, norm(sub(s.pos, shipSh.by.pos)), footLift), origin));   // (where it is drawn: lifted off any foot that would be under the ground, see feetClear)
-  g.uniform4f(U.ship, at[0], at[1], at[2], 1);
+  g.uniform4f(where, at[0], at[1], at[2], shipSh.k);
   g.uniform1i(U.shipPic, SHADE_UNIT);
   g.activeTexture(g.TEXTURE0 + SHADE_UNIT); g.bindTexture(g.TEXTURE_2D, shipSh.tex); g.activeTexture(g.TEXTURE0);
   for (let i = 0; i < 3; i++) { const a = toFrame((s.shipAx || s.ax)[i]); shipM[i] = a[0] / SCALE; shipM[3 + i] = a[1] / SCALE; shipM[6 + i] = a[2] / SCALE; }
@@ -6267,6 +6295,7 @@ function scene(P, b){
   if (P.u.tall) gl.uniform1f(P.u.tall, 1);
   if (P.u.moonAx) { gl.uniform4fv(P.u.moonAt, shade.at); gl.uniform4fv(P.u.moonAx, shade.ax); gl.uniform4fv(P.u.moonK, shade.k); gl.uniform1f(P.u.dusk, shade.dusk); }   // (the Moon's shadow: see moonShadow)
   if (P.u.lamp) lampTell(gl, P.u, b.pos, v => into(b, v), b.R + (b.top || 0), b.air ? 1 : 2);   // (the ship's lamps)
+  if (b === planet && P.u.shipPic) shipTellAt(gl, P.u, b.pos, v => into(b, v), P === plantProg || P === grassProg ? P.u.shipS || null : P.u.ship);   // (the ship's own shadow on the Earth. Its plants' and its grass's programs ask in their vertex shaders, of u_shipS and of nothing else: the grass's u_ship is its engines' wash)
 }
 // The ship's lamps. Two, under its nose, pointing where it points and dipped a little, as a car's are. Z puts them on
 // and out; they take a moment to come up (lampGlow). What they light is each ground's own shader's to draw (lamp(),
