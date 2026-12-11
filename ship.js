@@ -5135,6 +5135,7 @@ function pilot(dt){
     if (any) { k = Object.assign({}, k); for (const q in s.mute) k[q] = false; } else s.mute = null;
   }
   if (s.on || s.warp) gentle = false;                   // (standing, and under the boost: never gentle)
+  if (s.warp) handT = -1e9;                             // (…and under the boost its engines come up as a held key's do, in half a second: the second's ease from what the game was asking is over)
   want[0] = 0; want[1] = k.up ? 1 : 0; want[2] = (k.fwd || s.lock ? engShare() : 0) - (k.back ? 1 : 0);
   turn[0] = (k.pu ? 1 : 0) - (k.pd ? 1 : 0); turn[1] = (k.yr ? 1 : 0) - (k.yl ? 1 : 0); turn[2] = (k.rr ? 1 : 0) - (k.rl ? 1 : 0);
   // By touch, a phone held sideways: the left thumb's stick (see the sky's pointerdown). ?stick=keys: it is the arrow
@@ -5169,7 +5170,11 @@ function pilot(dt){
   // the ground, nose down, to run along it.) The engines' key on a standing ship is a run along the ground, as
   // ever; the lift key is the hover it always was; a key that is not the engines lets the ship come down.
   s.carried = false;
-  if (!hands || !(want[2] > 0) || want[1] > 0 || s.on || s.mode === "intro") s.carry = false;
+  // WHERE SPACE IS A SWITCH, engines it has lit are the engines' key held: pressed in that hang it sets no key down,
+  // only the switch, which is not a hand; so the lift engines let go at once, and the ship came down — onto the
+  // ground with Space alone, and with the boost a sag to a tenth of a unit, nose 17 degrees down (on a hillside,
+  // into it). Held to burn, Space was always carried.
+  if (!(hands || (s.lock && spaceToggles())) || !(want[2] > 0) || want[1] > 0 || s.on || s.mode === "intro") s.carry = false;
   else if (s.rising && s.t - s.rising.seen <= 0.25) s.carry = true;
   if (s.carry) { const lift = carryLift(); if (carryLift.done) s.carry = false; else if (lift > 0) { want[1] = lift; s.carried = true; } }
   // few buttons: by touch a held touch is the whole of flying. It steers and it lights the main engines (the left
