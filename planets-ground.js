@@ -87,7 +87,7 @@ function groundProgram(b, S){
         age(f, u, v){ tools.onGlobe(b, tools.faceX(f) + (u - 0.5) * 2 * b.half, (v - 0.5) * 2 * b.half, p); const l = len(p); return AGE[S.name](T, p[0] / l, p[1] / l, -p[2] / l); } }); J.fx.skip = S.craters.skip; J.fx.coarse = S.craters.coarse || 1; }   // (coarse: a size of made-up crater is drawn only once it covers this many times the pixels the field itself asks — Mercury fills twice as much of the frame from its orbit as the Moon does from the same height, and the smallest size drawn from there, five pixels across, read as noise and cost the most)
   }
   if (J.fx && !J.fx.fill(1.5)) return null;            // (still asking)
-  if (!J.P) { J.P = tools.later(GROUND_VS(tools.glsl), groundFs(tools.gl, J.fx, HEAT > 1 && !!S.cloud), ["a_p", "a_n", "a_d", "a_k"]); return null; }
+  if (!J.P) { J.P = tools.later(GROUND_VS(tools.glsl), groundFs(tools.gl, J.fx, HEAT > 1 && !!S.cloud, S.cloud ? null : tools.ship), ["a_p", "a_n", "a_d", "a_k"]); return null; }
   const G = J.P.done();
   if (G === undefined) return null;                    // (still being made)
   if (G && J.fx) { const gl = tools.gl; gl.activeTexture(gl.TEXTURE1); J.fx.textures(gl); gl.activeTexture(gl.TEXTURE0); b.fx = J.fx; }
@@ -117,6 +117,7 @@ function paintGround(gl, G, b, o, far){
   if (G.u.lava0) tellLava(gl, G, b, eB, o.time);
   if (G.u.vair && b.cloud) gl.uniform4f(G.u.vair, b.cloud[1], b.cloud[0], 0, len(eB) - b.R);   // (Venus: its ground is seen through its air — see the picture shader's own murk)
   if (G.u.soft) gl.uniform2f(G.u.soft, b.soft[0], b.soft[1]);
+  if (G.u.ship) tools.ship.tell(gl, G.u, b.pos, inB);      // (the ship's own shadow on this ground: see ship.js)
   if (G.u.axFace) b.fx.bind(gl, G, 1, 2, 1 - far);          // its craters (units 1 and 2 are the Earth's ground's, which takes them back each time it is drawn)
 }
 
@@ -140,11 +141,14 @@ const GROUND = `  // close to, the ground's own slopes take the picture's place 
   float lies = 1.0 - smoothstep(0.05, 0.16, steep);      // (none on steep ground: drawn on a scarp a round crater is a long streak)
   n = normalize(mix(n, AX_n * M, CRATERS.x * lies)); grain *= mix(1.0, AX_alb, CRATERS.y * lies); pit = mix(1.0, AX_lit, CRATERS.x * lies);
 #endif
+#ifdef SHIP
+  pit *= shipShade(v_P);                                  // the ship's own shadow: the sun itself is hidden there, as in a crater's (the air's light, where a world has air, is not)
+#endif
 `;
 // …and for ground: the same, its uniforms under names of their own (ship.js's vertex shader has a u_sun and a u_eye, in its own axes).
 // (S.craters.soft: how much of a crater's tilt and shadow, and of its tone, is drawn — all of it on a world with no air; less where wind and dust have softened them.)
-const groundFs = (gl, fx, hot) => { const fine = fx && !!gl.getExtension("OES_standard_derivatives");
-  return (fine ? "#extension GL_OES_standard_derivatives : enable\n" : "") + "precision highp float;\n#define GROUND\n#define GRAIN 0.7\n"
+const groundFs = (gl, fx, hot, ship) => { const fine = fx && !!gl.getExtension("OES_standard_derivatives");
+  return (ship ? ship.head : "") + (fine ? "#extension GL_OES_standard_derivatives : enable\n" : "") + "precision highp float;\n#define GROUND\n#define GRAIN 0.7\n" + (ship ? "#define SHIP\n" + ship.glsl + "\n" : "")
     + (fx ? "#define CRATERS u_soft\n#define PX " + (fine ? "axPx(v_w.xz)" : "(length(v_P - u_geye * u_R) * 0.0016 / max(facing, 0.2))") + "\nuniform vec2 u_soft; uniform mat3 u_face;\n" : "")
     + (fx ? "uniform float u_R;\n" + (fx.skip ? fx.glsl.replace(/^ *axLevel\(64\.0,[^\n]*\n/m, "") : fx.glsl).replace("float fine = AX_px * cells / u_axWide.x,", "float fine = AX_px * cells / u_axWide.x * " + (fx.coarse || 1).toFixed(2) + ",") + (fine ? "float axPx(vec2 m){ vec2 mx = dFdx(m), my = dFdy(m); return sqrt(max(dot(mx, mx), dot(my, my))); }\n" : "") : "")
     + A.body().replace("//GROUND\n", GROUND).replace("void main(){", (hot ? LAVA_FN : "") + "void main(){").replace("//LAVA1\n", hot ? LAVA1 : "").replace("//LAVA2\n", hot ? LAVA2 : "").replace(/\bu_(sun|eye|tex|k|m|v|px)\b/g, "u_g$1").replace(fx ? "uniform float u_R;         // the ball's radius, units" : "\u0000", ""); };

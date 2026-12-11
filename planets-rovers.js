@@ -178,8 +178,9 @@ const DVS = `attribute vec3 a_p;
 uniform mat3 u_m, u_cam; uniform vec3 u_c;
 varying vec3 v_l;
 ` + A.head + `void main(){ v_l = a_p; gl_Position = project((u_c + u_m * a_p) * u_cam); }`;
-const DFS = `precision highp float;
+const DFS = ship => (ship ? ship.head : "") + `precision highp float;
 varying vec3 v_l;
+` + (ship ? ship.glsl : "") + `
 uniform vec3 u_L, u_sh;           // toward the sun, in the machine's own axes; what is left of the ground's colour in its full shadow
 uniform vec4 u_k;                 // units to a metre; how dark its tracks; how much of all this is drawn; the furthest from it anything is laid, units
 uniform vec4 u_dim;               // half a wheel's width, its radius; half the head's width; the turret's half-width
@@ -211,7 +212,7 @@ void main(){
   // its tracks: two lines, a wheel wide, from under it back the way it came; fading out
   float ax = abs(abs(o.x) - ${WX.toFixed(2)}), tr = (1.0 - smoothstep(u_dim.x - 0.05, u_dim.x + 0.07, ax)) * smoothstep(-8.5, -4.0, o.z) * (1.0 - smoothstep(1.2, 1.5, o.z)) * (1.0 - smoothstep(0.5, 1.4, abs(v_l.y / u_k.x)));   // (…and where the ground leaves the plane it stands on — a wall behind it, at twelve times life — they are not carried up it)
   if (lit > 0.999 && tr < 0.004) discard;                 // (nothing of it falls here)
-  vec3 left = mix(vec3(1.0), u_sh, (1.0 - lit) * edge * u_k.z) * (1.0 - u_k.y * tr * edge * u_k.z);
+  vec3 left = mix(vec3(1.0), u_sh, (1.0 - lit) * edge * u_k.z${ship ? " * shipShade(v_l)" : ""}) * (1.0 - u_k.y * tr * edge * u_k.z);   // (where the ship's own shadow lies the sun is gone already: this one takes nothing more)
   gl_FragColor = vec4(left, 1.0);
 }`;
 
@@ -220,7 +221,7 @@ function ready(gl){
   const t = A.tools();
   if (progs !== undefined) return !!progs;
   if (!t || !t.later) return false;
-  if (!job) { job = [t.later(VS(), FS, ["a_p", "a_n", "a_c"]), t.later(DVS, DFS, ["a_p"])]; return false; }   // (made without holding a frame up for them)
+  if (!job) { job = [t.later(VS(), FS, ["a_p", "a_n", "a_c"]), t.later(DVS, DFS(t.ship), ["a_p"])]; return false; }   // (made without holding a frame up for them)
   const a = job[0].done(), b = job[1].done();
   if (a === undefined || b === undefined) return false;
   job = null; progs = a && b ? [a, b] : null;
@@ -385,6 +386,7 @@ function after(gl, o, seen){
       gl.uniform4f(u.proj, o.proj[0], o.proj[1], o.proj[2], 1); gl.uniform2f(u.depth, o.depth[0], o.depth[1]); gl.uniformMatrix3fv(u.cam, false, o.cam);
       gl.uniform3f(u.c, c[0], c[1], c[2]); setM(gl, u.m, p.R, p.U, p.F, 1);
       gl.uniform3f(u.L, L[0], L[1], L[2]); gl.uniform3f(u.sh, sh3[0], sh3[1], sh3[2]);
+      if (u.ship) { const X = outof(p.R), Y = outof(p.U), Z = outof(p.F); A.tools().ship.tell(gl, u, [0, 1, 2].map(k => o.eye[k] + c[k]), v => [dot(v, X), dot(v, Y), dot(v, Z)]); }   // (the ship's own shadow, in this machine's axes: see ship.js)
       gl.uniform4f(u.k, K, 0.15 * (0.35 + 0.65 * day) * (1 - sstep(3.5, 6.5, far)), fade, p.reach);
       gl.uniform4f(u.dim, DIM[r.kind].hw, DIM[r.kind].r, DIM[r.kind].head[0], DIM[r.kind].turret);
       if (p.heli && drawn(seen, p.heli.x, p.heli.z)) gl.uniform4f(u.heli, p.heli.at[0], p.heli.at[1], p.heli.at[2], 1); else gl.uniform4f(u.heli, 0, 0, 0, 0);
