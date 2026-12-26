@@ -1,14 +1,14 @@
 // The aurora — the game's page only. Two ovals of light round the Earth's magnetic poles, on its night side: curtains
-// hanging in a thin layer over the top of the weather, rayed, folded, drifting, surging and fading; green, with
-// red in their tops and a violet hem. From the ground they stand overhead and toward the pole; from orbit they
-// are rings round the ends of the world.
+// hanging in a thin layer over the top of the weather, rayed, folded, drifting, surging and fading. Rays follow
+// the magnetic field from a violet hem through green into red. From the ground they stand overhead and toward
+// the pole. From orbit they are rings round the ends of the world.
 //
 // This file only draws. /ship.js says where the Earth is, how it is turned and where the sun is, and calls
 // window.auroraFx.draw in its own camera and projection (see project(), below, which is ship.js's). Everything
 // here follows from the time it is handed: no clock is read and nothing is random from frame to frame.
 //
-//   auroraFx.init(gl)       compiles, and makes one noise texture (kept on texture unit 7); false if it could not
-//                           (then draw does nothing)
+//   auroraFx.init(gl)       starts compilation and makes one noise texture (shared unit 7). With parallel
+//                           compilation draw waits for the first completed frame without blocking the game.
 //   auroraFx.visible(p)     whether any of it could be seen with these params (the same as draw's): arithmetic alone, no
 //                           GL, a few millionths of a second. False where the camera is in daylit air, and when
 //                           no part of either oval is at once in the dark, in the frame and clear of the globe;
@@ -68,6 +68,10 @@ const DOTS = 0.5;                   // how much of the clouds' halftone it wears
 const RIM = 96;                     // pieces round the airglow's line
 const HEM = 0.40;                   // half the width of a curtain's foot, seen from under or over it, in degrees
 const RAD = Math.PI / 180;
+// Each pass uses the same spectrum. The upper oxygen line reddens in
+// shadow, with the last sunlit rays remaining blue-violet.
+const palette = { green: [0.22, 1, 0.38], teal: [0.10, 0.74, 0.84], red: [0.98, 0.12, 0.36], violet: [0.46, 0.23, 1], hem: [0.85, 0.15, 0.75], airglow: [0.32, 0.84, 0.65] };
+const rgb = key => "vec3(" + palette[key].map(v => v.toFixed(2)).join(",") + ")";
 
 const HEAD = `uniform vec4 u_proj; uniform vec2 u_depth;
 vec4 project(vec3 p){ return vec4(p.x * u_proj.x, p.y * u_proj.y + p.z * u_proj.z, p.z * u_depth.x + u_depth.y, p.z); }
@@ -95,49 +99,62 @@ float lat(float ph, float k){
   return u_o.x + u_o.y * cm + (k - 1.0) * ${(APART * RAD).toFixed(5)}
        + u_f.x * (sin(3.0 * ph + u_w[0].x + 0.3 * k) + 0.6 * sin(5.0 * ph - u_w[0].y + 0.5 * k) + 0.4 * sin(8.0 * ph + u_w[0].z - 0.4 * k));
 }
-vec3 foot(float s, float k){
-  float ph = TAU * s, th = lat(ph, k), bu = 1.0 + 0.3 * burst(ph);
+vec3 foot(float s, float k, float flash){
+  float ph = TAU * s, th = lat(ph, k), bu = 1.0 + 0.3 * flash;
   float e2 = 0.5 + 0.5 * sin(2.0 * ph + u_w[1].x + 2.1 * k), a2 = 23.0 * ph + u_w[1].y + 3.0 * k + 2.2 * sin(4.0 * ph + u_w[1].z + k);
   float e3 = 0.5 + 0.5 * sin(3.0 * ph - u_w[2].x + 1.3 * k), a3 = 53.0 * ph + u_w[2].y + 5.0 * k + 2.6 * sin(7.0 * ph - u_w[2].z + 2.0 * k);
   e2 *= e2 * u_f.y * bu; e3 *= e3 * u_f.z * bu;
   // the sway: the whole curtain swinging to and fro where it hangs, here one way and a little along the other
   th += e2 * sin(a2) + e3 * sin(a3) + u_g.x * sin(9.0 * ph + 1.7 * k) * sin(u_m.x + 1.3 * k + 2.0 * sin(2.0 * ph + k));
   float st = sin(th);
-  ph += 1.3 * (e2 * cos(a2) + e3 * cos(a3)) / st;
+  // Let small curls turn further than the broad swells. A wide fold
+  // doubled right back on itself projects as a solid stripe of light.
+  ph += (0.56 * e2 * cos(a2) + 0.80 * e3 * cos(a3)) / st;
   return vec3(st * cos(ph), st * sin(ph), cos(th));
 }
+// In coordinates around a magnetic pole, the field is proportional to
+// 3 dot(pole, d) d - pole. Keep its radial component at one so h is
+// altitude. Opposite poles both trace outward into the magnetosphere.
+vec3 field(vec3 d){ return 1.5 * d - vec3(0.0, 0.0, 0.5 / d.z); }
+// Measure the tangent over a short chord. Hold burst strength constant
+// over this tiny distance, so we can reuse the foot and flash.
+vec3 direction(float s, float k, float flash, vec3 d){
+  return foot(s + ${(0.28 / SEG).toFixed(7)}, k, flash) - d;
+}
 // (this world is small and its air tall: the sky toward the sun is bright long after sunset, so its night begins late)
-float night(vec3 d){ return smoothstep(-0.10, -0.34, dot(d, u_sun)); }
+float night(vec3 d){ return 1.0 - smoothstep(-0.34, -0.10, dot(d, u_sun)); }
 // How bright curtain k is at a place along it; how lively; and how far its hem is lifted there. Each curtain is a
 // run of arcs that come and go along the oval, more of them and longer the livelier the night; brightest toward
 // midnight; waves of brightness pass along it, a long one and a longer going the other way; a ripple runs along
 // its hem, lifting it and brightening it by turns; and the bursts.
-vec3 glow(float s, float k, vec3 d){
+vec3 glow(float s, float k, vec3 d, float bu){
   float ph = TAU * s, cm = cos(ph) * u_o.z + sin(ph) * u_o.w;
   float g = 0.5 + 0.30 * sin(ph + u_w[3].x + 2.1 * k) + 0.24 * sin(2.0 * ph - u_w[3].y + 4.2 * k) + 0.16 * sin(5.0 * ph + u_w[3].z + 1.1 * k);
-  float lo = mix(0.62, 0.10, u_h.z) + 0.24 * abs(k - 1.0), arc = smoothstep(lo, lo + 0.30, g), bu = burst(ph);
+  float lo = mix(0.62, 0.10, u_h.z) + 0.24 * abs(k - 1.0), arc = smoothstep(lo, lo + 0.30, g);
   float wave = 1.0 + u_g.y * (sin(5.0 * ph - u_m.y + 1.3 * k) + 0.6 * sin(3.0 * ph + u_m.z - 0.7 * k));
   float rip = 0.5 + 0.5 * sin(37.0 * ph - u_m.w + 2.0 * k + 2.0 * sin(5.0 * ph + k));
   float e = (arc * (0.42 + 0.58 * u_h.z) * wave * (1.0 + 0.35 * u_g.z * (rip - 0.5)) + bu) * (0.55 + 0.45 * cm) * night(d);
-  return vec3(e, clamp(u_h.z * arc * 1.2 + bu, 0.0, 1.0), 0.03 * u_g.z * rip);
+  return vec3(e * (1.0 - 0.32 * abs(k - 1.0)), clamp(u_h.z * arc * 1.2 + bu, 0.0, 1.0), 0.045 * u_g.z * rip);
 }
 `;
-// A curtain: a sheet standing on its foot, straight up.
-const CURT_VS = FOOT + `varying vec3 v_pos; varying vec4 v_a; varying vec3 v_s;
+// A curtain extends along the magnetic field. Billows appear brighter
+// seen edge-on. Looking down a field line, its footprint takes over.
+const CURT_VS = FOOT + `varying vec3 v_pos; varying vec4 v_a; varying vec4 v_s;
 void main(){
-  float s = a_p.x, k = a_p.z;
-  vec3 d = foot(s, k), t = foot(s + ${(0.3 / SEG).toFixed(6)}, k) - foot(s - ${(0.3 / SEG).toFixed(6)}, k);
-  vec3 g = glow(s, k, d);
+  float s = a_p.x, k = a_p.z, flash = burst(TAU * s);
+  vec3 d = foot(s, k, flash), axis = field(d), g = glow(s, k, d, flash);
   // no taller than its light reaches: where it is dark there is no sheet at all, and a quiet arc is a low one
   float u = a_p.y * step(0.0005, g.x) * mix(0.55, 1.0, smoothstep(0.0, 0.4, g.y));
-  v_pos = u_c + u_fr * (d * (u_h.x + u * u_h.y));
+  v_pos = u_c + u_fr * (d * u_h.x + axis * (u * u_h.y));
   vec3 r = normalize(v_pos);
   // seen aslant there is more of it to look through, as at a fold (dead edge on it is a sliver, and let go); and
   // seen from straight below or above it is a line, and there its foot is drawn in its place (see FLAT)
-  float face = abs(dot(u_fr * normalize(cross(d, t)), r));
-  float thick = min(1.0 / max(face, 0.36), 2.6) * smoothstep(0.0, 0.14, face) * smoothstep(0.999, 0.95, abs(dot(u_fr * d, r)));
+  float face = abs(dot(u_fr * normalize(cross(axis, direction(s, k, flash, d))), r));
+  float thick = inversesqrt(face * face + 0.49) * smoothstep(0.0, 0.42, face)
+              * (1.0 - smoothstep(0.95, 0.998, abs(dot(u_fr * normalize(axis), r))));
   v_a = vec4(s, u, g.x * thick, g.y);
-  v_s = vec3(0.37 * k, smoothstep(-0.34, -0.12, dot(d, u_sun)), g.z);        // which curtain; how near the edge of night, where its top is in sunlight; and how far its hem is lifted
+  // Curtain, twilight, hem lift, and height relative to this section's crown.
+  v_s = vec4(0.37 * k, smoothstep(-0.34, -0.12, dot(d, u_sun)), g.z, a_p.y);
   gl_Position = project(v_pos);
 }`;
 const TAIL = `
@@ -156,7 +173,7 @@ float dusk(vec3 r){
   return 1.0 - u_sc.w * smoothstep(0.757, 0.857, b2 / u_k.z) * smoothstep(0.643, 0.883, dot(r, u_sc.xyz));
 }
 // So that it never burns out to white: the brighter, the less is added, and its colour is kept.
-vec3 tone(vec3 col){ return col / (1.0 + mix(col, vec3(max(col.r, max(col.g, col.b))), 0.6)) * 1.25; }
+vec3 tone(vec3 col){ return col / (1.0 + mix(col, vec3(max(col.r, max(col.g, col.b))), 0.65)) * 1.20; }
 // What the clouds leave of a place, for the part being drawn. A place is this side of the cloud only where the
 // line of sight, carried on past it, comes down to the deck: looking down on it from above. Looking level or
 // up — and from under the deck, always — whatever cloud is on that line may be in front of it, and is let hide it.
@@ -177,37 +194,45 @@ vec3 dots(vec3 col){
   float lum = max(col.r, max(col.g, col.b)), level = min(1.2 * lum, 1.0);
   vec2 c = fract(vec2(gl_FragCoord.x, u_dot.y - gl_FragCoord.y) / u_dot.x) - 0.5;
   float t = smoothstep(0.025, 0.50, level), rad = 0.36 * mix(t, sqrt(t), 0.6);          // (near enough the clouds' pow(t, 0.7), and cheaper)
-  float m = smoothstep(rad + 0.16, rad - 0.16, length(c)) * step(0.025, level);
+  float m = (1.0 - smoothstep(rad - 0.16, rad + 0.16, length(c))) * step(0.025, level);
   vec3 hue = col / max(lum, 0.02); hue = mix(hue, hue * hue, 0.7);       // (a dot keeps its colour where the smooth light has paled toward white)
-  return mix(col, hue * (m * min(1.15, 0.55 + 1.5 * lum)) + col * 0.22, u_dot.z);
+  return mix(col, hue * (m * min(0.90, 0.12 + 1.35 * lum)) + col * 0.42, u_dot.z);
 }
 `;
 const CURT_FS = `precision highp float;
-varying vec3 v_pos; varying vec4 v_a; varying vec3 v_s;` + TAIL + `
+varying vec3 v_pos; varying vec4 v_a; varying vec4 v_s;` + TAIL + `
 void main(){
   float far = length(v_pos);
   vec3 r = v_pos / far;
-  float mine = part(r, far);
-  if (mine == 0.0) discard;                                // (the other part's: nothing more is worked out for it — drawn in two parts, it is shaded once)
   float s = v_a.x, u = v_a.y, e = v_a.z, live = v_a.w;
-  // rays: a grain that runs along the curtain and hardly changes up it — bundles, and the fine rays in them
-  vec4 a = texture2D(u_n, vec2(s * 11.0 + v_s.x + u_t.x, u * 0.030 + u_t.y));
-  vec4 b = texture2D(u_n, vec2(s * 47.0 + 3.0 * v_s.x - u_t.z, u * 0.050 + u_t.w));
-  float bundle = smoothstep(0.25, 0.75, a.r), ray = bundle * (0.50 + 1.0 * b.g);
-  // up it, as it is seen from orbit: a hard lower edge with the brightest of it lying along that edge, one long
-  // band; over the band its rays, fading into the dark above, tall where a ray stands tall, and between the rays
-  // a soft glow, so that it is a band of light with rays in it and not a fence of them; and over those, a dim
-  // red that has no rays in it to speak of. (Where the halftone is worn the edge is softened by a dot's
-  // width, so that the dots along it dwindle and are not cut through.)
-  float uu = u - 0.012 - 0.035 * a.g - v_s.z;
-  float edge = smoothstep(0.004, 0.03 + u_dot.z * u_dot.x * u_dot.w * far / u_k.y, uu), up = max(uu, 0.0);
-  float tall = mix(0.16, 0.12 + 0.62 * bundle * a.b * (0.6 + 0.8 * b.r), live);
-  float green = edge * smoothstep(1.0, 0.70, u) * (0.95 * exp(-up / 0.075) * (0.70 + 0.30 * mix(1.0, ray, live)) + mix(0.50, 0.32 + 0.64 * ray, live) * exp(-up / tall) + 0.20 * exp(-up / 0.26));
-  float red = (0.30 + 0.70 * live) * (0.80 + 0.30 * a.b) * 0.13 * smoothstep(0.08, 0.50, u) * smoothstep(1.0, 0.60, u);
-  float i = e * u_k.x * mine * dusk(r) * smoothstep(0.0, 1.4, far);
-  vec3 col = vec3(0.27, 1.00, 0.36) * (i * green)
-           + mix(vec3(0.92, 0.07, 0.17), vec3(0.45, 0.30, 1.00), v_s.y) * (i * red)                 // its top: red, or violet where the sun still reaches it
-           + vec3(0.78, 0.22, 1.00) * (i * live * live * 0.16 * smoothstep(-0.004, 0.008, uu) * smoothstep(0.045, 0.008, uu));   // and, when it is at its liveliest, a violet hem
+  // Broad folds carry packets of fine rays. Offset the ray by the local
+  // drift as it climbs. Integer repeats close the oval without a seam.
+  vec4 a = texture2D(u_n, vec2(s * 6.0 + v_s.x + u_t.x, u * 0.03 + u_t.y));
+  vec4 b = texture2D(u_n, vec2(s * 38.0 + 3.0 * v_s.x - u_t.z + (a.g - 0.5) * u * 0.04, u * 0.026 + u_t.w));
+  float bundle = smoothstep(0.16, 0.86, a.r), strands = smoothstep(0.19, 0.88, b.g);
+  float ray = (0.20 + 0.80 * bundle) * (0.31 + 1.28 * strands);
+  // Take both mipmapped samples before discarding. Neighbouring pixels
+  // need valid texture gradients even on opposite sides of the horizon.
+  if (part(r, far) == 0.0) discard;
+  // A fine violet leading edge, a brilliant oxygen band, tall aqua rays
+  // and a much more diffuse upper red emission. They share an envelope
+  // so the filaments remain attached to the folding curtain.
+  float y = u - 0.092 - 0.044 * a.g - v_s.z;
+  float width = min(0.15, u_dot.z * u_dot.x * u_dot.w * far / u_k.y);
+  float edge = smoothstep(-0.052 - width, 0.025 + width, y);
+  float tall = 0.18 + live * (0.08 + 0.44 * bundle + 0.18 * a.b);
+  float fade = 1.0 - smoothstep(0.70 * tall, min(1.0, tall + 0.26), u);
+  float band = exp2(-abs(y) * 12.0) * (0.41 + 0.54 * a.b + 0.22 * bundle);
+  float rays = mix(0.31, 0.12 + 0.85 * ray, live) * fade * exp2(-1.9 * u);
+  float hem = live * exp2(-570.0 * (y + 0.024) * (y + 0.024));
+  float red = smoothstep(0.18, 0.55, u) * (1.0 - smoothstep(0.56, 1.0, u))
+            * (0.26 + 0.70 * a.b + 0.22 * strands) * (0.095 + 0.27 * live);
+  float i = e * u_k.x * dusk(r) * smoothstep(0.0, 1.4, far);
+  vec3 body = mix(${rgb("green")}, ${rgb("teal")}, smoothstep(0.13, 0.76, u + 0.12 * a.a));
+  vec3 col = body * (edge * (band + rays) + 0.17 * band)
+           + mix(${rgb("red")}, ${rgb("violet")}, 0.23 + 0.70 * v_s.y) * red
+           + ${rgb("hem")} * (0.18 * hem);
+  col *= i * smoothstep(0.0, 0.078, u) * (1.0 - smoothstep(0.76, 1.0, v_s.w));
   gl_FragColor = vec4(dots(tone(col)), 1.0);
 }`;
 // What lies flat: under each curtain its foot, a narrow band of light — what is seen of it from straight below
@@ -216,23 +241,29 @@ void main(){
 const FLAT_VS = FOOT + `varying vec3 v_pos; varying vec4 v_a; varying vec3 v_s;
 void main(){
   float s = a_p.x, x = a_p.y * 2.0 - 1.0, k = a_p.z - 3.0;
-  vec3 d; float e, rad, w;
+  vec3 d; float e, rad;
   if (k < 2.5) {
-    d = foot(s, k); vec3 t = foot(s + ${(0.3 / SEG).toFixed(6)}, k) - foot(s - ${(0.3 / SEG).toFixed(6)}, k);
-    vec3 g = glow(s, k, d);
-    rad = u_h.x + 0.10 * u_h.y;
+    float flash = burst(TAU * s);
+    d = foot(s, k, flash);
+    vec3 axis = field(d), g = glow(s, k, d, flash);
+    rad = u_h.x + 0.16 * u_h.y;
     // (it shows only from near straight below or above: seen from the side it is the curtain that shows, and there is no foot at all)
-    float sq = abs(dot(u_fr * d, normalize(u_c + u_fr * (d * rad))));
-    d = normalize(d + normalize(cross(d, t)) * (x * ${(HEM * RAD).toFixed(5)} * step(0.0005, g.x) * step(0.84, sq)));
-    e = g.x * (0.35 + 0.65 * g.y); w = 0.0; v_s = vec3(0.37 * k, 0.0, 0.0);
+    vec3 mid = d * u_h.x + axis * (0.16 * u_h.y);
+    float sq = abs(dot(u_fr * normalize(axis), normalize(u_c + u_fr * mid)));
+    vec3 edge = mid / rad;
+    if (sq > 0.84 && g.x > 0.0005) {
+      vec3 across = normalize(cross(d, direction(s, k, flash, d)));
+      edge += across * (x * ${(HEM * RAD).toFixed(5)});
+    }
+    d = normalize(edge);
+    e = g.x * (0.35 + 0.65 * g.y); v_s = vec3(0.37 * k, 0.0, smoothstep(0.88, 0.99, sq));
   } else {
     float ph = TAU * s, th = lat(ph, 1.0) + x * ${(VEIL * RAD).toFixed(5)}, st = sin(th);
     d = vec3(st * cos(ph), st * sin(ph), cos(th));
     e = night(d) * (0.55 + 0.45 * (cos(ph) * u_o.z + sin(ph) * u_o.w)) * (0.40 + 0.60 * u_h.z);
-    rad = u_h.x + 0.22 * u_h.y; w = 1.0; v_s = vec3(0.0, 1.0, 0.0);
+    rad = u_h.x + 0.22 * u_h.y; v_s = vec3(0.0, 1.0, 1.0);
   }
   v_pos = u_c + u_fr * (d * rad);
-  v_s.z = smoothstep(0.88, 0.99, abs(dot(u_fr * d, normalize(v_pos))));
   v_a = vec4(s, x, e, 0.0);
   gl_Position = project(v_pos);
 }`;
@@ -241,17 +272,23 @@ varying vec3 v_pos; varying vec4 v_a; varying vec3 v_s;` + TAIL + `
 void main(){
   float far = length(v_pos);
   vec3 r = v_pos / far;
-  float mine = part(r, far);
-  if (mine == 0.0) discard;
   float s = v_a.x, x = v_a.y, soft = 1.0 - x * x, i; soft *= soft;
-  if (v_s.y < 0.5) i = 0.60 + 0.55 * smoothstep(0.25, 0.75, texture2D(u_n, vec2(s * 11.0 + v_s.x + u_t.x, u_t.y)).r);
+  vec3 spectrum;
+  if (v_s.y < 0.5) {
+    vec4 ray = texture2D(u_n, vec2(s * 6.0 + v_s.x + u_t.x, u_t.y));
+    i = (0.56 + 0.67 * smoothstep(0.16, 0.86, ray.r)) * v_s.z;
+    spectrum = mix(${rgb("green")}, ${rgb("teal")}, 0.26 + 0.55 * x * x);
+  }
   else {
     // the veil: thin, so there is more of it to look through the more it is seen aslant
     float sq = abs(dot(normalize(v_pos - u_c), v_pos)) / far;
     // (and from far off, where the curtains are too fine to see, it is the veil that is the ring: brighter there)
-    i = (0.55 + 0.9 * texture2D(u_n, vec2(s * 2.0 + u_t.z, x * 0.035 - u_t.y)).r) * 0.11 * min(1.0 / max(sq, 0.45), 2.2) * (1.0 + 1.6 * smoothstep(60.0, 300.0, far)); soft *= soft;
+    vec4 haze = texture2D(u_n, vec2(s * 2.0 + u_t.z, x * 0.04 - u_t.y));
+    i = (0.48 + 1.05 * haze.r) * 0.118 * min(1.0 / max(sq, 0.45), 2.2) * (1.0 + 1.6 * smoothstep(60.0, 300.0, far)); soft *= soft;
+    spectrum = mix(${rgb("teal")}, ${rgb("violet")}, smoothstep(0.06, 0.74, abs(x) + 0.14 * haze.g));
   }
-  vec3 col = vec3(0.27, 1.00, 0.36) * (v_a.z * (v_s.y < 0.5 ? v_s.z : 1.0) * i * soft * u_k.x * mine * dusk(r) * smoothstep(0.0, 1.4, far));
+  if (part(r, far) == 0.0) discard;
+  vec3 col = spectrum * (v_a.z * i * soft * u_k.x * dusk(r) * smoothstep(0.0, 1.4, far));
   col = tone(col);
   // (the veil stays a smooth glow, a little fainter: it is the glow the dots lie in)
   if (v_s.y < 0.5) col = dots(col); else col *= 1.0 - 0.35 * u_dot.z;
@@ -272,63 +309,96 @@ varying vec3 v_pos;
 void main(){
   vec3 r = normalize(v_pos), p = dot(u_c, r) * r - u_c;                 // where the line of sight passes nearest the Earth's middle, from there
   float b2 = dot(p, p), through = (sqrt(max(u_g.y - b2, 0.0)) - sqrt(max(u_g.x - b2, 0.0))) / sqrt(u_g.y - u_g.x);
-  float i = u_g.z * through * smoothstep(0.02, -0.18, dot(p, u_sun) * inversesqrt(b2));
-  gl_FragColor = vec4(vec3(0.62, 0.90, 0.34) * i, 1.0);
+  float i = u_g.z * through * (1.0 - smoothstep(-0.18, 0.02, dot(p, u_sun) * inversesqrt(max(b2, 0.001))));
+  float height = (b2 - u_g.x) / (u_g.y - u_g.x);
+  vec3 tint = mix(vec3(0.87, 0.38, 0.18), ${rgb("airglow")}, smoothstep(-1.8, -0.08, height));
+  gl_FragColor = vec4(tint * i, 1.0);
 }`;
 
 let ready = false, curtP, flatP, rimP, buf, idx, nCurt, nFlat, nRim, noiseTex;
+let parallel, pending;
 
 function program(gl, vs, fs){
   const p = gl.createProgram();
   for (const [type, src] of [[gl.VERTEX_SHADER, vs], [gl.FRAGMENT_SHADER, fs]]) {
     const s = gl.createShader(type);
     gl.shaderSource(s, src); gl.compileShader(s);
-    if (!gl.getShaderParameter(s, gl.COMPILE_STATUS)) { console.error("aurora shader:", gl.getShaderInfoLog(s)); return null; }
     gl.attachShader(p, s);
+    gl.deleteShader(s);
   }
   gl.bindAttribLocation(p, 0, "a_p");
   gl.linkProgram(p);
-  if (!gl.getProgramParameter(p, gl.LINK_STATUS)) { console.error("aurora link:", gl.getProgramInfoLog(p)); return null; }
-  const u = {};
-  for (let i = 0, n = gl.getProgramParameter(p, gl.ACTIVE_UNIFORMS); i < n; i++) { const name = gl.getActiveUniform(p, i).name; u[name.replace(/^u_/, "")] = gl.getUniformLocation(p, name); }
-  return { p, u };
+  return { p, u: {} };
+}
+// Link all three programs before asking the driver about any one of
+// them. When possible only poll completion on frames with aurora in view.
+function compiled(gl){
+  if (parallel && pending.some(P => !gl.getProgramParameter(P.p, parallel.COMPLETION_STATUS_KHR))) return false;
+  for (const { p, u } of pending) {
+    if (!gl.getProgramParameter(p, gl.LINK_STATUS)) {
+      console.error("aurora link:", gl.getProgramInfoLog(p));
+      for (const P of pending) gl.deleteProgram(P.p);
+      if (buf) { gl.deleteBuffer(buf); gl.deleteBuffer(idx); gl.deleteTexture(noiseTex); }
+      pending = null; ready = false;
+      return false;
+    }
+    for (let i = 0, n = gl.getProgramParameter(p, gl.ACTIVE_UNIFORMS); i < n; i++) {
+      const name = gl.getActiveUniform(p, i).name;
+      u[name.replace(/^u_/, "")] = gl.getUniformLocation(p, name);
+    }
+  }
+  pending = null;
+  return true;
 }
 
-// The noise: four unlike fields in one texture, 256 square, each wrapping — white noise with everything much
-// finer and much coarser than a blob eight across taken out of it, so no grid shows.
+// One seamless band of noise supplies four samples far enough apart to
+// be independent. Make it once with a separable five-tap binomial filter.
+// Subtract a wider local average so no broad regions of dim rays appear.
+// The short axis only varies along the length of a ray and as time passes.
+const WIDTH = 256, HEIGHT = 128;
 function fields(){
-  const N = 256, M = N - 1, px = new Uint8Array(N * N * 4), a = new Float32Array(N * N), b = new Float32Array(N * N), t = new Float32Array(N * N);
+  const count = WIDTH * HEIGHT, mask = count - 1, px = new Uint8ClampedArray(count * 4);
+  const data = new Float32Array(count), tmp = new Float32Array(count);
   let seed = 0xa0707a;
-  const blur = (v, half) => {
-    for (let pass = 0; pass < 3; pass++) for (let dir = 0; dir < 2; dir++) {
-      const step = dir ? N : 1, line = dir ? 1 : N, k = 1 / (2 * half + 1);
-      for (let l = 0; l < N; l++) {
-        const o = l * line; let sum = 0;
-        for (let i = -half; i <= half; i++) sum += v[o + ((i & M) * step)];
-        for (let i = 0; i < N; i++) { t[o + i * step] = sum * k; sum += v[o + (((i + half + 1) & M) * step)] - v[o + (((i - half) & M) * step)]; }
-      }
-      v.set(t);
-    }
-  };
-  for (let c = 0; c < 4; c++) {
-    for (let i = 0; i < N * N; i++) { seed = (Math.imul(seed ^ (seed >>> 15), 2246822519) + 0x9e3779b9) | 0; a[i] = ((seed ^ (seed >>> 13)) >>> 0) / 4294967296; }
-    b.set(a); blur(a, 1); blur(b, 3);
-    let sq = 0;
-    for (let i = 0; i < N * N; i++) { a[i] -= b[i]; sq += a[i] * a[i]; }
-    const gain = 0.21 / Math.sqrt(sq / (N * N));
-    for (let i = 0; i < N * N; i++) px[i * 4 + c] = Math.max(0, Math.min(255, Math.round(255 * (0.5 + a[i] * gain))));
+  for (let i = 0; i < count; i++) {
+    seed = (Math.imul(seed ^ (seed >>> 15), 2246822519) + 0x9e3779b9) | 0;
+    data[i] = ((seed ^ (seed >>> 13)) >>> 0) / 4294967296;
   }
-  return px;
+  for (let i = 0; i < count; i++) {
+    const row = i & -WIDTH, x = WIDTH - 1;
+    tmp[i] = (data[row | ((i - 2) & x)] + data[row | ((i + 2) & x)]
+            + 4 * (data[row | ((i - 1) & x)] + data[row | ((i + 1) & x)]) + 6 * data[i]) / 16;
+  }
+  for (let i = 0; i < count; i++) {
+    data[i] = (tmp[(i - 2 * WIDTH) & mask] + tmp[(i + 2 * WIDTH) & mask]
+             + 4 * (tmp[(i - WIDTH) & mask] + tmp[(i + WIDTH) & mask]) + 6 * tmp[i]) / 16;
+  }
+  for (let i = 0; i < count; i++) {
+    const row = i & -WIDTH, x = WIDTH - 1;
+    const avg = 0.25 * (data[row | ((i - 4) & x)] + data[row | ((i + 4) & x)]
+                      + data[(i - 4 * WIDTH) & mask] + data[(i + 4 * WIDTH) & mask]);
+    const value = 127.5 + 620 * (data[i] - avg);
+    px[i * 4] = value;
+    px[((i + WIDTH * 31) & mask) * 4 + 1] = value;
+    px[((i + WIDTH * 65) & mask) * 4 + 2] = value;
+    px[((i + WIDTH * 96) & mask) * 4 + 3] = value;
+  }
+  return new Uint8Array(px.buffer);
 }
 
 function init(gl){
   if (ready) return true;
+  parallel = gl.getExtension("KHR_parallel_shader_compile");
   curtP = program(gl, CURT_VS, CURT_FS); flatP = program(gl, FLAT_VS, FLAT_FS); rimP = program(gl, RIM_VS, RIM_FS);
-  if (!curtP || !flatP || !rimP) return false;
+  pending = [curtP, flatP, rimP];
+  if (!parallel && !compiled(gl)) return false;
   // the strips: each a ladder of points, along and across, that the vertex shaders stand up or lay flat
   const strips = [];
-  for (let k = 0; k < ARCS; k++) strips.push([k, SEG, 1]);
-  for (let k = 0; k < ARCS; k++) strips.push([3 + k, SEG, 2]);
+  // The centre of the hem is evaluated by the fragment shader. Its
+  // narrow strip needs only its two edges, even at the highest quality.
+  const segments = window.sky && window.sky.quality && window.sky.quality.level === "performance" ? 960 : SEG;
+  for (let k = 0; k < ARCS; k++) strips.push([k, segments, 1]);
+  for (let k = 0; k < ARCS; k++) strips.push([3 + k, segments, 1]);
   strips.push([6, VSEG, 4]);
   strips.push([7, RIM, 1]);
   let nv = 0, ni = 0;
@@ -352,9 +422,9 @@ function init(gl){
   gl.bindBuffer(gl.ARRAY_BUFFER, wasBuf); gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, wasIdx);
   noiseTex = gl.createTexture();
   gl.activeTexture(gl.TEXTURE7); gl.bindTexture(gl.TEXTURE_2D, noiseTex);
-  gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, 256, 256, 0, gl.RGBA, gl.UNSIGNED_BYTE, fields());
+  gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, WIDTH, HEIGHT, 0, gl.RGBA, gl.UNSIGNED_BYTE, fields());
   gl.generateMipmap(gl.TEXTURE_2D);
-  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR_MIPMAP_NEAREST); gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR_MIPMAP_LINEAR); gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
   gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.REPEAT); gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.REPEAT);
   gl.activeTexture(wasUnit);
   return ready = true;
@@ -412,7 +482,7 @@ function gauge(o){
     const r0 = rb - 0.40, r1 = rb + 0.15, sa = r1 / far, ca = Math.sqrt(1 - sa * sa), ahead = c[2] / far;
     const off = Math.acos(Math.max(-1, Math.min(1, ahead))), wide = Math.atan(Math.hypot(1 / px, (1 + Math.abs(oy)) / py)), limb = Math.asin(sa);
     const sd = -(C[0] * S[0] + C[1] * S[1] + C[2] * S[2]) / far;                 // the sun's height over the place under the camera
-    if (off < limb + wide && sa * sd - ca * Math.sqrt(Math.max(0, 1 - sd * sd)) < 0.02) { g.rim = Math.min(1, o.airglow) * sstep(rt + 2, rt + 10, far) * on; g.r0 = r0; g.r1 = r1; g.far = far; if (g.rim > 0.003) any++; else g.rim = 0; }
+    if (off < limb + wide && sa * sd - ca * Math.sqrt(Math.max(0, 1 - sd * sd)) < 0.02) { g.rim = Math.min(1, o.airglow) * sstep(rt + 2, rt + 10, far) * on; g.r0 = r0; g.r1 = r1; if (g.rim > 0.003) any++; else g.rim = 0; }
   }
   for (let h = 0; h < 2; h++) {
     const A = AXES[h], ov = ovals[h], fr = ov.fr, sn = ov.sun;
@@ -450,7 +520,7 @@ function gauge(o){
     if (ov.seen) any++;
   }
   if (!any) return 0;
-  g.rb = rb; g.tall = top - base; g.shell = (R + (o.deckTop === undefined ? DECK : o.deckTop)) ** 2;
+  g.rb = rb; g.tall = top - base; g.shell = (R + (o.deckTop === undefined ? DECK : o.deckTop)) ** 2; g.far = far;
   return g.on = on;
 }
 const visible = o => gauge(o) > 0;
@@ -463,9 +533,11 @@ function pass(gl, P, first, count, o, time, cell, dotty, high){
   gl.uniform4f(P.u.proj, o.proj[0], o.proj[1], o.proj[2], 1); gl.uniform2f(P.u.depth, o.depth[0], o.depth[1]);
   gl.uniform1i(P.u.n, 7);
   gl.uniform3f(P.u.c, g.c[0], g.c[1], g.c[2]);
-  gl.uniform4f(P.u.k, g.on, g.tall, g.shell, o.part === 1 || o.part === 2 ? o.part : 0);
+  // Below the deck, pass 1 owns every pixel and can skip the ray/sphere test.
+  const split = g.far * g.far > g.shell && (o.part === 1 || o.part === 2);
+  gl.uniform4f(P.u.k, g.on, g.tall, g.shell, split ? o.part : 0);
   gl.uniform4f(P.u.dot, cell, high, dotty, 2 / (o.proj[1] * high));
-  { const V = o.cam, S = o.sun || [0, 0, 1], C = o.center, up = -(C[0] * S[0] + C[1] * S[1] + C[2] * S[2]) / Math.max(Math.hypot(C[0], C[1], C[2]), 1e-6);    // (up: the sine of the sun's height where the camera is)
+  { const V = o.cam, S = o.sun || [0, 0, 1], C = o.center, up = -(C[0] * S[0] + C[1] * S[1] + C[2] * S[2]) / Math.max(g.far, 1e-6);    // (up: the sine of the sun's height where the camera is)
     gl.uniform4f(P.u.sc, V[0] * S[0] + V[1] * S[1] + V[2] * S[2], V[3] * S[0] + V[4] * S[1] + V[5] * S[2], V[6] * S[0] + V[7] * S[1] + V[8] * S[2], 0.92 * sstep(-0.60, -0.40, up)); }
   // the dance: its own clock, which runs the faster the more it dances, and how far each thing moves
   const D = dancing(o), t = time * (0.35 + 0.65 * D), far = Math.min(D, 1.5);
@@ -487,27 +559,33 @@ function pass(gl, P, first, count, o, time, cell, dotty, high){
     const s1 = frac(t / 17 + 0.37 * h), s2 = frac(t / 29 + 0.61 + 0.23 * h), up = (0.45 + 0.55 * live) * (0.5 + 0.5 * far);
     gl.uniform4f(P.u.h, g.rb, g.tall, live, wrap(mid + 0.9 - 3.0 * s1 + 0.5 * Math.sin(time * 0.019 + h)));
     gl.uniform1f(P.u.b, wrap(mid - 1.3 + 2.6 * s2));
-    gl.uniform4f(P.u.f, 0.022 * (0.6 + 0.4 * live), 0.0095 * (0.35 + 0.65 * live) * (0.8 + 0.2 * Math.min(far, 1)), 0.0034 * (0.2 + 0.8 * live) * (0.6 + 0.4 * Math.min(far, 1)), 1.1 * up * Math.sin(Math.PI * s1) ** 4);
+    gl.uniform4f(P.u.f, 0.022 * (0.6 + 0.4 * live), 0.012 * (0.35 + 0.65 * live) * (0.8 + 0.2 * Math.min(far, 1)), 0.0042 * (0.2 + 0.8 * live) * (0.6 + 0.4 * Math.min(far, 1)), 1.1 * up * Math.sin(Math.PI * s1) ** 4);
     gl.uniform4f(P.u.g, 0.008 * far * (0.4 + 0.6 * live), 0.22 * far, far, 0.8 * up * Math.sin(Math.PI * s2) ** 4);
     // the sway (once to and fro in 5 seconds); the waves of brightness (one passes a place every 4 seconds, the other every 8); the ripple along the hem (4 units a second)
     gl.uniform4f(P.u.m, wrap(t * 1.25 + q), wrap(t * 1.6 + q), wrap(t * 0.75 + 2 * q), wrap(t * 3.9 + q));
     // the rays' grain, which slides along the curtain and changes as it goes: it wraps where the noise does, so these may come round
-    gl.uniform4f(P.u.t, frac(t * 0.038 + 0.5 * h), frac(t * 0.012), frac(t * 0.097), frac(t * 0.020 + 0.5 * h));
+    gl.uniform4f(P.u.t, frac(t * 0.038 + 0.5 * h), frac(t * 0.024), frac(t * 0.097), frac(t * 0.040 + 0.5 * h));
     gl.drawElements(gl.TRIANGLES, count, gl.UNSIGNED_SHORT, first * 2);
   }
 }
 function draw(gl, o){
   if (!ready || !o.depth || !(gauge(o) > 0)) return;
+  // In or below the deck, part() in the shader can never choose pass 2.
+  // Nor can it contribute when the only visible light is the limb.
+  if (o.part === 2 && (g.far * g.far <= g.shell || !(ovals[0].seen || ovals[1].seen))) return;
+  if (pending && !compiled(gl)) return;
   const time = o.time || 0, high = o.size ? o.size[1] : gl.drawingBufferHeight, dotty = o.dots === undefined ? DOTS : o.dots > 0 ? Math.min(o.dots, 1) : 0;
   // the clouds' own lattice: its cell as it is given, or else by the clouds' rule — 208 to the height of the screen near the ground, finer from high up
-  const cell = dotty > 0 ? (o.dotCell > 0 ? o.dotCell : Math.max(high / (208 * (1 + 1.7 * sstep(12, 200, Math.hypot(o.center[0], o.center[1], o.center[2]) - o.radius))), 2)) : 1;
+  const cell = dotty > 0 ? (o.dotCell > 0 ? o.dotCell : Math.max(high / (208 * (1 + 1.7 * sstep(12, 200, g.far - o.radius))), 2)) : 1;
   // (what is asked of GL here is answered without waiting on the GPU; the blend function and the depth mask are not, so they are not asked)
   const wasBlend = gl.isEnabled(gl.BLEND), wasDepth = gl.isEnabled(gl.DEPTH_TEST), wasCull = gl.isEnabled(gl.CULL_FACE), wasBuf = gl.getParameter(gl.ARRAY_BUFFER_BINDING), wasIdx = gl.getParameter(gl.ELEMENT_ARRAY_BUFFER_BINDING),
         wasUnit = gl.getParameter(gl.ACTIVE_TEXTURE), wasProg = gl.getParameter(gl.CURRENT_PROGRAM), wasA0 = gl.getVertexAttrib(0, gl.VERTEX_ATTRIB_ARRAY_ENABLED);
   gl.activeTexture(gl.TEXTURE7); gl.bindTexture(gl.TEXTURE_2D, noiseTex);
   if (o.noDepth) gl.disable(gl.DEPTH_TEST); else gl.enable(gl.DEPTH_TEST);
   gl.depthMask(false); gl.disable(gl.CULL_FACE);
-  gl.enable(gl.BLEND); gl.blendFunc(gl.ONE, gl.ONE);
+  // Saturate each colour independently as curtains overlap. Alpha already
+  // describes the opaque surface for reflections and motion reprojection.
+  gl.enable(gl.BLEND); gl.blendFuncSeparate(gl.ONE_MINUS_DST_COLOR, gl.ONE, gl.ZERO, gl.ONE);
   gl.bindBuffer(gl.ARRAY_BUFFER, buf); gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, idx);
   gl.enableVertexAttribArray(0); gl.vertexAttribPointer(0, 3, gl.FLOAT, false, 0, 0);
   if (g.rim > 0 && o.part !== 2) {
@@ -534,6 +612,7 @@ function draw(gl, o){
   gl.useProgram(wasProg);
   gl.bindBuffer(gl.ARRAY_BUFFER, wasBuf); gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, wasIdx);
   if (!wasA0) gl.disableVertexAttribArray(0);
+  gl.blendFunc(gl.ONE, gl.ONE);
   if (!wasBlend) gl.disable(gl.BLEND);
   if (wasDepth) gl.enable(gl.DEPTH_TEST); else gl.disable(gl.DEPTH_TEST);
   if (wasCull) gl.enable(gl.CULL_FACE);
@@ -541,7 +620,5 @@ function draw(gl, o){
   gl.activeTexture(wasUnit);
 }
 
-// Its colours, for whoever might light the snow or the sea by it: its body, its tops, its tops where the sun still reaches them, its hem.
-const palette = { green: [0.27, 1.00, 0.36], red: [0.92, 0.07, 0.17], violet: [0.45, 0.30, 1.00], hem: [0.78, 0.22, 1.00], airglow: [0.62, 0.90, 0.34] };
 window.auroraFx = { init, draw, visible, state, palette, poles: [[POLE[0], POLE[1]], [-POLE[0], POLE[1] + 180]] };
 })();

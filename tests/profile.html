@@ -1,0 +1,90 @@
+<!doctype html>
+<meta charset="utf-8">
+<link rel="icon" href="data:,">
+<title>Flight profile · Pocket Solar System</title>
+<style>
+  body { margin: 16px auto; padding: 0 16px; max-width: 1280px; color: #e7eaf4; background: #11141d; font: 14px/1.5 monospace; }
+  a { color: #ffbd75; margin-right: 18px; }
+  iframe { border: 0; width: 100%; aspect-ratio: 8 / 5; }
+  pre { white-space: pre-wrap; }
+</style>
+<nav></nav>
+<pre>Loading the flight…</pre>
+<iframe title="Flight replay"></iframe>
+<script type="module">
+// Keep instrumentation out of the game. Profile the same opening on each
+// preset, leaving the controls alone until the sample is complete.
+const output = document.querySelector('pre'), frame = document.querySelector('iframe');
+const game = new URL('../', location.href);
+game.search = location.search;
+for (const level of ['auto', 'cinematic', 'balanced', 'performance']) {
+  const link = document.createElement('a'), url = new URL(location.href);
+  url.searchParams.set('quality', level);
+  link.href = url;
+  link.textContent = level;
+  document.querySelector('nav').append(link);
+}
+frame.addEventListener('load', () => {
+  const w = frame.contentWindow;
+  if (!w.sky?.gl) { output.textContent = 'WebGL unavailable'; return; }
+  const gl = w.sky.gl, timer = gl.getExtension('EXT_disjoint_timer_query');
+  const inst = gl.getExtension('ANGLE_instanced_arrays');
+  const restore = [], samples = [], pending = [];
+  let calls = 0, bytes = 0, warmup = 75, last, finished = false;
+  function wrap(obj, name, count) {
+    const draw = obj[name];
+    obj[name] = function (...args) { count(args); return draw.apply(this, args); };
+    restore.push(() => { obj[name] = draw; });
+  }
+  for (const name of ['drawArrays','drawElements']) {
+    wrap(gl, name, () => calls++);
+    if (inst) wrap(inst, name + 'InstancedANGLE', () => calls++);
+  }
+  wrap(gl, 'bufferData', args => { bytes += args[1]?.byteLength || 0; });
+  wrap(gl, 'bufferSubData', args => { bytes += args[2].byteLength; });
+  const raf = w.requestAnimationFrame;
+  w.requestAnimationFrame = cb => cb.name === 'frame' ? raf.call(w, t => measure(cb, t)) : raf.call(w, cb);
+  function measure(cb, t) {
+    const pilot = w.sky.pilot;
+    if (finished || !pilot || pilot.loading() || pilot.placing() || warmup-- > 0) {
+      last = t;
+      return cb(t);
+    }
+    const query = timer?.createQueryEXT();
+    if (query) timer.beginQueryEXT(timer.TIME_ELAPSED_EXT, query);
+    calls = bytes = 0;
+    const start = performance.now();
+    cb(t);
+    const row = { frame_ms: t - last, js_ms: performance.now() - start, calls, buffer_bytes: bytes };
+    last = t;
+    if (query) {
+      timer.endQueryEXT(timer.TIME_ELAPSED_EXT);
+      pending.push({ query, row });
+      const invalid = gl.getParameter(timer.GPU_DISJOINT_EXT);
+      while (pending.length && (invalid || timer.getQueryObjectEXT(pending[0].query, timer.QUERY_RESULT_AVAILABLE_EXT))) {
+        const sample = pending.shift();
+        if (!invalid) sample.row.gpu_ms = timer.getQueryObjectEXT(sample.query, timer.QUERY_RESULT_EXT) / 1e6;
+        timer.deleteQueryEXT(sample.query);
+      }
+    }
+    samples.push(row);
+    if (samples.length !== 200) return;
+    finished = true;
+    w.requestAnimationFrame = raf;
+    restore.forEach(fn => fn());
+    pending.forEach(s => timer.deleteQueryEXT(s.query));
+    const rows = samples.slice(10, 190), q = w.sky.quality;
+    const summary = [q.preference + ' / ' + q.level + '   ' + gl.drawingBufferWidth + ' × ' + gl.drawingBufferHeight,
+      '                 mean      p50      p95      p99      max    samples'];
+    for (const key of ['frame_ms', 'js_ms', 'gpu_ms', 'calls', 'buffer_bytes']) {
+      const a = rows.map(r => r[key]).filter(Number.isFinite).sort((x, y) => x - y);
+      const cell = n => n.toFixed(2).padStart(9);
+      summary.push(key.padEnd(12) + (a.length ? cell(a.reduce((x,y) => x+y, 0) / a.length)
+        + cell(a[Math.floor(a.length / 2)]) + cell(a[Math.floor(a.length * 0.95)])
+        + cell(a[Math.floor(a.length * 0.99)]) + cell(a[a.length - 1]) + String(a.length).padStart(11) : ' unavailable'));
+    }
+    output.textContent = summary.join('\n');
+  }
+});
+frame.src = game;
+</script>

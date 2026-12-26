@@ -1,6 +1,6 @@
 // The flight sky — the game's page only. /sky.js draws the classic sky; where a pilot flies (/ship.js) it draws this one
-// instead: the same sunset, sun, stars and halftone clouds, seen through a camera that can be anywhere in a small
-// solar system. The planet is a globe, its clouds a shell round it, marched once per halftone dot; the light of
+// instead: the same sunset, sun, stars and volumetric clouds, seen through a camera that can be anywhere in a small
+// solar system. The planet is a globe, its clouds a shell round it, marched at reduced resolution; the light of
 // the sky and of the clouds is the light of the place looked at, so from space the day side, the night side and
 // the sunset between them are all there at once.
 if (window.sky) window.sky.flight = `
@@ -8,21 +8,14 @@ precision highp float;
 varying vec2 v_uv;
 uniform float u_time;
 uniform vec2  u_res;
-uniform float u_tod;
 uniform float u_horizon;    // horizon line height (uv, y-down; 0.62 = classic)
 uniform float u_sun;
-uniform float u_ellX;       // sun-path ellipse X semi-axis (uv, divided by aspect)
-uniform float u_ellY;       // sun-path ellipse Y semi-axis (uv)
 // ── volumetric cloud controls (live-tunable from the panel) ──
 uniform float u_cldOn;      // PERF: skips the full cloud march when disabled
 uniform float u_cldCover;   // coverage threshold (lower = more cloud)
 uniform float u_cldDens;    // opacity per step
 uniform float u_cldScale;   // feature size (bigger = smaller puffs)
-uniform float u_cldSpeed;   // drift speed
-uniform float u_cldAngle;   // drift angle (sideways fraction of the flow)
 uniform float u_cldBase;    // layer base height (gap above the horizon)
-uniform float u_cldPitch;   // sky-rise steepness (cloud-plane pitch)
-uniform float u_cldGap;     // fade clouds out this far above the horizon
 uniform float u_cldSteps;   // PERF: max march iterations (early-break budget)
 uniform float u_cldStep;    // PERF: step-size multiplier (bigger = coarser/faster)
 uniform float u_cldDot;     // halftone dot density (0 = smooth; >0 = dotted cloud)
@@ -34,7 +27,6 @@ uniform float u_cldDotSoft; // dotted cloud: edge softness in cell units
 uniform float u_cldDotJitter;// dotted cloud: per-cell radius variation
 uniform float u_cldDotThresh;// dotted cloud: alpha threshold before a dot appears
 // ── flight camera (the page with the ship; see /ship.js) ──
-uniform float u_fly;        // 1 = look through the flight camera; 0 = the classic fixed view
 uniform mat3  u_cam;        // camera orientation in the local frame (y: straight up from the planet, at the camera): columns are its right, up and forward axes
 uniform float u_dipL;      // how far under the level the horizon the sun sets behind lies, from the camera, radians: the sea's edge, or the land's own skyline toward the sun where that stands higher (sunwardDip in /sky.js)
 uniform vec4  u_lightH;    // the sky's light in the air, which is one light whichever way it is looked at: the sun's height over that horizon (+0.074), and what follows from it: how much day, how much of a sunset, how much night (worked out once a frame in /sky.js: skyLight)
@@ -44,7 +36,7 @@ uniform vec3  u_discL;     // …and of its limb (the same over the whole frame:
 uniform float u_camAlt;     // camera altitude (sea level is u_seaY; the cloud layer spans u_cldBase .. u_cldBase + 1.3)
 uniform vec3  u_view;       // x: frame-v of the window's centre; y: 1 / visible fraction of frame height; z: focal length
 uniform float u_pass;       // 0 = sky and clouds (0.25: the same, alpha = how far the cloud hides a light behind it); 1 = sky only; 2 = clouds only, to be laid over the world and the sky already drawn (premultiplied: see the end of main); 3 = fill the cloud buffer; 4 = a face of the weather's map; 5 = the deck's thickness over the whole planet
-uniform sampler2D u_cld;    // the cloud buffer: the clouds marched once per halftone cell (see cloudCell)
+uniform sampler2D u_cld;    // the cloud buffer: the clouds marched once per texel (see cloudCell)
 uniform vec3  u_cldSize;    // its width and height in texels, and the samples per cell along each axis
 uniform float u_part;       // which of the cloud along a look a fill of the cloud buffer holds: 1 what the look meets after it has passed under the cloud base (from under the base, all of it); 2 what it meets before
 uniform float u_space;      // flying: 0 in the weather, 1 high above it where the sky goes dark and the stars come out
@@ -55,7 +47,7 @@ uniform vec3  u_cldCam;     // flying: the camera, from the planet's centre, in 
 uniform mat3  u_cldRot;     // from the local frame to the clouds' frame
 uniform mat3  u_stars;      // from the local frame to axes fixed in space, where the stars are
 uniform vec4  u_moon;       // the moon: its centre from the camera, in the local frame, and its radius
-uniform float u_fine;       // how many times finer than usual the clouds' dots are (from high up)
+uniform float u_fine;       // how many times finer than usual the cloud samples are (from high up)
 uniform float u_starFx;     // 1 where the pilot is drawing the stars itself
 uniform float u_sunFx;      // how much of the sun the pilot is drawing itself (0 none … 1 all of it)
 uniform float u_sunSize;    // how large the sun looks from here (0.052 from the planet)
@@ -113,14 +105,6 @@ float vnoise(vec3 p){
              mix(mix(e,g,f.x), mix(h,k,f.x), f.y), f.z);
 }
 const mat3 cldRot = mat3(0.00, 0.80, 0.60, -0.80, 0.36, -0.48, -0.60, -0.48, 0.64);
-float fbm(vec3 p){
-  float s = 0.0, a = 0.5;
-  s += a * vnoise(p); p = cldRot * p * 2.03; a *= 0.5;
-  s += a * vnoise(p); p = cldRot * p * 2.01; a *= 0.5;
-  s += a * vnoise(p); p = cldRot * p * 2.02; a *= 0.5;
-  s += a * vnoise(p);
-  return s;
-}
 // Cheap 2-octave fbm for the sun-shadow tap — the dappling only needs to be
 // approximate, so this halves that cost vs the full 4-octave fbm.
 float fbmSh(vec3 p){
@@ -137,17 +121,6 @@ float cellJitter(float salt){
   vec2  g = floor(gl_FragCoord.xy);
   vec2  k = mod(g, S);
   return (k.x + k.y * S + hash(vec3(floor(g / S), salt))) / (S * S);
-}
-// Cloud density at a 3D point — fbm gated by a soft-edged vertical slab.
-// lod (1 near, 0 far) fades the high-frequency detail and softens the coverage
-// edge with distance, so the layer can recede all the way to the horizon as smooth
-// soft clouds (no grazing-ray aliasing) instead of being clipped away.
-float cldDensity(vec3 p, vec3 q, float base, float top, float lod){   // p: the place (y its height); q: the same place in the noise
-  float env = smoothstep(base, base + 0.25, p.y) * smoothstep(top, top - 0.5, p.y);
-  if (env < 0.001) return 0.0;
-  float n = fbm(q) - 0.14 * vnoise(q * 4.2) * lod;     // detail only up close
-  float w = mix(1.50, 0.31, lod);                      // far edge VERY soft → no aliasing boundary
-  return smoothstep(u_cldCover, u_cldCover + w, n) * env;
 }
 // Flying, the world is a small globe: the camera stands u_R + its height over the sea from the planet's centre,
 // straight up the local y axis, and the cloud layer is a shell round the planet. crossing(): how far along a ray
@@ -168,41 +141,6 @@ float globe(float y0, vec3 rd, float t, out float slope, out vec3 q){
   return l - u_R + u_seaY;
 }
 float g_sunY = 1.0;                                // how high the sun stands over the clouds being marched
-// The fixed view's deck (before the pilot's camera is flying): a front-to-back volumetric raymarch with IQ's
-// single-tap sun shadow.
-vec4 marchDeck(vec3 ro, vec3 rd, vec3 sunDir3, vec3 skyTint){
-  float base = u_cldBase, top = u_cldBase + 1.3;
-  vec3  drift = vec3(u_cldSpeed * u_cldAngle, 0.0, u_cldSpeed) * u_time;
-  vec3  sunC = vec3(1.00, 0.92, 0.78), amb = vec3(0.55, 0.65, 0.78);
-  vec4  sum = vec4(0.0);
-  float jit = cellJitter(7.0);                     // dither each sample within its step (full step → dots, not lines)
-  float t = 0.4, tEnd = 60.0;
-  for (int i = 0; i < 90; i++){
-    if (float(i) >= u_cldSteps) break;            // PERF: live step budget
-    if (sum.a > 0.99 || t > tEnd) break;
-    float dt = clamp(0.04 * t, 0.08, 0.9) * u_cldStep;     // step (scaled by stepX)
-    // dither the SAMPLE within its own step so coarse steps scatter into stippled
-    // dots instead of aligned vertical/horizontal banding lines
-    float ts = t + (jit - 0.5) * dt, slope = rd.y;
-    vec3 p = ro + ts * rd, q = p * u_cldScale + drift;
-    if (p.y < base){ if (slope <= 0.0) break; t += max(0.30, 0.08 * t) * u_cldStep; continue; }
-    if (p.y > top ){ if (slope >= 0.0) break; t += max(0.30, 0.08 * t) * u_cldStep; continue; }
-    float lod = 1.0 - smoothstep(4.0, 14.0, t);            // sharp near, fully soft well before the horizon
-    float d = cldDensity(p, q, base, top, lod);
-    if (d > 0.01){
-      float w  = (top - p.y) / max(g_sunY, 0.20);
-      float ls = fbmSh((p + sunDir3 * w) * u_cldScale + drift);   // cheap 2-octave shadow
-      float lit = smoothstep(0.30, 0.60, ls);
-      vec3  col = amb * 0.45 + sunC * lit;
-      col = mix(col, skyTint, 1.0 - exp(-0.0011 * t * t));   // aerial haze → blends into the horizon
-      float a = clamp(d * u_cldDens, 0.0, 1.0);
-      sum.rgb += col * a * (1.0 - sum.a);
-      sum.a   += a       * (1.0 - sum.a);
-    }
-    t += dt;
-  }
-  return clamp(sum, 0.0, 1.0);
-}
 // ── Flying: one cloudscape ──────────────────────────────────────────────────
 // The deck, its banks and clear lanes, the heaped cloud and the thunderheads are one field. Over every column of
 // air the weather (a slow field, wx) says how much cloud there is and how deep it may stand: none in the clear
@@ -306,7 +244,7 @@ float cloudAt(vec3 p, vec3 q, float lod, out float gap){
   heads(p.y, 1.0);
   float top = g_top, sw = swellOf(g_heap), over = p.y - top - 0.26 * sw, soft = mix(1.50, 0.31, lod);
   if (over > 0.0) { gap = over * 0.4 / (1.0 + g_fall); return 0.0; }
-  // The cloud's noise, as fbm() has it; and the same octaves as billows (rounded, creased between), which shape the top.
+  // Four octaves of cloud noise; and the same octaves as billows (rounded, creased between), which shape the top.
   vec3  r = cldRot * q * 2.03;
   float o = vnoise(q), n = 0.5 * o, nb = 0.34 * abs(2.0 * o - 1.0);
   o = vnoise(r); n += 0.25 * mix(o, 0.5, g_far); nb += 0.33 * mix(abs(2.0 * o - 1.0), 0.30, g_far);
@@ -399,22 +337,25 @@ vec4 marchSky(vec3 ro, vec3 rd, float lo, float hi, float salt, float steps, vec
 }
 // Far off, the deck is a sheet: one look at the cloud field where the ray
 // crosses the middle of the layer, with each octave of the noise faded out
-// once a halftone dot can no longer resolve it — so the far deck holds steady
+// once a sample can no longer resolve it — so the far deck holds steady
 // instead of shimmering. What the eye makes out at that range is the lie of
 // the cloud over a long way, banks and clear lanes, so that is brought in
-// with distance; and at last the deck is lost in the air, its dots dwindling
+// with distance; and at last the deck is lost in the air, its opacity dwindling
 // away into the band of haze at the horizon.
 vec4 deckSheet(vec3 ro, vec3 rd, float tm, vec3 skyTint, float thin){
   float slant; vec3 p;
   globe(ro.y, rd, tm, slant, p);
   vec3  wide = p;
   slant = abs(slant);                                                   // how steeply the ray meets the sheet, which curves away
-  float foot = 0.0045 * tm / sqrt(max(slant, 0.02)) * u_cldScale / u_fine;   // a dot's footprint on the sheet (between its long side and its short), in noise units
+  float foot = 0.0045 * tm / sqrt(max(slant, 0.02)) * u_cldScale / u_fine;   // a sample's footprint on the sheet (between its long side and its short), in noise units
   float n = 0.0, amp = 0.5, wave = 1.0;
   for (int i = 0; i < 4; i++){
     n += amp * mix(0.5, vnoise(p), 1.0 - smoothstep(0.30, 0.75, foot / wave));
     p = cldRot * p * 2.02; amp *= 0.5; wave *= 0.5;
   }
+  // Wisps in the thin edges, filtered away before they become subpixel.
+  float wisps = 1.0 - smoothstep(0.02, 0.085, foot);
+  if (wisps > 0.0) n += 0.085 * (vnoise(p) - 0.5) * wisps;
   // (its banks and clear lanes are the weather's own, the same from far off as from near)
   float cover = 0.0;
   if (weather(wide, u_cldBase + 0.65) <= 0.0) {
@@ -424,7 +365,14 @@ vec4 deckSheet(vec3 ro, vec3 rd, float tm, vec3 skyTint, float thin){
     cover = smoothstep(u_cldCover, u_cldCover + 0.55, n + coverOf() - 0.25 * smoothstep(1.2, 2.6, g_top - u_cldBase) + 0.30 * u_space * u_climK * g_w.y) * clamp((g_top - u_cldBase) / 1.3, 0.0, 1.0);
   }
   float a = 1.0 - exp(-cover * 1.9 / max(slant, 0.20));              // a slanting look passes through more cloud
-  vec3  col = vec3(0.55, 0.65, 0.78) * 0.45 + vec3(1.00, 0.92, 0.78) * (0.35 + 0.65 * smoothstep(0.40, 0.70, n));
+  // Sample toward the light. Dense banks shadow their own underside
+  // while the low sun lights through the thinner fringes.
+  float blocker = fbmSh(wide + (u_cldRot * u_sunDir) * 0.38);
+  float transmission = 1.0 - smoothstep(0.31, 0.74, blocker);
+  float side = 1.0 - smoothstep(u_cldBase, u_cldBase + 1.3, ro.y);
+  float lit = mix(0.35 + 0.65 * smoothstep(0.40, 0.70, n),
+                  0.16 + 0.70 * transmission + 0.22 * (1.0 - a), side);
+  vec3 col = vec3(0.23, 0.275, 0.38) + vec3(1.00, 0.92, 0.78) * lit;
   // The air takes its colour, to a shade lighter than the sky at the horizon, so its banks still read against the
   // haze; and far beyond that it is lost altogether.
   vec3  farCol = skyTint * 1.16;
@@ -434,7 +382,7 @@ vec4 deckSheet(vec3 ro, vec3 rd, float tm, vec3 skyTint, float thin){
   return vec4(col * a, a);
 }
 // And over it all a thin high layer: cirrus, in patches, drawn out into streaks along the wind. One look at it
-// where the ray meets its level, each octave faded once a dot can no longer resolve it, as the far deck is.
+// where the ray meets its level, each octave faded once a texel can no longer resolve it, as the far deck is.
 const float HIGH = 5.6;              // its height over the cloud base
 vec4 cirrus(vec3 ro, vec3 rd, vec3 skyTint, float thin){
   float lev = u_cldBase + HIGH, t = crossing(ro.y, rd, lev, ro.y < lev);
@@ -464,6 +412,7 @@ float steepAt(float y0, vec3 rd, float level){
   float c0 = u_R + y0 - u_seaY, lv = u_R + level - u_seaY, b = c0 * rd.y;
   return sqrt(max(b * b - (c0 - lv) * (c0 + lv), 0.0)) / lv;
 }
+// The whole of it along a ray: the deck's own slab (marched near, a sheet far off), and all that stands above it.
 // The far deck where a look crosses the middle of the slab at tm: its sheet, each of the cell's samples through its own part of the cell.
 vec4 sheetAt(vec3 ro, vec3 rd, vec3 rdS, float tm, bool rising, vec3 skyTint, float thin){
   float tmS = crossing(ro.y, rdS, u_cldBase + 0.65, rising);
@@ -531,39 +480,6 @@ vec4 cloudscape(vec3 ro, vec3 rd, vec3 rdS, vec3 sunDir3, vec3 skyTint, float th
   else if (up && cl.a < 0.985) cl += cirrus(ro, rdS, skyTint, thin) * (1.0 - cl.a);
   return cl;
 }
-// ── Smooth Worley (cellular) noise ── instead of a hard min() to the nearest
-// feature point (which leaves sharp creases at cell boundaries), use an
-// EXPONENTIAL smooth-min over the neighbourhood, so cells blend with rounded
-// valleys — no visible cell lines. INVERTING it (1 − dist) gives puffy lumps.
-float worley(vec2 p){
-  vec2 ip = floor(p), fp = fract(p);
-  float res = 0.0;
-  for (int j = -1; j <= 1; j++)
-  for (int i = -1; i <= 1; i++){
-    vec2 g = vec2(float(i), float(j));
-    vec2 o = vec2(hash(ip + g), hash(ip + g + 19.7));
-    vec2 r = g + o - fp;
-    res += exp(-18.0 * length(r));        // smooth-min accumulation
-  }
-  return -log(res) / 18.0;                 // smooth F1 distance (no creases)
-}
-// Procedural CUMULUS density — a big rounded billowing body (low-freq inverted
-// Worley) with lighter cauliflower bumps, billowed by a domain warp, and carved
-// flat along the base (condensation level). Shaded by normals + Beer below for
-// the scene's stylised look.
-float cloudDensity(vec2 p){
-  p += (fbm(p * 1.5 + 3.7) - 0.5) * 0.20;              // domain warp breaks the circular cells
-  float d1 = worley(p);
-  float d2 = worley(p * 2.6 + vec2(4.0, 1.0));
-  // Gaussian of the cell distance → ROUND-TOPPED blobs (no conical cusp / "nipple"
-  // peak at each feature point) that the normals can shade smoothly.
-  float body = exp(-d1 * d1 * 2.4);
-  float bump = exp(-d2 * d2 * 3.2);
-  float d    = body * 0.80 + bump * 0.20;
-  d += (fbm(p * 4.5 + 9.0) - 0.5) * 0.10;              // fine cauliflower detail
-  return d;
-}
-
 // Flight camera: the view ray through frame position uv.
 vec3 flyRay(vec2 uv, float asp){
   return u_cam * normalize(vec3((uv.x - 0.5) * asp * u_view.y, (u_view.x - uv.y) * u_view.y, u_view.z));
@@ -591,31 +507,20 @@ float sunLeft(vec3 p){
   return x + w * (-0.2011 + x * (2.2174 + x * (-3.1159 + x * 1.9435)) + k * (-1.2954 + x * (2.8124 - x * 1.7207)));
 }
 
-// The clouds for halftone cell C: one march along the ray through the cell's
-// centre. Returns premultiplied colour (halved, to fit 8 bits) and cover.
-// Every pixel of a dot shows the same cloud, so this runs once per cell into a
-// small buffer (u_pass 3) rather than once per pixel.
-vec4 cloudCell(vec2 C, float asp2, float sunX, float elev, float sunUp, float twi, vec3 skyTint){
+// March one ray per texel. Output premultiplied colour (halved to fit 8 bits) and opacity.
+vec4 cloudCell(float asp2, vec3 skyTint){
   float cell = max(u_res.y / max(u_cldDot, 1.0), 2.0);
-  vec2  cloudUv = (C + 0.5) * cell / u_res;
-  // View ray: forward (+z), rising above the horizon; u_cldPitch = sky steepness.
-  vec3 rd = normalize(vec3((cloudUv.x - 0.5) * asp2, (u_horizon - cloudUv.y) * u_cldPitch, 1.0));
-  vec3 ro = vec3(0.0);
-  bool fly = u_fly > 0.5;
-  vec3 rdS = rd;                                         // the look of this one of the cell's samples, through its own part of the cell (the sheets are looked at once a sample: so a cell holds their mean over itself, not one point of them)
-  if (fly) {
-    rd = flyRay(cloudUv, asp2); ro.y = u_camAlt;
-    float S = max(u_cldSize.z, 1.0);
-    rdS = flyRay((C + (mod(floor(gl_FragCoord.xy), S) + 0.5) / S) * cell / u_res, asp2);
-  }
-  if (!fly && rd.y <= 0.001) return vec4(0.0);           // classic view: sky only (above the horizon)
-  // 3D sun direction tracks the sky sun (sweeps L→R over the day, lower at dusk)
-  vec3 sunDir3 = normalize(vec3((sunX - 0.5) * 1.4, 0.35 + 0.7 * max(elev, 0.0), 0.55));
-  g_sunY = sunDir3.y;
+  // March the volume through the cell centre. Average the distant sheets
+  // over the area of the dot, keeping each sample in its own stratum.
+  vec2 C = floor(gl_FragCoord.xy / u_cldSize.z);
+  vec3 rd = flyRay((C + 0.5) * cell / u_res, asp2);
+  vec3 rdS = flyRay(gl_FragCoord.xy * (cell / u_cldSize.z) / u_res, asp2);
+  vec3 ro = vec3(0.0, u_camAlt, 0.0), sunDir3;
+  float elev, sunUp, twi;
   float thin = 1.0, ecl = 1.0, litC = -1.0;
   bool  sea = false, beyond = false;
-  g_flashOn = fly && u_flashA.w + u_flashB.w > 0.0;
-  if (fly) {
+  g_flashOn = u_flashA.w + u_flashB.w > 0.0;
+  {
     float deck = u_cldBase + 1.3, hi = u_cldBase + HIGH;
     float tC = ro.y > hi ? crossing(ro.y, rd, hi, false) : 0.0;             // where the ray first comes to where cloud can be
     if (tC < 0.0) return vec4(0.0);
@@ -658,8 +563,8 @@ vec4 cloudCell(vec2 C, float asp2, float sunX, float elev, float sunUp, float tw
     thin = dh < 0.01 ? 1.0 : (1.0 - exp(-dh)) / dh;
     thin *= thin;
   }
-  vec4 cl = fly ? cloudscape(ro, rd, rdS, sunDir3, skyTint, thin, sea) : marchDeck(ro, rd, sunDir3, skyTint);
-  if (fly) {
+  vec4 cl = cloudscape(ro, rd, rdS, sunDir3, skyTint, thin, sea);
+  {
     // From space the clouds keep to the planet's face: a ray that passes over the edge of the sea meets the shell
     // of cloud side-on, and what it finds there — the deck, a tower standing on the limb — would hang in black
     // space beyond the world's edge. So past the edge the clouds are let go.
@@ -670,12 +575,11 @@ vec4 cloudCell(vec2 C, float asp2, float sunX, float elev, float sunUp, float tw
   cl.rgb = mix(cl.rgb, cl.rgb * vec3(1.52, 0.60, 0.26), twi * 0.90);
   cl.rgb *= (1.0 + 0.18 * twi);
   cl.rgb *= mix(vec3(1.0), vec3(1.08, 0.98, 0.82), u_gold);             // in the low gold the cloud is cream (the frame's gold: see main)
-  if (ecl < 1.0) cl.rgb *= mix(vec3(1.0), vec3(0.16, 0.18, 0.26), (1.0 - sqrt(ecl)) * (litC < 0.0 ? smoothstep(-0.22, 0.06, elev) : litC));   // in the moon's shadow they are dark by day
-  if (fly) cl.rgb *= mix(vec3(0.13, 0.16, 0.27) * mix(0.25, 1.0, u_eclL.y), vec3(1.0), (litC < 0.0 ? smoothstep(-0.22, 0.06, elev) : litC));   // by night the clouds are dark (and darker with the moon in the planet's shadow)
+  if (ecl < 1.0) cl.rgb *= mix(vec3(1.0), vec3(0.16, 0.18, 0.26), (1.0 - sqrt(ecl)) * litC);   // in the moon's shadow they are dark by day
+  cl.rgb *= mix(vec3(0.13, 0.16, 0.27) * mix(0.25, 1.0, u_eclL.y), vec3(1.0), litC);   // by night the clouds are dark (and darker with the moon in the planet's shadow)
   // visibility: more present at night (floor 0.35) and PEAKS at sunset (twi),
   // so the deck stays bold instead of fading out with the night effect.
-  float vis  = clamp(0.35 + 0.65 * sunUp + 0.55 * twi, 0.0, 1.0);
-  float fade = (fly ? 1.0 : smoothstep(0.0, u_cldGap, rd.y)) * vis;
+  float fade = clamp(0.35 + 0.65 * sunUp + 0.55 * twi, 0.0, 1.0);
   if (g_flash > 0.0) {                                   // lightning: its light is added after the night's darkening, and the lit cloud stands out as it does by day
     cl.rgb += vec3(0.75, 0.82, 1.0) * min(g_flash, cl.a);
     fade = mix(fade, 1.0, clamp(g_flash / max(cl.a, 1e-3), 0.0, 1.0));
@@ -687,17 +591,23 @@ void main(){
   vec2 uv = vec2(v_uv.x, 1.0 - v_uv.y);          // y down
   float asp2 = u_res.x / max(1.0, u_res.y);
 
-  // ── Time of day → sky / sun / stars windows ──
-  float aDay     = (u_tod * 24.0 - 6.0) / 12.0;
-  float elev     = sin(aDay * 3.14159265);
+  if (u_pass > 4.5) {                                    // drawing the deck's thickness over the whole planet, for the shadows /ship.js lays under it (see cloudPicture in /sky.js)
+    vec2  g = floor(gl_FragCoord.xy);                    // six faces side by side, 193 points to a face's edge: the face, and where on it
+    float f = floor(g.x / 193.0), a = (g.x - f * 193.0) / 96.0 - 1.0, b = g.y / 96.0 - 1.0, n = mod(f, 2.0) > 0.5 ? -1.0 : 1.0, h = u_cldBase + 0.65, gap;
+    vec3  u = normalize(f < 1.5 ? vec3(n, a, b) : f < 3.5 ? vec3(b, n, a) : vec3(a, b, n));
+    g_fall = 0.0; g_far = 0.0;
+    gl_FragColor = vec4(cloudAt(vec3(0.0, h, 0.0), u * ((u_R + h - u_seaY) * u_cldScale), 1.0, gap));
+    return;
+  }
+  if (u_pass > 3.5) { gl_FragColor = weatherMap(normalize(u_cam * vec3(2.0 * v_uv - 1.0, 1.0))); return; }   // drawing a face of the weather's map
+  float elev;
   // Flying: the view ray, in the local frame, and the light of the sky along it — which is the sun's height where
   // the ray runs deepest into the air: here, looking up; out at the limb, looking down past it. So from space the
   // rim of the day side is blue, the night side's dark, and between them it is a sunset.
-  bool fly = u_fly > 0.5;
   vec3 ray = vec3(0.0, 0.0, 1.0);
   float dipA = 0.0, limb = 1.0, limbG = 1.0, hRay = 0.0;   // how far the sea's horizon has sunk; the ray's angle above it, and above the horizon of the thick air; how high over the sea the ray stays
   float ecl = 1.0, seenHere = 1.0, moonLit = 1.0;         // an eclipse: the share of the sun left showing where the ray looks into the air, and at the camera; and the moon's own light
-  if (fly) {
+  {
     ray = flyRay(uv, asp2);
     float c0 = u_R + max(u_camAlt - u_seaY, 0.0);
     dipA = acos(clamp(u_R / c0, 0.0, 1.0));
@@ -724,7 +634,7 @@ void main(){
     seenHere = u_eclL.x; moonLit = u_eclL.y;
   }
   float sunUp    = smoothstep(-0.10, 0.12, elev);
-  if (fly) sunUp = mix(u_lightH.y, sunUp, u_space);
+  sunUp = mix(u_lightH.y, sunUp, u_space);
   float twR      = smoothstep(-0.21, 0.23, elev);
   // Sunset window peaks as the sun DISK touches the horizon (elev ≈ 0), so the
   // sky catches fire while the sun is still visible, then fades into night.
@@ -732,32 +642,16 @@ void main(){
   // approaches the line, holds at full strength through the crossing, and hangs
   // on as afterglow before night takes over.
   float twi      = smoothstep(0.06, 0.36, twR) * (1.0 - smoothstep(0.60, 0.98, twR));
-  if (fly) twi = mix(u_lightH.z, twi, u_space);
-  if (fly) twi *= mix(1.0, smoothstep(0.10, 0.85, dot(ray, u_sunDir)), u_space);   // (from outside the air the edge of night is not red: only the rim of air the sun is seen through, at the world's edge, is)
+  twi = mix(u_lightH.z, twi, u_space);
+  twi *= mix(1.0, smoothstep(0.10, 0.85, dot(ray, u_sunDir)), u_space);   // (from outside the air the edge of night is not red: only the rim of air the sun is seen through, at the world's edge, is)
   float nightAmt = smoothstep(0.06, -0.45, elev);
-  if (fly) { nightAmt = mix(u_lightH.w, nightAmt, u_space); elev = mix(u_lightH.x, elev, u_space); }
+  { nightAmt = mix(u_lightH.w, nightAmt, u_space); elev = mix(u_lightH.x, elev, u_space); }
   // The low gold before the red: the sun under about 20 degrees and not yet setting; gone by the time the sunset's
   // own colours are most of the way in, so that those are as they were. It is the air's, and the eye's in it: one
   // number for the whole frame, worked out in /sky.js (u_gold; sky.gold), and nothing of it is worked here unless
   // there is some.
-  float gold = fly ? u_gold : 0.0;
-  float sunTheta = 3.14159265 * (1.0 - aDay);
-  float sunX = 0.5 + (u_ellX / max(asp2, 0.001)) * cos(sunTheta);
-  float sunY = u_horizon - u_ellY * sin(sunTheta);
-
-  // suv: this pixel's place on the sky dome. Everything painted on the dome
-  // (gradient, sun, glow, stars, horizon) is laid out in suv. In the classic
-  // fixed view that is simply uv. With the flight camera it is the view ray's
-  // compass bearing from the sun and its height above the horizon, so the sky
-  // wraps the whole way round.
-  vec2 suv = uv;
-  if (fly) {
-    ray = flyRay(uv, asp2);
-    sunX = 0.5;                                    // the dome is laid out round the sun's own bearing
-    float az = atan(ray.x, ray.z) - atan(u_sunDir.x, u_sunDir.z);
-    az = mod(az + 3.14159265, 6.2831853) - 3.14159265;
-    suv = vec2(sunX + az / asp2, u_horizon - tan(clamp(limbG, -1.45, 1.45)));   // measured up from the horizon, which has sunk
-  }
+  float gold = u_gold;
+  float skyY = u_horizon - tan(clamp(limbG, -1.45, 1.45));
 
   vec3 SKY_TOP = mix(vec3(0.026,0.046,0.115), vec3(0.060,0.160,0.420), smoothstep(0.0,0.55,sunUp));
   vec3 SKY_HOR = mix(vec3(0.060,0.112,0.245), vec3(0.330,0.560,0.820), smoothstep(0.0,0.55,sunUp));
@@ -777,53 +671,33 @@ void main(){
   }
   if (moonLit < 1.0) { float dimN = 1.0 - 0.75 * smoothstep(0.03, -0.20, elev) * (1.0 - moonLit); SKY_TOP *= dimN; SKY_HOR *= dimN; }
 
-  if (u_pass > 4.5) {                                    // drawing the deck's thickness over the whole planet, for the shadows /ship.js lays under it (see cloudPicture in /sky.js)
-    vec2  g = floor(gl_FragCoord.xy);                    // six faces side by side, 193 points to a face's edge: the face, and where on it
-    float f = floor(g.x / 193.0), a = (g.x - f * 193.0) / 96.0 - 1.0, b = g.y / 96.0 - 1.0, n = mod(f, 2.0) > 0.5 ? -1.0 : 1.0, h = u_cldBase + 0.65, gap;
-    vec3  u = normalize(f < 1.5 ? vec3(n, a, b) : f < 3.5 ? vec3(b, n, a) : vec3(a, b, n));
-    g_fall = 0.0; g_far = 0.0;
-    gl_FragColor = vec4(cloudAt(vec3(0.0, h, 0.0), u * ((u_R + h - u_seaY) * u_cldScale), 1.0, gap));
-    return;
-  }
-  if (u_pass > 3.5) { gl_FragColor = weatherMap(normalize(u_cam * vec3(2.0 * v_uv - 1.0, 1.0))); return; }   // drawing a face of the weather's map
   if (u_pass > 2.5) {                                    // filling the cloud buffer: each texel is one sample of a cell
-    gl_FragColor = cloudCell(floor(gl_FragCoord.xy / u_cldSize.z), asp2, sunX, elev, sunUp, twi, mix(SKY_HOR, vec3(0.98, 0.84, 0.60), 0.55 * gold));   // (far cloud melts into the horizon as it is drawn: in the low gold, gold)
+    gl_FragColor = cloudCell(asp2, mix(SKY_HOR, vec3(0.98, 0.84, 0.60), 0.55 * gold));   // (far cloud melts into the horizon as it is drawn: in the low gold, gold)
     return;
   }
   SKY_TOP = mix(SKY_TOP, vec3(0.006, 0.008, 0.030), u_space);          // climbing out of the air: the sky overhead goes dark
 
-  float skyG = pow(clamp(suv.y / max(u_horizon - 0.02, 0.05), 0.0, 1.0), 1.6 + 5.0 * u_space);   // …and the glow sinks to the horizon
+  float skyG = pow(clamp(skyY / max(u_horizon - 0.02, 0.05), 0.0, 1.0), 1.6 + 5.0 * u_space);   // …and the glow sinks to the horizon
   vec3 sky = mix(SKY_TOP, SKY_HOR, skyG);
   // The low gold: a warm haze low round the whole horizon, thinning upward over a few degrees. (Laid over the sky, not
   // mixed into its horizon colour: that colour fills most of a low view, and blue mixed with gold is grey.)
   vec3 goldHor = vec3(0.98, 0.84, 0.60);
-  if (gold > 0.0) { float gx = max(u_horizon - suv.y, 0.0) / 0.12; sky = mix(sky, goldHor, 0.55 * gold / (1.0 + gx * (1.0 + gx * (0.5 + 0.1667 * gx)))); }   // (falling off as exp(-gx) does, without the exponential)
-  if (fly) sky *= mix(1.0, exp(-hRay / 3.2), u_space);                 // from above the air, it is a thin shell of light round the world
+  if (gold > 0.0) { float gx = max(u_horizon - skyY, 0.0) / 0.12; sky = mix(sky, goldHor, 0.55 * gold / (1.0 + gx * (1.0 + gx * (0.5 + 0.1667 * gx)))); }   // (falling off as exp(-gx) does, without the exponential)
+  sky *= mix(1.0, exp(-hRay / 3.2), u_space);                 // from above the air, it is a thin shell of light round the world
 
-  // sun — ONE path for both modes: the disk traces an ellipse centred on the
-  // horizon line at the pane centre, so it RISES FROM and SETS INTO the horizon
-  // — on the line at dawn/dusk, u_ellY above it at noon, below (occluded) at
-  // night. The X semi-axis is divided by aspect so equal semi-axes read round.
-  // v1-style halftone dot disk with a hot bright core; reddens toward sunset.
-  vec2 sunOff = (suv - vec2(sunX, sunY)) * vec2(asp2, 1.0);
-  if (fly) {                                             // measured round the sun itself, wherever in the sky it stands
+  // The angle to the sun in a frame aligned with its disc.
+  vec2 sunOff;
+  {
     vec3 sR = normalize(cross(vec3(0.0, 1.0, 0.0), u_sunDir) + vec3(1e-4, 0.0, 0.0)), sU = cross(u_sunDir, sR);
     float c = dot(ray, u_sunDir);
     sunOff = c > 0.02 ? vec2(dot(ray, sR), -dot(ray, sU)) / c : vec2(40.0);
     sunOff *= 0.052 / max(u_sunSize, 0.01);                 // the sun is a place: nearer to it, it is larger
   }
   float sd   = length(sunOff);
-  // The sun is a small SPHERE of dots. Project the disk onto a hemisphere facing
-  // the viewer, wind a dot lattice onto its longitude/latitude, and spin it about
-  // a (slightly tilted) axis. Dots sweep fastest across the centre and compress
-  // toward the limb — a 3D rotating-globe feel, not a flat grid the sun slides over.
-  float R   = 0.052;                                        // sphere radius (uv units)
-  vec2  sp2 = sunOff / R;                                   // disk → unit space
-  float r2  = dot(sp2, sp2);
-  float rr  = sqrt(r2);
+  vec2 sp2 = sunOff / 0.052;
+  float rr = length(sp2);
   // Glowing ball of light with believable god-rays.
   float sCore  = exp(-rr * rr * 5.0);                      // hot bright centre
-  float sBall  = smoothstep(0.62, 0.28, rr);               // soft-edged disk
   // Angular ray field: irregular noise sampled on a circle (no seam), two scales
   // for broad + fine streaks, drifting slowly. This MODULATES the radial bloom so
   // the glow is brighter along ray directions and dim between — reads as actual
@@ -841,13 +715,13 @@ void main(){
   float glowRays = baseGlow + exp(-rr * falloff) * rayMod * 0.85;
   vec3  sunCol = mix(vec3(1.0, 0.86, 0.56), vec3(1.0, 0.40, 0.22), twi);  // reddens at sunset
   if (gold > 0.0) sunCol = mix(sunCol, vec3(1.0, 0.78, 0.40), 0.6 * gold);   // (and is gold before that)
-  float sunVis = smoothstep(-0.32, 0.05, fly ? u_sunDir.y + 0.074 + 0.8 * sin(dipA) : elev);          // visible as it crosses the horizon
+  float sunVis = smoothstep(-0.32, 0.05, u_sunDir.y + 0.074 + 0.8 * sin(dipA));          // visible as it crosses the horizon
   // (The sun is behind the moon: its own disc is not drawn where the moon's ball is — the pilot draws the moon over
   // the sky, and by day leaves the sky showing through the part of it the sun is not on, which this must not be.)
   float mAlong = dot(u_moon.xyz, ray), mOff2 = dot(u_moon.xyz, u_moon.xyz) - mAlong * mAlong, mR2 = u_moon.w * u_moon.w;
   float pastMoon = mAlong > 0.0 ? smoothstep(mR2, mR2 * 1.04, mOff2) : 1.0;
   vec3 discC = vec3(0.0), discB = vec3(0.0); float discS = 0.0, discW = 0.0, discT = 0.0;   // the sun's disc here: its colour, and that over the sky's; how strong it is; how much of it there is at this place; and how much is left of it by the cloud before it
-  if (fly) {
+  {
     // Flying, the sun is its true disc (rr = 1: u_sunSize), as /sun.js draws it out of the air and as the moon and the
     // planets cross it: crisp at its edge, so that what a world's ball leaves showing is the crescent it should be, and
     // what the sea's edge leaves showing at sunset is the part of it that has not set; white at its heart and warm
@@ -862,30 +736,26 @@ void main(){
       sky += discB * discW;                              // (laid on whole here; what dense cloud makes of it is put right where the cloud is known: see the clouds below)
     }
     sky += sw * (0.7 + 0.2 * twi) * sunCol * (sCore * 0.25 * pastMoon + glowRays) * seenHere;
-  } else
-  sky += (1.0 - u_sunFx) * sunVis * u_sun * (0.7 + 0.2 * twi) * sunCol *
-         ((sCore * 0.7 * seenHere + sBall) * pastMoon + glowRays * seenHere);
+  }
   // …and with the last of its disc gone behind the moon, its corona: a pale light close round the black disc, in streamers
   sky += (1.0 - u_sunFx) * sunVis * pow(1.0 - seenHere, 24.0) * vec3(0.95, 0.93, 0.90) * (0.9 * exp(-max(rr - 1.2, 0.0) * 2.4) + exp(-max(rr - 1.2, 0.0) * 0.75) * (0.10 + 0.9 * rayMod)) * smoothstep(0.9, 1.3, rr) * (mAlong > 0.0 ? smoothstep(mR2 * 0.96, mR2, mOff2) : 1.0);
 
   // Flying, the camera can look down on the clouds, so what lies under the
   // horizon goes in before them: dusk haze near the line, darker straight down.
-  if (fly) {
+  {
     // (In the air there is no such strip: the sky's horizon is the sea's edge. It opens as the camera leaves the air, and
     // darkens as it opens, to what it is from outside.)
     vec3 below = limb > 0.0 ? SKY_HOR * (1.0 - 0.15 * u_space) : mix(vec3(0.115, 0.070, 0.135), SKY_HOR * 0.70, exp(-4.0 * max(-ray.y, 0.0)));   // over the edge of the sea it is thick air, edge on
-    sky = mix(sky, below, smoothstep(u_horizon - 0.010, u_horizon + 0.010, suv.y));
+    sky = mix(sky, below, smoothstep(u_horizon - 0.010, u_horizon + 0.010, skyY));
   }
 
   // Out of the air nothing softens the sun: it glares, white, with spikes of light — unless the world is in the way.
-  if (fly && u_space > 0.001 && u_pass < 1.5) {
+  if (u_space > 0.001 && u_pass < 1.5) {
     float shown = smoothstep(-0.04, 0.02, asin(clamp(u_sunDir.y, -1.0, 1.0)) + dipA);
     float turn = atan(sunOff.y, sunOff.x);
     float spikes = pow(abs(cos(turn * 2.0)), 40.0) * exp(-sd * 5.0) + 0.6 * pow(abs(cos(turn * 2.0 + 0.785)), 90.0) * exp(-sd * 9.0);
     sky += (1.0 - u_sunFx) * u_space * shown * seenHere * vec3(1.0, 0.97, 0.90) * (4.0 * exp(-sd * sd * 500.0) + 1.1 * exp(-sd * 14.0) + 0.30 * exp(-sd * 3.5) + 0.8 * spikes);
   }
-
-  float bodyMask = 0.0;
 
   // ☁ Volumetric clouds — a real cloud layer, marched once per halftone cell
   // into the cloud buffer (see cloudCell) and drawn here as a field of dots:
@@ -901,7 +771,7 @@ void main(){
   // (From in or above the clouds the sky's own pass draws only the cloud beyond the horizon — see cloudscape — which lies
   // where a look passes under the cloud base and over the sea: nowhere else is there anything to look up.)
   bool some = true;
-  if (fly && u_pass < 0.5 && u_camAlt >= u_cldBase) {
+  if (u_pass < 0.5 && u_camAlt >= u_cldBase) {
     float c1 = u_R + u_camAlt - u_seaY, al = c1 * ray.y, peri = sqrt(max(c1 * c1 - al * al, 0.0)) - u_R;
     some = al < 0.0 && peri > -0.5 && peri < u_cldBase - u_seaY + 0.5;
   }
@@ -933,6 +803,8 @@ void main(){
       dotc = mix(dotc, step(u_cldDotThresh, bP) * 3.1416 * radP * radP, u_cldMelt);
       cloudCol = mix(cloudCol, clP.rgb * 2.0 / max(clP.a, 1e-3), u_cldMelt);
     }
+    float rim = pow(max(0.0, dot(ray, u_sunDir)), 12.0) * (1.0 - cloudDotBase) * sunUp * seenHere;
+    cloudCol += rim * vec3(0.32, 0.19, 0.08);
     float vS = 0.0;                                      // how opaque the cloud is drawn here, smoothly from cell to cell (not its dots)
     bool  even = u_pass > 1.5 ? open > 0.0 : u_pass > 0.1;   // (the passes that hide a light beyond the cloud evenly; the plain pass does it for the sun's disc alone)
     if (even || discS > 0.0) vS = clamp(texture2D(u_cld, P / cell * u_cldSize.z / u_cldSize.xy).a, 0.0, 1.0);
@@ -972,41 +844,20 @@ void main(){
   float ember = twi * clamp(0.85 * e23 + 0.34 * e10, 0.0, 1.0) * inAir;
   vec3 emberCol = mix(vec3(0.62, 0.13, 0.05), vec3(1.08, 0.70, 0.22), exp(-sd * 2.0));
   // Flying, the glow belongs to the sky and the clouds, not to the land under the horizon.
-  float glowOn = fly ? mix(smoothstep(u_horizon + 0.03, u_horizon + 0.004, suv.y), 1.0, cover) : 1.0;
+  float glowOn = mix(smoothstep(u_horizon + 0.03, u_horizon + 0.004, skyY), 1.0, cover);
   float goldG = gold > 0.0 ? gold * clamp(0.80 * e23 * e10 + 0.22 * e10 * sqrt(e10), 0.0, 1.0) : 0.0;   // a gold about the low sun, tighter and paler than the ember that follows it (shaped from the ember's own two falls)
   if (gold > 0.0) sky = mix(sky, vec3(1.0, 0.82, 0.46), goldG * 0.60 * glowOn);
   sky = mix(sky, emberCol, ember * 0.62 * glowOn);
   sky += glowOn * inAir * twi * exp(-sd * sd * 26.0) * vec3(0.38, 0.20, 0.05);  // molten core
   if (u_pass > 1.5) {                                    // (and the same on the sky with no cloud, for the clouds-only pass)
-    float glow0 = smoothstep(u_horizon + 0.03, u_horizon + 0.004, suv.y);
+    float glow0 = smoothstep(u_horizon + 0.03, u_horizon + 0.004, skyY);
     bare = mix(mix(bare, vec3(1.0, 0.82, 0.46), goldG * 0.60 * glow0), emberCol, ember * 0.62 * glow0) + glow0 * inAir * twi * exp(-sd * sd * 26.0) * vec3(0.38, 0.20, 0.05);
-  }
-
-  // ✦ Stars — rotate around a celestial pole and twinkle
-  if (nightAmt > 0.001 && !fly) {                        // (flying, the stars are the ones below, fixed in space)
-    vec2 pole = vec2(0.64, -0.22);
-    float sang = mod(u_time * 0.015, 6.2831853);
-    vec2 rel = (suv - pole) * vec2(asp2, 1.0);
-    float ca = cos(sang), sa = sin(sang);
-    vec2 srot = vec2(rel.x * ca - rel.y * sa, rel.x * sa + rel.y * ca);
-    vec2 g  = srot * 92.0;
-    vec2 gi = floor(g);
-    vec2 gf = fract(g) - 0.5;
-    float sh = hash(gi);
-    float present = step(0.84, sh);
-    vec2 off = (vec2(hash(gi + 1.7), hash(gi + 4.3)) - 0.5) * 0.7;
-    float sz  = 0.05 + 0.16 * hash(gi + 2.1);
-    float mag = 0.30 + 0.70 * hash(gi + 5.5);
-    float tw  = 0.55 + 0.45 * sin(u_time * 2.5 + sh * 50.0);
-    float star = present * smoothstep(sz, sz * 0.25, length(gf - off)) * mag * tw;
-    star *= smoothstep(u_horizon, 0.0, suv.y);
-    sky += star * nightAmt * (1.0 - bodyMask) * vec3(0.92, 0.95, 1.0) * 1.3;
   }
 
   // ✦ Space — flying high above the weather, the stars come out overhead.
   // Laid out on the faces of a cube around the camera, so they hold still on the sky whichever way it turns.
   float starry = max(u_space, nightAmt);                 // out of the air, or by night
-  if (fly && starry > 0.001 && u_pass < 1.5 && limb > 0.0) {
+  if (u_starFx < 1.0 && starry > 0.001 && u_pass < 1.5 && limb > 0.0) {
     vec3 sr = u_stars * ray;                             // the ray in axes fixed in space: the stars do not move as the ship does
     vec3 ar = abs(sr);
     float big = max(ar.x, max(ar.y, ar.z));
@@ -1022,15 +873,11 @@ void main(){
     float sz  = 0.05 + 0.13 * hash(gi + 2.0);
     float tw  = mix(0.60 + 0.40 * sin(u_time * 2.5 + sh * 50.0), 1.0, u_space);   // they twinkle only through air
     float star = step(0.80, sh) * smoothstep(sz, sz * 0.25, length(gf - off)) * (0.30 + 0.70 * hash(gi + 5.0)) * tw;
-    star *= (1.0 - u_starFx) * starry * smoothstep(0.0, mix(0.30, 0.03, u_space), limb) * smoothstep(mix(0.10, 0.045, u_space), mix(0.55, 0.085, u_space), sd) * (1.0 - veil) * (1.0 - bodyMask);   // in space there are stars right up to the sun's disc
+    star *= (1.0 - u_starFx) * starry * smoothstep(0.0, mix(0.30, 0.03, u_space), limb) * smoothstep(mix(0.10, 0.045, u_space), mix(0.55, 0.085, u_space), sd) * (1.0 - veil);   // in space there are stars right up to the sun's disc
     sky += star * vec3(0.92, 0.95, 1.0) * 1.3;
   }
 
-  // flat blank horizon
-  float gline = u_horizon;
-  float gmask = fly ? 0.0 : smoothstep(gline - 0.010, gline + 0.010, uv.y);
-  vec3 col = mix(sky, vec3(0.012, 0.020, 0.045), gmask);
-
+  vec3 col = sky;
   // faint grain to kill banding
   float grain = (hash(uv * u_res + u_time * 61.0) - 0.5) * 0.015;   // *61: integer-hash grain still animates per frame
   col = clamp(col + grain, 0.0, 1.0);

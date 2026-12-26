@@ -58,7 +58,8 @@ function field(o){
   const chart = new Uint8Array(6 * CHART * CHART), strewn = new Uint8Array(6 * CHART * CHART); let rows = 0;
   function fill(ms){
     for (const t0 = performance.now(); rows < 6 * CHART; rows++) {
-      if (ms !== undefined && !(rows & 3) && performance.now() - t0 > ms) return false;
+      // On the Moon a single row samples over 4,600 heights. Yield at row boundaries.
+      if (ms !== undefined && performance.now() - t0 > ms) return false;
       const f = rows / CHART | 0, j = rows % CHART;
       for (let i = 0; i < CHART; i++) {
         chart[(j * 6 + f) * CHART + i] = Math.max(0, Math.min(255, Math.round(255 * o.age(f, (i + 0.5) / CHART, (j + 0.5) / CHART))));
@@ -109,7 +110,7 @@ function field(o){
   const glsl = `uniform sampler2D u_axTable, u_axAge;   // the table of craters; and how cratered each part of each face is
 uniform vec3 u_axFace;                  // the face being drawn: where it reads the table from, and which face it is
 uniform vec2 u_axWide;                  // the width of a face's map; and how close the eye is (1) or far (0: nothing of this is drawn)
-vec2 AX_t, AX_s, AX_g; mat2 AX_M; float AX_px, AX_dens, AX_tan, AX_alb, AX_lit; vec3 AX_n;
+vec2 AX_t, AX_s, AX_g, AX_clear; mat2 AX_M; float AX_px, AX_dens, AX_tan, AX_alb, AX_lit; vec3 AX_n;
 #define AX_RAMP(a, b, x) clamp(((x) - (a)) / ((b) - (a)), 0.0, 1.0)
 void axLevel(float cells, vec2 off, float stones){
   float fine = AX_px * cells / u_axWide.x, w = 1.0 - smoothstep(0.03, 0.085, fine);   // (how much of this size is drawn: all of it while a cell is 33 pixels across or more, none once it is 12 — a crater then is some five — since what is finer than that cannot be drawn steadily)
@@ -119,7 +120,8 @@ void axLevel(float cells, vec2 off, float stones){
   bool stone = k.a >= AX_dens;                                               // no crater in this cell: a stone, in some
   if (stone) { w *= 1.0 - smoothstep(0.02, 0.05, fine); if (k.a < 1.0 - stones || w <= 0.0) return; }   // (a stone is smaller than a crater, and goes sooner)
   float b = floor(k.b * 255.0 + 0.5), hi = floor(b / 16.0), r = stone ? 0.07 + 0.09 * hi / 15.0 : ${RMIN} + ${RSPAN} * hi / 15.0;
-  vec2 p = AX_M * (g - ij - 0.5 - (k.rg - 0.5) * (2.0 * (0.5 - (stone ? 2.6 : ${REACH}) * r))) / r;   // where the pixel is from its middle, over the ground, in radii
+  vec2 shift = (k.rg - 0.5) * (1.0 - 2.0 * (stone ? 2.6 : ${REACH}) * r);
+  vec2 p = AX_M * (g - ij - 0.5 - shift) / r;   // where the pixel is from its middle, over the ground, in radii
   float pp = dot(p, p);
   if (pp > 7.0) return;
   float th = (b - 16.0 * hi) * 0.19634954, cs = cos(th), sn = sin(th), st = stone ? 1.0 : 1.0 + 0.28 * fract(k.g * 13.0);   // which way it is turned; and how much narrower it is one way than the other (none is quite round)
@@ -129,14 +131,21 @@ void axLevel(float cells, vec2 off, float stones){
   float e = max(fine / r, 1e-4);
   vec2 pr = vec2((cs * p.x + sn * p.y) * st, cs * p.y - sn * p.x); float pq = dot(pr, pr), rho = sqrt(pq), q = rho / ${RIM_AT};
   vec2 n2 = pr / max(rho, 1e-4) * vec2(st, 1.0); n2 = vec2(cs * n2.x - sn * n2.y, sn * n2.x + cs * n2.y);   // the way straight out from its middle
-  vec2 sr = vec2((cs * AX_s.x + sn * AX_s.y) * st, cs * AX_s.y - sn * AX_s.x); float ln = length(sr), tn = AX_tan / ln;   // (the sun, turned and narrowed with it)
-  vec2 fr = g - ij; float edge = AX_RAMP(0.0, 0.07, min(min(fr.x, 1.0 - fr.x), min(fr.y, 1.0 - fr.y)));   // (what reaches past it — shadow, apron — is let go before the cell's edge)
+  vec2 sr = vec2((cs * AX_s.x + sn * AX_s.y) * st, cs * AX_s.y - sn * AX_s.x); float ln = max(length(sr), 1e-4), tn = AX_tan / ln;   // (the sun, turned and narrowed with it)
+  // The grid chooses the crater only. Fit a radial falloff inside its
+  // nearest boundary, accounting for the skew of the map. A fade based on
+  // the pixel's distance to that boundary printed a square around fresh pits.
+  vec2 clearance = (0.5 - abs(shift)) * AX_clear;
+  float reach = min(stone ? 2.56 : 2.28, min(clearance.x, clearance.y) / (r * ${RIM_AT}));
+  if (q >= reach) return;
+  float envelope = 1.0 - smoothstep(min(1.02, 0.84 * reach), reach, q);
+  w *= envelope;
   float bq = dot(pr, sr) / ln, blur = 2.0 * e * max(AX_tan, 0.15), out1 = smoothstep(1.0 - e, 1.0 + e, q);
   if (stone) {                                                               // a stone: a round, flat-topped lump, a little paler or darker than the dust, and its shadow
     float tall = 0.5 + 0.5 * k.r;
     AX_g -= w * tall * 1.8 * smoothstep(0.45 - e, 0.45 + e, q) * (1.0 - out1) * n2; AX_alb *= 1.0 + w * 0.5 * (k.g - 0.55) * (1.0 - out1);
     float disc = bq * bq - pp + 0.6;
-    if (q > 1.0 && disc > 0.0 && bq < 0.0) { float t = -sqrt(disc) - bq, soft = 0.03 + 0.05 * t + blur; AX_lit *= 1.0 - w * edge * (1.0 - AX_RAMP(1.5, 6.5, pp)) * (1.0 - smoothstep(-2.0 * soft, 0.0, t * AX_tan - tall)); }
+    if (q > 1.0 && disc > 0.0 && bq < 0.0) { float t = -sqrt(disc) - bq, soft = 0.03 + 0.05 * t + blur; AX_lit *= 1.0 - w * (1.0 - AX_RAMP(1.5, 6.5, pp)) * (1.0 - smoothstep(-2.0 * soft, 0.0, t * AX_tan - tall)); }
     return;
   }
   float age = k.a / AX_dens, fresh = 1.0 - smoothstep(0.08, 0.25, age), dk = ${DEEP.toFixed(4)} * (1.0 - 0.8 * pow(age, 0.6)), rim = ${RIM} * dk;
@@ -149,10 +158,10 @@ void axLevel(float cells, vec2 off, float stones){
   float disc = bq * bq - pq + ${(RIM_AT * RIM_AT).toFixed(4)};
   if (disc > 0.0 && (q < 1.0 || bq < 0.0)) {
     float t = max((q < 1.0 ? sqrt(disc) : -sqrt(disc)) - bq, 0.0), soft = 0.012 + 0.05 * t + blur;
-    AX_lit *= 1.0 - w * edge * (1.0 - smoothstep(-2.0 * soft, 0.0, h + t * tn - rim));   // (at the rim itself, where the ray has no way to go, it is lit: the shadow begins beyond it, with no line drawn where it begins)
+    AX_lit *= 1.0 - w * (1.0 - smoothstep(-2.0 * soft, 0.0, h + t * tn - rim));   // (at the rim itself, where the ray has no way to go, it is lit: the shadow begins beyond it, with no line drawn where it begins)
   }
   // its tone: a young one's wall is pale, fresh-broken, and its apron bright; an old one's floor has filled with dark dust
-  AX_alb *= 1.0 + w * mix(mix(0.08 * fresh - 0.10 * (1.0 - fresh), 0.30 * fresh, in0), 0.50 * fresh * (1.0 - AX_RAMP(1.0, 2.3, q)) * edge, out1);
+  AX_alb *= 1.0 + w * mix(mix(0.08 * fresh - 0.10 * (1.0 - fresh), 0.30 * fresh, in0), 0.42 * fresh * (1.0 - smoothstep(1.0, 1.82, q)), out1);
 }
 // m: the place in its face's map, from the face's middle. px: how much of the map one pixel covers there. nb: the
 // ground's normal as its mesh has it; up: straight up; sun: the way to the sun. (u_R and u_face are the world's: its
@@ -163,6 +172,9 @@ void axBegin(vec2 m, float px, vec3 nb, vec3 up, vec3 sun){
   if (u_axWide.y <= 0.0) return;
   float ta = tan(m.x / u_R), tb = tan(m.y / u_R), l = sqrt(ta * ta + tb * tb + 1.0), dx = ta / l, dy = tb / l, sx = sqrt(1.0 - dx * dx);
   AX_M = mat2((1.0 + ta * ta) / l * sx, 0.0, -(1.0 + tb * tb) / l * dx * dy / sx, (1.0 + tb * tb) / (l * l) / sx);
+  // Perpendicular spacing between grid lines in ground units, found
+  // from the determinant divided by the length of the other basis vector.
+  AX_clear = vec2(AX_M[0].x * AX_M[1].y / length(AX_M[1]), AX_M[1].y);
   AX_t = m / u_axWide.x + 0.5; AX_px = px;
   AX_dens = texture2D(u_axAge, vec2((floor(AX_t.x * ${CHART}.0) + 0.5 + ${CHART}.0 * u_axFace.z) / ${6 * CHART}.0, (floor(AX_t.y * ${CHART}.0) + 0.5) / ${CHART}.0)).r;
   if (AX_dens <= 0.0) return;

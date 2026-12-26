@@ -84,7 +84,7 @@ const NEAR = [0.40, 0.70];          // nearer the camera than this a bird is not
 const SPAN = 0.056;                 // a bird's wings, tip to tip (the ship's are 0.2; a palm stands 0.3 to 0.5)
 const MOST = 120;                   // at most this many birds drawn
 const AHEAD = 1.4, SHY = 0.50, GIVE = 0.30;   // they veer from where the ship will be within this many seconds, if that is nearer than this, by at most this
-const BIRD_V = 21, VERT = 10;       // corners to a bird (seven flat faces); numbers to a corner: place, normal, colour and how much is there
+const BIRD_V = 29 * 3, VERT = 10;  // corners at closest approach; place, normal, colour and opacity
 const verts = new Float32Array((MOST * BIRD_V + 900) * VERT);   // (the birds; and after them what else is lit as they are: a volcano's plume)
 const FACE = [[1, 0, 0], [-1, 0, 0], [0, 1, 0], [0, -1, 0], [0, 0, 1], [0, 0, -1]];
 const cellDir = (f, s, t, out) => {                  // the place at (s, t) across face f, each -1..1
@@ -102,7 +102,10 @@ const cells = new Map();            // what each cell looked at holds: a flock's
 const tmp = [0, 0, 0], tmp2 = [0, 0, 0];
 // The flock that lives in a cell, if one does. A place is a coast if, of the ground close round it, some is land
 // and some is sea; a flock keeps to the sea's side of it.
+const warmCount = id => 7 + Math.floor(22 * hash(id, 43) * hash(id, 47));
 function homeOf(id){
+  const chance = hash(id, 31);
+  if (chance > 0.42) return null;                     // no flock here, regardless of the coast
   const i = id % CELLS, j = Math.floor(id / CELLS) % CELLS, f = Math.floor(id / (CELLS * CELLS));
   for (let go = 0; go < 2; go++) {
     const c = cellDir(f, ((i + 0.1 + 0.8 * hash(id, 11 + go)) / CELLS) * 2 - 1, ((j + 0.1 + 0.8 * hash(id, 23 + go)) / CELLS) * 2 - 1, [0, 0, 0]);
@@ -118,14 +121,14 @@ function homeOf(id){
     const cv = cover(c[0], c[1], c[2]);
     if (cv === 1 || Math.abs(c[1]) > 0.914) continue;   // ice; or beyond 66 degrees, where the land is under snow and the sea may be frozen
     const cold = cv === 2 || cv === 3 || Math.abs(c[1]) > 0.85;   // tundra, taiga, or beyond 58 degrees: few, and few to a flock
-    if (hash(id, 31) > (cold ? 0.20 : 0.42)) continue;
+    if (cold && chance > 0.20) continue;
     // toward the sea a little, so that the flock is over the shore and the water
     const sl = Math.hypot(sx, sy), off = sl > 1e-9 ? 0.30 / R / sl : 0;
     const d = [c[0] + (e[0] * sx + n[0] * sy) * off, c[1] + (e[1] * sx + n[1] * sy) * off, c[2] + (e[2] * sx + n[2] * sy) * off], dl = Math.hypot(d[0], d[1], d[2]);
     d[0] /= dl; d[1] /= dl; d[2] /= dl;
     if (cover(d[0], d[1], d[2]) === 1) continue;
     const wide = cold ? 0.26 + 0.14 * hash(id, 41) : 0.30 + 0.38 * hash(id, 41);
-    const count = cold ? 4 + Math.floor(5 * hash(id, 43)) : 7 + Math.floor(22 * hash(id, 43) * hash(id, 47));
+    const count = cold ? 4 + Math.floor(5 * hash(id, 43)) : warmCount(id);
     return { id, c: d, e, n, wide, count, cold, sea: Math.atan2(sy, sx), turn: hash(id, 53) < 0.5 ? -1 : 1, floor: null, birds: null, show: 0, far: 0, come: 1 };
   }
   return null;
@@ -147,11 +150,18 @@ function wake(fl){
   for (let k = 0; k < 12; k++) fl.floor[k] = Math.max(fl.floor[k], 0.5 * (fl.floor[(k + 11) % 12] + fl.floor[(k + 1) % 12]) - 0.02);   // (no bird is asked to climb a wall)
   const b = fl.birds = new Float32Array(fl.count * BN);
   for (let i = 0; i < fl.count; i++) {
-    const q = i * BN, h = k => hash(fl.id * 64 + i, k);
-    b[q] = fl.wide * (0.45 + 0.70 * h(1)); b[q + 1] = 6.2832 * h(2); b[q + 2] = 0.24 + 0.20 * h(3);
-    b[q + 3] = 0.30 * fl.wide * (h(4) - 0.5); b[q + 4] = 0.30 * fl.wide * (h(5) - 0.5);
-    b[q + 5] = 0.16 + 0.50 * h(6) * h(6) + 0.25 * (b[q] / fl.wide - 0.45);   // (the wider a bird's round, the higher it soars)
-    b[q + 6] = h(7); b[q + 7] = h(8); b[q + 8] = h(9); b[q + 9] = h(10);
+    // Groups of four ride the same updraft. Stagger their tracks and let a change
+    // from flapping to gliding travel back through the group. Each keeps its own beat.
+    const q = i * BN, h = k => hash(fl.id * 64 + i, k), group = i >> 2, slot = i & 3;
+    const g = k => hash(fl.id * 64 + group, 31 + k), radius = fl.wide * (0.57 + 0.49 * g(1));
+    const side = (slot & 1 ? -1 : 1) * slot;
+    b[q] = radius + 0.021 * side;
+    b[q + 1] = 6.2832 * g(2) - fl.turn * slot * (0.18 + 0.045 / radius);
+    b[q + 2] = (0.25 + 0.15 * g(3)) * b[q] / radius;
+    b[q + 3] = 0.24 * fl.wide * (g(4) - 0.5); b[q + 4] = 0.24 * fl.wide * (g(5) - 0.5);
+    b[q + 5] = 0.18 + 0.45 * g(6) * g(6) + 0.24 * (radius / fl.wide - 0.45) + 0.025 * side + 0.04 * h(6);
+    b[q + 6] = g(7) + 0.1 * h(7); b[q + 7] = g(8) - 0.03 * slot;
+    b[q + 8] = g(9) - 0.05 * slot; b[q + 9] = h(10);
   }
 }
 const live = [];                    // the flocks near enough to be seen
@@ -192,6 +202,8 @@ const dayAt = sy => sstep(-0.07, 0.01, sy);            // birds fly from first l
 
 function birds(o, dt){
   const e = o.eye, S = o.ship, V = o.vel, t = o.time, sp2 = V[0] * V[0] + V[1] * V[1] + V[2] * V[2];
+  const approach = 1 - Math.exp(-dt * 3.2), recover = 1 - Math.exp(-dt * 0.45);
+  const detail = sky && sky.quality && sky.quality.level === "performance" ? 2.1 : 3.8;
   let n = 0, near = 0, count = 0;
   // nearest flocks first, so that if there are more birds than can be drawn it is the far ones that are not
   for (const fl of live) { const c = fl.c; fl.d = Math.hypot(c[0] * R - e[0], c[1] * R - e[1], c[2] * R - e[2]); }
@@ -234,19 +246,20 @@ function birds(o, dt){
       }
       if (dt > 0) {
         // (in two steps, each a gentle following of the one before: so its way changes smoothly, with no start)
-        const m = Math.hypot(wx, wy, wz), had = Math.hypot(b[q + 13], b[q + 14], b[q + 15]), k1 = 1 - Math.exp(-dt * (m > had ? 3.2 : 0.45)), k2 = 1 - Math.exp(-dt * 3.2);
+        const m = wx * wx + wy * wy + wz * wz, had = b[q + 13] ** 2 + b[q + 14] ** 2 + b[q + 15] ** 2, k1 = m > had ? approach : recover, k2 = approach;
         b[q + 13] += (wx - b[q + 13]) * k1; b[q + 14] += (wy - b[q + 14]) * k1; b[q + 15] += (wz - b[q + 15]) * k1;
         const gx = (b[q + 13] - b[q + 10]) * k2, gy = (b[q + 14] - b[q + 11]) * k2, gz = (b[q + 15] - b[q + 12]) * k2;
         b[q + 10] += gx; b[q + 11] += gy; b[q + 12] += gz;
         ux += gx / dt; uy += gy / dt; uz += gz / dt;
       }
       x += b[q + 10]; y += b[q + 11]; z += b[q + 12];
-      const fear = Math.min(1, Math.hypot(b[q + 13], b[q + 14], b[q + 15]) / (0.6 * GIVE));
       // where that is, from the eye; and nothing more of a bird that is behind the camera or too near it
       const px = c[0] * (R + z) + E[0] * x + N[0] * y - e[0], py = c[1] * (R + z) + E[1] * x + N[1] * y - e[1], pz = c[2] * (R + z) + E[2] * x + N[2] * y - e[2];
-      const far = Math.hypot(px, py, pz);
+      if (px * o.fwd[0] + py * o.fwd[1] + pz * o.fwd[2] < -0.2) continue;
+      const far = Math.sqrt(px * px + py * py + pz * pz);
       const a = show * sstep(NEAR[0], NEAR[1], far);
-      if (a <= 0.003 || px * o.fwd[0] + py * o.fwd[1] + pz * o.fwd[2] < -0.2) continue;
+      if (a <= 0.003) continue;
+      const fear = Math.min(1, Math.sqrt(b[q + 13] ** 2 + b[q + 14] ** 2 + b[q + 15] ** 2) / (0.6 * GIVE));
       // its own axes: its nose along its way, level but for its climb; banked into its turn; its wings up and down as it flaps or glides
       const ul = Math.hypot(ux, uy) + 1e-6, climb = Math.max(-0.5, Math.min(0.5, uz / ul));
       const fx = ux / ul, fy = uy / ul, rx = fy, ry = -fx;                      // (its right, level)
@@ -254,29 +267,67 @@ function birds(o, dt){
       const cb = Math.cos(bank), sb = Math.sin(bank);
       // (flapping comes in spells, between glides; a bird giving way to the ship flaps the whole time)
       const spell = Math.max(sstep(0.35, 0.75, Math.sin(0.83 * t + 6.2832 * b[q + 8]) + 0.5 * Math.sin(0.31 * t + 9 * b[q + 9])), fear);
-      const beat = Math.sin((19 + 5 * b[q + 9]) * t + 6.2832 * b[q + 8]), lag = Math.sin((19 + 5 * b[q + 9]) * t + 6.2832 * b[q + 8] - 0.9);
-      const inner = 0.16 + spell * 0.62 * beat, outer = -0.10 + spell * 0.50 * lag;   // the wing's two halves, as angles above level
-      const size = SPAN * (1 + 0.10 * far);                                       // (a little larger far off, where it would be too small to draw steadily)
+      const phase = (19 + 5 * b[q + 9]) * t + 6.2832 * b[q + 8], beat = Math.sin(phase), lag = Math.sin(phase - 0.9);
+      const inner = 0.22 + spell * 0.64 * beat, outer = -0.36 + spell * 0.41 * lag;
+      const size = SPAN * (0.94 + 0.12 * b[q + 9]) * (1 + 0.10 * far);
       // in the flock's axes: nose F, right Rt, top Tp
       const F0 = fx, F1 = fy, F2 = climb, R0 = rx * cb, R1 = ry * cb, R2 = -sb, T0 = rx * sb - climb * fx * cb, T1 = ry * sb - climb * fy * cb, T2 = cb;
       const ci = Math.cos(inner), si = Math.sin(inner), co = Math.cos(inner + outer), so = Math.sin(inner + outer);
-      const pt = (f, rr, tt, out) => { const lx = F0 * f + R0 * rr + T0 * tt, ly = F1 * f + R1 * rr + T1 * tt, lz = F2 * f + R2 * rr + T2 * tt; out[0] = px + (E[0] * lx + N[0] * ly + c[0] * lz) * size; out[1] = py + (E[1] * lx + N[1] * ly + c[1] * lz) * size; out[2] = pz + (E[2] * lx + N[2] * ly + c[2] * lz) * size; };
-      const tp = [E[0] * T0 + N[0] * T1 + c[0] * T2, E[1] * T0 + N[1] * T1 + c[1] * T2, E[2] * T0 + N[2] * T1 + c[2] * T2];
+      // Rotate the three axes to the planet once for the whole bird.
+      const hx = E[0] * F0 + N[0] * F1 + c[0] * F2, hy = E[1] * F0 + N[1] * F1 + c[1] * F2, hz = E[2] * F0 + N[2] * F1 + c[2] * F2;
+      const dx = E[0] * R0 + N[0] * R1 + c[0] * R2, dy = E[1] * R0 + N[1] * R1 + c[1] * R2, dz = E[2] * R0 + N[2] * R1 + c[2] * R2;
+      const tx = E[0] * T0 + N[0] * T1 + c[0] * T2, ty = E[1] * T0 + N[1] * T1 + c[1] * T2, tz = E[2] * T0 + N[2] * T1 + c[2] * T2;
+      const pt = (f, rr, tt, out) => {
+        out[0] = px + (hx * f + dx * rr + tx * tt) * size;
+        out[1] = py + (hy * f + dy * rr + ty * tt) * size;
+        out[2] = pz + (hz * f + dz * rr + tz * tt) * size;
+      };
       const tri = (A, B, C, cr, cg, cb2) => {
         let nx = (B[1] - A[1]) * (C[2] - A[2]) - (B[2] - A[2]) * (C[1] - A[1]), ny = (B[2] - A[2]) * (C[0] - A[0]) - (B[0] - A[0]) * (C[2] - A[2]), nz = (B[0] - A[0]) * (C[1] - A[1]) - (B[1] - A[1]) * (C[0] - A[0]);
-        const nl = (nx * tp[0] + ny * tp[1] + nz * tp[2] < 0 ? -1 : 1) / (Math.hypot(nx, ny, nz) + 1e-12); nx *= nl; ny *= nl; nz *= nl;   // (its normal: out of its upper side)
-        for (const P of [A, B, C]) { verts[n] = P[0]; verts[n + 1] = P[1]; verts[n + 2] = P[2]; verts[n + 3] = nx; verts[n + 4] = ny; verts[n + 5] = nz; verts[n + 6] = cr; verts[n + 7] = cg; verts[n + 8] = cb2; verts[n + 9] = a; n += VERT; }
+        const nl = (nx * tx + ny * ty + nz * tz < 0 ? -1 : 1) / (Math.sqrt(nx * nx + ny * ny + nz * nz) + 1e-12); nx *= nl; ny *= nl; nz *= nl;
+        for (let j = 0; j < 3; j++) { const P = j === 0 ? A : j === 1 ? B : C; verts[n] = P[0]; verts[n + 1] = P[1]; verts[n + 2] = P[2]; verts[n + 3] = nx; verts[n + 4] = ny; verts[n + 5] = nz; verts[n + 6] = cr; verts[n + 7] = cg; verts[n + 8] = cb2; verts[n + 9] = a; n += VERT; }
       };
-      pt(0.27, 0, 0, P0); pt(-0.30, 0, 0.01, P1); pt(-0.02, -0.05, 0, P2); pt(-0.02, 0.05, 0, P3); pt(-0.03, 0, -0.075, P4);
-      tri(P0, P2, P3, 0.88, 0.88, 0.85); tri(P2, P1, P3, 0.74, 0.75, 0.76); tri(P0, P1, P4, 0.82, 0.82, 0.80);        // its body: head and breast, back and tail, and the keel of it
+      const close = far < detail, grey = 0.51 + 0.17 * b[q + 9];
+      pt(close ? 0.205 : 0.26, 0, 0.046, P0); pt(close ? -0.16 : -0.27, 0, 0, P1);
+      pt(0.012, -0.049, 0, P2); pt(0.012, 0.049, 0, P3); pt(0.067, 0, -0.054, P4);
+      if (close) {
+        // Breast, grey mantle, keel, head and a short amber bill.
+        pt(-0.021, 0, 0.039, P5);
+        tri(P0,P2,P5,0.95,0.96,0.94); tri(P0,P5,P3,0.95,0.96,0.94);
+        tri(P2,P5,P1,grey,grey+0.04,grey+0.11); tri(P5,P3,P1,grey,grey+0.04,grey+0.11);
+        tri(P0,P2,P4,0.95,0.95,0.91); tri(P0,P4,P3,0.95,0.95,0.91);
+        tri(P2,P1,P4,0.84,0.87,0.89); tri(P4,P1,P3,0.84,0.87,0.89);
+        pt(0.19,-0.024,0.004,P6); pt(0.19,0.024,0.004,P7); pt(0.28,0,0.011,P8);
+        tri(P6,P0,P4,0.98,0.97,0.92); tri(P4,P0,P7,0.98,0.97,0.92);
+        tri(P6,P0,P8,0.98,0.56,0.08); tri(P0,P7,P8,0.98,0.56,0.08);
+        const spread = 0.053 + 0.043 * spell;
+        pt(-0.245,-spread,-0.009,P5); pt(-0.245,spread,-0.009,P6); pt(-0.28,0,-0.018,P7);
+        pt(-0.095,-0.024,-0.002,P2); pt(-0.095,0.024,-0.002,P3);
+        tri(P2,P5,P7,0.81,0.85,0.87); tri(P2,P7,P3,0.89,0.92,0.94); tri(P3,P7,P6,0.81,0.85,0.87);
+      } else {
+        tri(P0,P2,P3,0.94,0.95,0.91); tri(P2,P1,P3,0.73,0.78,0.83); tri(P0,P1,P4,0.90,0.91,0.89);
+      }
+      // Swept tips flex behind the wrist. Fold back the outer primaries on the upstroke.
+      const wrist = 0.03 + 0.23 * ci, lift = 0.23 * si, sweep = 0.044 * spell * Math.max(0, beat - lag);
       for (let sg = -1; sg <= 1; sg += 2) {
-        pt(0.12, sg * 0.04, 0, P5); pt(-0.10, sg * 0.04, 0, P6); pt(0.085, sg * (0.04 + 0.24 * ci), 0.24 * si, P7); pt(-0.10, sg * (0.04 + 0.24 * ci + 0.24 * co), 0.24 * si + 0.24 * so, P8);
-        tri(P5, P6, P7, 0.66, 0.68, 0.71); tri(P7, P6, P8, 0.34, 0.35, 0.38);                                       // a wing: grey, darker to its tip
+        pt(0.091, sg * 0.026, 0.014, P5); pt(-0.106, sg * 0.02, 0.007, P6);
+        pt(0.104, sg * wrist, lift, P7); pt(-0.115 - sweep, sg * (wrist + 0.24 * co), lift + 0.24 * so, P8);
+        tri(P5,P6,P7,grey+0.08,grey+0.12,grey+0.18);
+        if (far > 5.5) { tri(P7,P6,P8,0.24,0.28,0.36); continue; }
+        pt(0.035 - sweep, sg * (wrist + 0.13 * co), lift + 0.13 * so, P1);
+        if (!close) { tri(P7,P6,P1,grey,grey+0.05,grey+0.13); tri(P1,P6,P8,0.18,0.22,0.29); continue; }
+        pt(-0.061, sg * wrist, lift - 0.012, P0);
+        pt(-0.104 - sweep, sg * (wrist + 0.10 * co), lift + 0.10 * so - 0.009, P2);
+        pt(-0.153 - sweep, sg * (wrist + 0.175 * co), lift + 0.175 * so - 0.009, P3);
+        pt(-0.114 - sweep, sg * (wrist + 0.17 * co), lift + 0.17 * so - 0.004, P4);
+        tri(P7,P6,P0,0.74,0.79,0.85); tri(P7,P0,P1,grey,grey+0.05,grey+0.13);
+        tri(P1,P0,P2,0.31,0.37,0.45); tri(P1,P2,P8,0.055,0.075,0.105);
+        tri(P2,P4,P8,0.075,0.095,0.13); tri(P2,P3,P4,0.13,0.16,0.21);
       }
       count++; if (far < 3) near = n;
     }
   }
-  nBirds = nLit = n / VERT; nNear = near / VERT;
+  nBirds = count; nLit = n / VERT; nNear = near / VERT;
   return n;
 }
 const P0 = [0, 0, 0], P1 = [0, 0, 0], P2 = [0, 0, 0], P3 = [0, 0, 0], P4 = [0, 0, 0], P5 = [0, 0, 0], P6 = [0, 0, 0], P7 = [0, 0, 0], P8 = [0, 0, 0];
@@ -292,6 +343,7 @@ const putHigh = (x, y, z, c, a) => { if (nHigh * LV + LV > highV.length) return;
 // A soft round light facing the eye, at a place given from the eye: brightest in its middle (a), gone at its edge (r). m: any way that is not the way to it.
 function disc(put, x, y, z, r, c, a, m, c2){
   const d = Math.hypot(x, y, z);
+  if (d < 1e-6) return;
   let rx = y * m[2] - z * m[1], ry = z * m[0] - x * m[2], rz = x * m[1] - y * m[0]; const rl = Math.hypot(rx, ry, rz) + 1e-9; rx /= rl; ry /= rl; rz /= rl;
   const ux = (ry * z - rz * y) / d, uy = (rz * x - rx * z) / d, uz = (rx * y - ry * x) / d, e = c2 || c;
   for (let j = 0; j < 8; j++) {
@@ -312,6 +364,7 @@ function through(p, e){
 // A small round light: eight corners round a middle.
 function disc8(put, x, y, z, r, c, a, m){
   const d = Math.hypot(x, y, z);
+  if (d < 1e-6) return;
   let rx = y * m[2] - z * m[1], ry = z * m[0] - x * m[2], rz = x * m[1] - y * m[0]; const rl = Math.hypot(rx, ry, rz) + 1e-9; rx /= rl; ry /= rl; rz /= rl;
   const ux = (ry * z - rz * y) / d, uy = (rz * x - rx * z) / d, uz = (rx * y - ry * x) / d;
   for (let j = 0; j < 8; j++) {
@@ -416,7 +469,18 @@ function strike(i, t, eye, far, bolts){
     }
     const k0 = 2 + Math.floor(3 * h(8)), fa = 6.2832 * h(9);
     for (let k = 0; k <= 4; k++) { const b = pts[k0], u = k / 4, out = 0.9 * u, dn = 1.5 * u; fork.push([b[0] + (e[0] * Math.cos(fa) + nn[0] * Math.sin(fa)) * out + (e[0] * (h(140 + k) - 0.5) + nn[0] * (h(150 + k) - 0.5)) * 0.25 * (k ? 1 : 0) - m[0] * dn, b[1] + (e[1] * Math.cos(fa) + nn[1] * Math.sin(fa)) * out + (e[1] * (h(140 + k) - 0.5) + nn[1] * (h(150 + k) - 0.5)) * 0.25 * (k ? 1 : 0) - m[1] * dn, b[2] + (e[2] * Math.cos(fa) + nn[2] * Math.sin(fa)) * out + (e[2] * (h(140 + k) - 0.5) + nn[2] * (h(150 + k) - 0.5)) * 0.25 * (k ? 1 : 0) - m[2] * dn]); }
-    fl.bolt = [pts, fork];
+    // A second scale of smaller bends breaks up the long straight sections.
+    // Sample it once so the whole bolt holds still as its light fades.
+    const bends = (line, seed, width) => {
+      const out = [line[0]];
+      for (let j = 1; j < line.length; j++) {
+        const a = line[j - 1], b = line[j], f = 0.33 + 0.34 * h(seed + j);
+        const dx = width * (h(seed + 10 + j) - 0.5), dy = width * (h(seed + 20 + j) - 0.5);
+        out.push([0, 1, 2].map(k => a[k] + (b[k] - a[k]) * f + e[k] * dx + nn[k] * dy), b);
+      }
+      return out;
+    };
+    fl.bolt = [bends(pts, 180, 0.23), bends(fork, 210, 0.14)];
     }
   }
   return fl;
@@ -522,13 +586,18 @@ function lightUp(o){
     if (fl.bolt && kb > 0.01) for (const line of fl.bolt) for (let j = 0; j + 1 < line.length; j++) {
       const a = line[j], b = line[j + 1], ax = a[0] - e[0], ay = a[1] - e[1], az = a[2] - e[2], bx = b[0] - e[0], by = b[1] - e[1], bz = b[2] - e[2];
       const sx = (by - ay) * az - (bz - az) * ay, sy = (bz - az) * ax - (bx - ax) * az, sz = (bx - ax) * ay - (by - ay) * ax, sl = Math.hypot(sx, sy, sz) + 1e-9, d = Math.hypot(ax, ay, az);
-      const thin = line === fl.bolt[1] ? 0.6 : 1, close = sstep(1.2, 3.0, Math.min(d, Math.hypot(bx, by, bz)));   // (and should the camera come up to one while it lasts, it is let go)
+      const fork = line !== fl.bolt[0], close = sstep(1.2, 3.0, Math.min(d, Math.hypot(bx, by, bz)));
       if (close <= 0) continue;
+      const u = j / (line.length - 1), v = (j + 1) / (line.length - 1);
+      const from = fork ? 0.66 - 0.55 * u : 1, to = fork ? 0.66 - 0.55 * v : 1;
       for (let pass = 0; pass < 2; pass++) {
-        const w = (pass ? Math.max(0.028, 0.0020 * d) : Math.max(0.10, 0.0065 * d)) * thin, al = (pass ? 0.95 : 0.30) * kb * close, ox = sx / sl * w, oy = sy / sl * w, oz = sz / sl * w;
+        const w = (pass ? Math.max(0.018, 0.0015 * d) : Math.max(0.10, 0.0065 * d)) / sl;
+        const al = (pass ? 0.95 : 0.30) * kb * close, core = pass ? WHITE : BLUE;
+        const aa = fork ? al * (1 - u) : al, ab = fork ? al * (1 - v) : al;
         for (let sg = -1; sg <= 1; sg += 2) {
-          putLow(ax, ay, az, WHITE, al); putLow(ax + sg * ox, ay + sg * oy, az + sg * oz, BLUE, 0); putLow(bx + sg * ox, by + sg * oy, bz + sg * oz, BLUE, 0);
-          putLow(ax, ay, az, WHITE, al); putLow(bx + sg * ox, by + sg * oy, bz + sg * oz, BLUE, 0); putLow(bx, by, bz, WHITE, al);
+          const p = sg * w * from, q = sg * w * to;
+          putLow(ax, ay, az, core, aa); putLow(ax + sx * p, ay + sy * p, az + sz * p, BLUE, 0); putLow(bx + sx * q, by + sy * q, bz + sz * q, BLUE, 0);
+          putLow(ax, ay, az, core, aa); putLow(bx + sx * q, by + sy * q, bz + sz * q, BLUE, 0); putLow(bx, by, bz, core, ab);
         }
       }
     }
@@ -614,7 +683,9 @@ function findVolcanoes(){
   });
 }
 const vp = [0, 0, 0], vw = [0, 0, 0];
-const PC = new Float32Array(11 * 3), PR = new Float32Array(11 * 6 * 3), PA = new Float32Array(11), PG = new Float32Array(11);   // the plume: its middle line, its rings' corners, and how much and how pale each ring is
+const PK = 12, PS = 8, plumeSize = (PK + 1) * PS;
+const PC = new Float32Array((PK + 1) * 3), PR = new Float32Array(plumeSize * 3), PN = new Float32Array(plumeSize * 3);
+const PA = new Float32Array(plumeSize), PG = new Float32Array(plumeSize), spark = [1, 0, 0];
 function volcano(o){
   if (!volcanoes) { if (!volcAsked) { volcAsked = true; setTimeout(findVolcanoes, 0); } return; }
   const e = o.eye, t = o.time, sun = o.sun, re = Math.hypot(e[0], e[1], e[2]);
@@ -643,12 +714,15 @@ function volcano(o){
     const near = (1 - sstep(0.6 * VOLC_SEEN, VOLC_SEEN, d)) * calm;
     windOver(m, vw);
     const blow = 0.35 + 0.65 * windOver.speed;
-    // its plume: one flat-faced column of steam from the summit, rising, bending onto the wind, widening and thinning away; swellings travel up it as it goes
+    // Steam rolls up from the vent and bends downwind. Density, tint and radius
+    // share the same moving eddies so dark ash travels with each billow.
     const al = 1.0 * near * (0.30 + 0.70 * day);
     if (al > 0.01) {
-      const ph = 2.3 * v.i, PK = 10, PS = 6;
+      const ph = 2.3 * v.i;
       for (let k = 0; k <= PK; k++) {
-        const sk = k / PK, rise = 0.04 + 1.15 * (1 - Math.exp(-2.2 * sk)), dr = 2.3 * blow * Math.pow(sk, 1.5), sway = 0.07 * sk * Math.sin(3.1 * sk - 0.23 * t + ph);
+        const sk = k / PK, wave = 10 * sk - 0.9 * t + ph;
+        const rise = 0.025 + 1.15 * (1 - Math.exp(-2.2 * sk)) + 0.047 * sk * Math.sin(wave);
+        const dr = 2.3 * blow * Math.pow(sk, 1.5), sway = sk * (0.083 * Math.sin(3.1 * sk - 0.23 * t + ph) + 0.039 * Math.cos(wave));
         const q = k * 3; PC[q] = m[0] * (r + rise) + vw[0] * dr + v.e[0] * sway - e[0]; PC[q + 1] = m[1] * (r + rise) + vw[1] * dr + v.e[1] * sway - e[1]; PC[q + 2] = m[2] * (r + rise) + vw[2] * dr + v.e[2] * sway - e[2];
       }
       for (let k = 0; k <= PK; k++) {
@@ -657,15 +731,22 @@ function volcano(o){
         let tx = PC[q1] - PC[q0], ty = PC[q1 + 1] - PC[q0 + 1], tz = PC[q1 + 2] - PC[q0 + 2]; const tl = Math.hypot(tx, ty, tz); tx /= tl; ty /= tl; tz /= tl;
         let ax = ty * v.n[2] - tz * v.n[1], ay = tz * v.n[0] - tx * v.n[2], az = tx * v.n[1] - ty * v.n[0]; const aL = Math.hypot(ax, ay, az) + 1e-9; ax /= aL; ay /= aL; az /= aL;
         const bx = ty * az - tz * ay, by = tz * ax - tx * az, bz = tx * ay - ty * ax, r0 = 0.024 + 0.17 * Math.pow(sk, 0.85);
+        const fade = al * sstep(0, 0.07, sk) * (1 - sstep(0.40, 1, sk));
+        const roll = 10 * sk - 0.9 * t + ph;
         for (let j = 0; j < PS; j++) {
-          const th = j * 1.0471976 + 1.1 * sk, rr = r0 * (1 + 0.24 * Math.sin(8.5 * sk - 0.9 * t + 1.7 * j + ph)), cj = Math.cos(th) * rr, sj = Math.sin(th) * rr, o = (k * PS + j) * 3;
-          PR[o] = PC[q] + ax * cj + bx * sj; PR[o + 1] = PC[q + 1] + ay * cj + by * sj; PR[o + 2] = PC[q + 2] + az * cj + bz * sj;
+          const th = j * 2 * Math.PI / PS + 1.1 * sk, cj = Math.cos(th), sj = Math.sin(th), i = k * PS + j, o = i * 3;
+          const eddy = 0.52 * Math.sin(roll + 2 * th) + 0.30 * Math.cos(roll * 1.8 - 3 * th) + 0.18 * Math.sin(roll);
+          const rr = r0 * (1 + 0.32 * eddy);
+          PN[o] = ax * cj + bx * sj; PN[o + 1] = ay * cj + by * sj; PN[o + 2] = az * cj + bz * sj;
+          PR[o] = PC[q] + PN[o] * rr; PR[o + 1] = PC[q + 1] + PN[o + 1] * rr; PR[o + 2] = PC[q + 2] + PN[o + 2] * rr;
+          const face = -(PN[o] * PR[o] + PN[o + 1] * PR[o + 1] + PN[o + 2] * PR[o + 2]) / (Math.hypot(PR[o], PR[o + 1], PR[o + 2]) + 1e-9);
+          PA[i] = fade * (0.78 + 0.21 * eddy) * sstep(-0.07, 0.82, face);
+          PG[i] = 0.60 + 0.30 * sk - 0.085 * eddy;
         }
-        PA[k] = al * sstep(0, 0.06, sk) * (1 - sstep(0.5, 1, sk)); PG[k] = 0.74 + 0.20 * sk;
       }
       for (let k = 0; k < PK; k++) for (let j = 0; j < PS; j++) {
         const j1 = (j + 1) % PS, a0 = (k * PS + j) * 3, a1 = (k * PS + j1) * 3, b0 = ((k + 1) * PS + j) * 3, b1 = ((k + 1) * PS + j1) * 3;
-        lump(a0, a1, b1, k, k, k + 1); lump(a0, b1, b0, k, k + 1, k + 1);
+        lump(a0, a1, b1); lump(a0, b1, b0);
       }
     }
     // a spatter: now and then a handful of glowing bits thrown up from the summit, slowly, falling back and cooling
@@ -677,27 +758,25 @@ function volcano(o){
         const az = 6.2832 * h1, out = (0.05 + 0.10 * h2) * age, up = (0.26 + 0.16 * h3) * age - 0.13 * age * age;
         if (up < -0.03) continue;
         const cool = 1 - age / life, a = Math.min(1, age / 0.15) * cool * (0.25 + 0.75 * night) * air * calm * (1 - sstep(14, 22, d));
+        spark[1] = RED[1] + (HOT[1] - RED[1]) * cool; spark[2] = RED[2] + (HOT[2] - RED[2]) * cool * cool;
         disc8(putLow, x + m[0] * up + (v.e[0] * Math.cos(az) + v.n[0] * Math.sin(az)) * out, y + m[1] * up + (v.e[1] * Math.cos(az) + v.n[1] * Math.sin(az)) * out, z + m[2] * up + (v.e[2] * Math.cos(az) + v.n[2] * Math.sin(az)) * out,
-          Math.max(0.012 + 0.008 * h2, 0.0011 * d), cool > 0.5 ? HOT : EMBER, 0.9 * a, m);
+          Math.max(0.012 + 0.008 * h2, 0.0011 * d), spark, 0.9 * a, m);
       }
     }
   }
 }
-// One flat face of the plume's column (three of its rings' corners, and which ring each is of), if it is turned to the eye: into the lit corners, after the birds.
-function lump(A, B, C, ka, kb, kc){
-  if (nLit * VERT + 3 * VERT > verts.length) return;
-  const ax = PR[A], ay = PR[A + 1], az = PR[A + 2], bx = PR[B], by = PR[B + 1], bz = PR[B + 2], cx = PR[C], cy = PR[C + 1], cz = PR[C + 2];
-  let nx = (by - ay) * (cz - az) - (bz - az) * (cy - ay), ny = (bz - az) * (cx - ax) - (bx - ax) * (cz - az), nz = (bx - ax) * (cy - ay) - (by - ay) * (cx - ax);
-  const mx = (ax + bx + cx) / 3, my = (ay + by + cy) / 3, mz = (az + bz + cz) / 3, q = Math.min(ka, kb, kc) * 3;
-  const nl = (nx * (mx - PC[q]) + ny * (my - PC[q + 1]) + nz * (mz - PC[q + 2]) < 0 ? -1 : 1) / (Math.hypot(nx, ny, nz) + 1e-12); nx *= nl; ny *= nl; nz *= nl;   // (out of the column)
-  const facing = -(nx * mx + ny * my + nz * mz) / (Math.hypot(mx, my, mz) + 1e-9);
-  if (facing <= 0) return;                             // turned from the eye
-  const thick = 0.30 + 0.70 * facing;   // (steam is thin at the column's edge and thick through its middle: a face seen slantwise is the fainter)
-  let n = nLit * VERT;
-  verts[n] = ax; verts[n + 1] = ay; verts[n + 2] = az; verts[n + 3] = nx; verts[n + 4] = ny; verts[n + 5] = nz; verts[n + 6] = PG[ka]; verts[n + 7] = PG[ka] * 0.98; verts[n + 8] = PG[ka] * 0.96; verts[n + 9] = PA[ka] * thick; n += VERT;
-  verts[n] = bx; verts[n + 1] = by; verts[n + 2] = bz; verts[n + 3] = nx; verts[n + 4] = ny; verts[n + 5] = nz; verts[n + 6] = PG[kb]; verts[n + 7] = PG[kb] * 0.98; verts[n + 8] = PG[kb] * 0.96; verts[n + 9] = PA[kb] * thick; n += VERT;
-  verts[n] = cx; verts[n + 1] = cy; verts[n + 2] = cz; verts[n + 3] = nx; verts[n + 4] = ny; verts[n + 5] = nz; verts[n + 6] = PG[kc]; verts[n + 7] = PG[kc] * 0.98; verts[n + 8] = PG[kc] * 0.96; verts[n + 9] = PA[kc] * thick;
-  nLit += 3;
+// Smooth the plume's lighting across rings. A triangle with no visible steam is
+// omitted before upload. The same buffer and draw call also carry the birds.
+function lump(A, B, C){
+  if (nLit * VERT + 3 * VERT > verts.length || !(PA[A / 3] + PA[B / 3] + PA[C / 3] > 0.002)) return;
+  for (let j = 0; j < 3; j++) {
+    const q = j === 0 ? A : j === 1 ? B : C, i = q / 3, grey = PG[i], n = nLit++ * VERT;
+    const heat = 1 - sstep(0, 0.42, Math.floor(i / PS) / PK);
+    verts[n] = PR[q]; verts[n + 1] = PR[q + 1]; verts[n + 2] = PR[q + 2];
+    verts[n + 3] = PN[q]; verts[n + 4] = PN[q + 1]; verts[n + 5] = PN[q + 2];
+    verts[n + 6] = grey + 0.19 * heat; verts[n + 7] = grey; verts[n + 8] = grey + 0.036 - 0.19 * heat;
+    verts[n + 9] = PA[i];
+  }
 }
 
 // ── Drifting snow and dust ───────────────────────────────────────────────────
@@ -870,7 +949,9 @@ varying vec4 v_c;
   ${/float\s+sunLeft\s*\(\s*vec3/.test(glsl) ? "ECL = sunLeft(W);" : ""}
   daylight(up);
   vec3 light = AMBC * (0.75 + 0.25 * dot(n, up)) + SUNC * (0.22 + 0.9 * max(dot(n, LDIR), 0.0));
-  v_c = vec4(haze(show(mix(a_c.rgb, vec3(0.86, 0.86, 0.84), 0.75 * under) * light), W, a_p), a_c.a);
+  // Pale underwings keep the dark primary feathers and the warm bill distinct.
+  float pale = 0.75 * under * smoothstep(0.12, 0.56, a_c.b);
+  v_c = vec4(haze(show(mix(a_c.rgb, vec3(0.90, 0.91, 0.89), pale) * light), W, a_p), a_c.a);
   gl_Position = project(a_p * u_cam);
 }`;
 const FS = `precision mediump float; varying vec4 v_c; void main(){ gl_FragColor = v_c; }`;
@@ -987,7 +1068,16 @@ function start(name, sun, which){
   if (name === "coast" || name === "birds") {
     // the largest flock of the warm coasts, in the afternoon; come at it along the shore from 6 units off, low, to pass through its seaward edge
     let best = null, score = -9;
-    for (const fl of all()) { const sc = fl.cold ? -1 : fl.count - 40 * Math.abs(Math.abs(fl.c[1]) - 0.42); if (sc > score) { score = sc; best = fl; } }
+    // The warm flock's count is an upper bound on the score. Skip the coastal height
+    // survey for every cell that cannot beat the incumbent, preserving the original tie order.
+    for (let id = 0; id < 6 * CELLS * CELLS; id++) {
+      if (warmCount(id) <= score) continue;
+      let fl = cells.get(id);
+      if (fl === undefined || fl === 0) { fl = homeOf(id); cells.set(id, fl); }
+      if (!fl) continue;
+      const sc = fl.cold ? -1 : fl.count - 40 * Math.abs(Math.abs(fl.c[1]) - 0.42);
+      if (sc > score) { score = sc; best = fl; }
+    }
     if (!best) return null;
     const a = best.sea + 1.5708, h = [0, 1, 2].map(i => best.e[i] * Math.cos(a) + best.n[i] * Math.sin(a)), k = [0, 1, 2].map(i => best.e[i] * Math.cos(best.sea) + best.n[i] * Math.sin(best.sea));
     const c = [0, 1, 2].map(i => best.c[i] + k[i] * 0.5 * best.wide / R);
@@ -1043,7 +1133,7 @@ function start(name, sun, which){
 }
 
 // (what is said of it, and what is handed out, for tests and the curious)
-const tell = [() => ({ flocks: live.length, shown: live.filter(f => f.show > 0.003).length, birds: nBirds / BIRD_V, cells: cells.size, calm, lit: nLit })];
+const tell = [() => ({ flocks: live.length, shown: live.filter(f => f.show > 0.003).length, birds: nBirds, cells: cells.size, calm, lit: nLit })];
 const kept = { verts: () => [verts, nLit, VERT] };
 const api = { init, step, draw, start, on: ON, state: () => Object.assign({}, ...tell.map(f => f())), bufs: () => { const o = {}; for (const k in kept) o[k] = kept[k](); return o; },
   flocks: () => live, all, homeOf, cellOf, cellDir, CELLS, calm: v => { calm = v; wait = 0; } };

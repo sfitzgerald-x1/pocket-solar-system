@@ -633,7 +633,10 @@ const SKY = {
   cldDotCurve: 0.70, cldDotSoft: 0.160, cldDotJitter: 0.065, cldDotThresh: 0.025,
 };
 
-const gl = cv.getContext("webgl", { antialias: true, alpha: false });
+const renderer = cv.hasAttribute("data-ship") && window.flightRenderer;
+const quality = renderer ? renderer.quality : null;
+// A multisampled default framebuffer would also multisample the final full-screen copy.
+const gl = cv.getContext("webgl", { antialias: !quality || quality.level === "performance", alpha: false });
 if (!gl) {
   // Homepage: the sky IS the page. Elsewhere: drop the canvas, keep the page.
   if (ANCHOR === "bottom") document.body.innerHTML = "<p style='color:#fff;padding:20px'>WebGL not available</p>";
@@ -783,7 +786,7 @@ function pictureFaces(from, to){
   gl.bindFramebuffer(gl.FRAMEBUFFER, picFbo);
   for (let i = from; i < to; i++) { gl.viewport(i * PIC_M, 0, PIC_M, PIC_M); gl.drawArrays(gl.TRIANGLES, 0, 3); }
 }
-function weatherDone(){ gl.bindFramebuffer(gl.FRAMEBUFFER, null); gl.viewport(0, 0, cv.width, cv.height); gl.uniform1f(U.pass, 0.0); }
+function weatherDone(){ gl.bindFramebuffer(gl.FRAMEBUFFER, sky.framebuffer); gl.viewport(0, 0, cv.width, cv.height); gl.uniform1f(U.pass, 0.0); }
 function makeWeather(){
   if (!wxTex) {
     wxTex = gl.createTexture(); wxFbo = gl.createFramebuffer(); picTex = gl.createTexture(); picFbo = gl.createFramebuffer();
@@ -835,23 +838,24 @@ const cldKnobs = [
 let dotStep = -1, dotMelt = 0, dotWas = 0, dotRate = 0;   // the clouds' dots from high up: how many steps finer than on the ground they are drawn (-1: not yet settled), how far through a melt they are (0 to 1; melted at a half), and the height's passage through the steps (where it was, and how fast): see dots
 let dotScale = 1;                                   // the clouds' dots in a short window (a phone held sideways): see resize() and dots
 let horizonPx = 0;                                  // horizon's distance from the page top, CSS px
-const view = { cy: 0.5, visH: 1 };                  // the window's centre and height within the frame
+const view = { cy: 0.5, visW: 1, visH: 1 };         // the window's centre and extent within the frame
 function resize(){
-  const W = innerWidth, H = innerHeight;
+  const W = Math.max(1, innerWidth), H = Math.max(1, innerHeight);
   const pos = ANCHOR === "top" ? "absolute" : "fixed";
   const pinEdge = () => {
     if (ANCHOR === "top") { cv.style.top = "0"; cv.style.bottom = ""; }
     else { cv.style.top = ""; cv.style.bottom = "0"; }
   };
-  let cssH = H;
-  if (W <= 640 || (Math.min(W, H) <= 640 && window.matchMedia && matchMedia("(pointer: coarse)").matches)) {   // (a narrow window, or a phone held sideways)
+  let cssW = W, cssH = H;
+  if (!renderer && (W <= 640 || (Math.min(W, H) <= 640 && window.matchMedia && matchMedia("(pointer: coarse)").matches))) {   // (a narrow window, or a phone held sideways)
     // MOBILE: render 1:1 at device pixels. Cover-cropping the locked 4K buffer
     // makes the compositor rescale the halftone lattice at a fractional ratio,
     // which moirés into diagonal line artifacts on phone screens. Native-res
     // rendering removes the resample entirely (and cuts fill-rate ~7x).
     const dpr = Math.min(window.devicePixelRatio || 1, 2);
-    cv.width  = Math.floor(W * dpr);
-    cv.height = Math.floor(H * dpr);
+    const w = Math.floor(W * dpr), h = Math.floor(H * dpr);
+    if (w !== cv.width) cv.width = w;
+    if (h !== cv.height) cv.height = h;
     cv.style.position = pos;
     cv.style.left = "0"; pinEdge();
     cv.style.transform = "";
@@ -862,9 +866,10 @@ function resize(){
     // for 3.9) and four times as many: so there they are counted fewer, to keep a cell at about 2.9 CSS pixels.
     dotScale = Math.min(1, H / 600);
   } else {
-    dotScale = 1;
-    const [lw, lh] = SKY.res;
-    cv.width = lw; cv.height = lh;
+    const [lw, lh, scale = 1] = renderer ? renderer.size(W, H, SKY.res) : SKY.res;
+    dotScale = scale;
+    if (lw !== cv.width) cv.width = lw;
+    if (lh !== cv.height) cv.height = lh;
     const s = Math.max(W / lw, H / lh);   // cover, preserve AR (crop overflow)
     // Horizontal overflow is center-cropped. Vertical overflow comes off the
     // edge opposite the anchor: never the sun on the homepage (horizon on the
@@ -872,11 +877,13 @@ function resize(){
     cv.style.position = pos;
     cv.style.left = "50%"; pinEdge();
     cv.style.transform = "translateX(-50%)";
-    cv.style.width  = Math.round(lw * s) + "px";
+    cssW = Math.round(lw * s);
+    cv.style.width = cssW + "px";
     cssH = Math.round(lh * s);
     cv.style.height = cssH + "px";
   }
   gl.viewport(0, 0, cv.width, cv.height);
+  view.visW = Math.min(1, W / cssW);
   view.visH = Math.min(1, H / cssH);
   view.cy = ANCHOR === "top" ? view.visH / 2 : 1 - view.visH / 2;
   // Publish where the horizon lands so pages can lay content out beneath it.
@@ -1062,7 +1069,8 @@ function skyTones(elev){
     haze: tone([[0.060, 0.330, 0.86], [0.112, 0.560, 0.28], [0.245, 0.820, 0.09]], 0.7), zenith: tone([[0.026, 0.060, 0.28], [0.046, 0.160, 0.14], [0.115, 0.420, 0.13]], 0.40) };
 }
 const sky = window.sky = {
-  gl, cv, view, pilot: null,
+  gl, cv, view, pilot: null, quality, framebuffer: null, jitter: null,
+  materials: !!quality && quality.level !== "performance",
   horizonDip: 0,                                     // flying: how far under the level the horizon the sun sets behind lies, from the camera (radians; see sunwardDip). 0 until the first flying frame, and out of the air
   layer: { base: FLY.cldBase, top: FLY.cldBase + 1.3, peak: FLY.cldBase + PEAK, high: FLY.cldBase + HIGH },   // flying: the cloud base, the middle of the deck's tops, how high the tallest cloud stands, and where the thin high layer lies
   density: cloudDensity,
@@ -1081,6 +1089,8 @@ const sky = window.sky = {
   usingFlight: () => !!sky.flight && progOf === sky.flight,   // whether that is the sky being drawn
   ...skyTones(Math.sin((SKY.tod * 24 - 6) / 12 * Math.PI)),   // haze, zenith, twi, sunUp, night: the sky's colours now
 };
+
+const post = renderer && renderer.create(sky, buf);
 
 // ── Cloud buffer ────────────────────────────────────────────────────────────
 // Every pixel of a halftone dot shows the same cloud, so the clouds are marched
@@ -1114,12 +1124,37 @@ function fillCloudBuffer(CLD_S, dots, part){         // (part: flying, which of 
   gl.uniform1f(U.pass, 3.0);
   gl.drawArrays(gl.TRIANGLES, 0, 3);
   gl.uniform1f(U.pass, 0.0);
-  gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+  gl.bindFramebuffer(gl.FRAMEBUFFER, sky.framebuffer);
   gl.viewport(0, 0, cv.width, cv.height);
   gl.bindTexture(gl.TEXTURE_2D, cldTex);
 }
 
-let last = null, frameNo = 0;
+function drawClouds(cam, samples, dots){
+  gl.disable(gl.BLEND); gl.disable(gl.DEPTH_TEST);
+  fillCloudBuffer(samples, dots, 2);
+  gl.uniform1f(U.pass, 2.0);
+  gl.enable(gl.BLEND); gl.blendFuncSeparate(gl.ONE, gl.ONE_MINUS_SRC_ALPHA, gl.ZERO, gl.ONE);   // (premultiplied: so that a light in the sky beyond the cloud can be let through it evenly: see the end of the flight sky's main)
+  // The clouds go over the world untested: every world that can stand before them is drawn after them. All but the
+  // sun, which goes in with the worlds beyond: seen from the far side of it, its body is before the planet and hides
+  // it, and must hide its clouds too. So where the whole of the planet's air stands before the eye (seen from out in
+  // space), the clouds are tested against the depths the worlds have drawn, at the depth of the nearest of that air,
+  // and write none: what is nearer than all of the cloud hides it, and nothing else is any different. They pass at
+  // an equal depth too: from far off a depth buffer of 16 bits cannot tell the nearest of the air from the planet's
+  // own surface behind it, and the planet must not hide its own clouds (so LEQUAL, and a hair nearer than reckoned,
+  // for the last digit of the arithmetic). The sun, where it hides them, is whole steps of the buffer nearer.
+  let hid = false;
+  if (sky.pilot.cam) {                             // (the pilot's depth planes: without them, the pass as it was)
+    const c = sky.pilot.cam(), n = c.near, f = c.far;
+    const near = -(sky.radius + cam.alt - sky.sea) * cam.m[7] - (sky.radius - sky.sea + sky.layer.peak + 13), z = (f + n) / (f - n) - 2 * f * n / ((f - n) * near) - 1e-6;
+    if (near > 1 && z > -1 && z < 1) { hid = true; gl.enable(gl.DEPTH_TEST); gl.depthFunc(gl.LEQUAL); gl.depthMask(false); gl.uniform1f(U.z, z); }
+  }
+  gl.drawArrays(gl.TRIANGLES, 0, 3);
+  if (hid) { gl.uniform1f(U.z, 0); gl.depthMask(true); gl.depthFunc(gl.LESS); gl.disable(gl.DEPTH_TEST); }   // (LESS: the depth test the worlds are drawn with)
+  gl.disable(gl.BLEND);
+  gl.uniform1f(U.pass, 0.0);
+}
+
+let last = null;
 // A steady pace on a fast screen under a finger, once it is wanted. A phone's screen may refresh 120 times a second,
 // and its browser then asks for a frame every 8.3 ms. A phone that keeps that up is left to: every refresh is drawn.
 // One that cannot does not look slow: a frame that takes longer than a refresh and less than two is late every other
@@ -1170,7 +1205,6 @@ function frame(ts){
   if (every && last !== null && ts - last < 1.5 * every) { requestAnimationFrame(frame); return; }   // (the refresh between two drawn frames: nothing is done in it, and the frame's clock does not move)
   if (last === null) last = ts;
   const dt = Math.max(0.001, ts - last) / 1000; last = ts;
-  frameNo++;
   // A raised-horizon sky scrolls away with the page: stop drawing once it is
   // out of view (time pauses too, so it resumes where it left off).
   if (ANCHOR === "top" && scrollY > horizonPx) { requestAnimationFrame(frame); return; }
@@ -1182,6 +1216,10 @@ function frame(ts){
     if (want === FRAG && awaitsPilot && !prog && ts - began < 2500) { requestAnimationFrame(frame); return; }
     useSky(want);
   }
+  if (renderer && sky.pilot) {
+    if (!sky.pilot.loading() && !sky.pilot.placing()) renderer.adapt(dt);
+    if (post) post.begin();
+  }
   // The sky's own program and its one triangle, whatever was left in use since the last frame. Every draw of the
   // pilot's inside a frame is followed by this (see mine, below); a program that is made or used between two frames
   // is not, and without this the settings below would all be refused and the sky drawn with another's program.
@@ -1189,23 +1227,21 @@ function frame(ts){
   clock += dt * SKY.spd;
   gl.uniform1f(U.time, clock);
   gl.uniform2f(U.res, cv.width, cv.height);
-  gl.uniform1f(U.tod, SKY.tod);
+  if (U.tod) gl.uniform1f(U.tod, SKY.tod);
   gl.uniform1f(U.horizon, HORIZON);
   gl.uniform1f(U.sun, 1.0);
-  // On narrow/portrait windows the cover-crop hides the outer sky, which can
-  // push sunrise/sunset outside the visible slice. Cap the sun-path X
-  // semi-axis so the whole arc stays inside what's actually on screen.
-  const winAsp = innerWidth / Math.max(1, innerHeight);
   const renderAsp = cv.width / Math.max(1, cv.height);
-  const visFrac = Math.min(1, winAsp / renderAsp);   // fraction of render width visible
-  gl.uniform1f(U.ellX, Math.min(SKY.ellX, renderAsp * 0.5 * visFrac * 0.85));
-  gl.uniform1f(U.ellY, SKY.ellY);
+  if (!sky.pilot) {
+    const winAsp = innerWidth / Math.max(1, innerHeight);
+    const ellX = Math.min(SKY.ellX, 0.425 * Math.min(renderAsp, winAsp));
+    gl.uniform1f(U.ellX, ellX);
+    gl.uniform1f(U.ellY, SKY.ellY);
+    sky.sunAz = ellX * Math.cos(Math.PI * (1 - (SKY.tod * 24 - 6) / 12));
+  }
   gl.uniform1f(U.cldOn, SKY.cldOn ? 1.0 : 0.0);
-  cldKnobs.forEach(id => gl.uniform1f(U[id], flyKnob(id)));
-  const ellX = Math.min(SKY.ellX, renderAsp * 0.5 * visFrac * 0.85);
-  sky.sunAz = ellX * Math.cos(Math.PI * (1 - (SKY.tod * 24 - 6) / 12));
+  for (const id of cldKnobs) if (U[id]) gl.uniform1f(U[id], flyKnob(id));
   const cam = sky.pilot ? sky.pilot.step(Math.min(dt, 0.05)) : null;
-  gl.uniform1f(U.fly, cam ? 1.0 : 0.0);
+  if (U.fly) gl.uniform1f(U.fly, cam ? 1.0 : 0.0);
   if (!cam) gl.uniform1f(U.wisp, 1);
   let dots = SKY.cldDot * dotScale;
   if (cam) {
@@ -1283,7 +1319,21 @@ function frame(ts){
   // there are two: what each look meets beyond its passing under the cloud base (the far deck under the horizon, seen
   // from below: drawn with the sky, behind the world, as from under the base, until the air is left behind, where the
   // flight sky has let it go), and then what it meets before, laid over the world.
-  const CLD_S = cam ? (dots > SKY.cldDot * dotScale * 1.4 ? 2 : 3) : 2, over = !!cam && cam.alt >= FLY.cldBase, beyond = over && space < 1;
+  // Only a forced Cinematic preset takes nine rays per cell. Automatic
+  // changes can reduce the number of rays without moving any dots.
+  const full = !quality || quality.preference === "cinematic";
+  const CLD_S = !cam ? 2 : quality && quality.level === "performance" ? 1 : full && dots <= SKY.cldDot * dotScale * 1.4 ? 3 : 2;
+  const over = !!cam && cam.alt >= FLY.cldBase, beyond = over && space < 1;
+  // Reject the whole atmospheric sphere against the four planes of the
+  // camera frustum before paying for either of the two front-cloud passes.
+  let visible = true;
+  if (over && space === 1) {
+    const d = sky.radius + cam.alt - sky.sea, r = sky.radius + sky.layer.peak - sky.sea + 14;
+    const z = -cam.m[7] * d, y = 2 * cam.focal * view.visH, x = y / renderAsp;
+    visible = z + r > 0 && Math.abs(cam.m[1] * d * x) <= z + r * Math.hypot(1, x)
+      && Math.abs(cam.m[4] * d * y) <= z + r * Math.hypot(1, y) + 2 * Math.abs(0.5-view.cy) * (Math.abs(z)+r);
+  }
+  if (!visible || !SKY.cldOn) sky.cld = null;
   if (SKY.cldOn && (!over || beyond)) fillCloudBuffer(CLD_S, dots, 1);
   const mine = () => {                             // put the sky's GL state back after a pilot draw
     gl.useProgram(prog);
@@ -1310,27 +1360,7 @@ function frame(ts){
       if (sky.pilot.behind) { sky.pilot.behind(false); mine(); }   // (the pilot's stars: behind everything else)
     }
     sky.pilot.drawWorld(0); mine();
-    if (SKY.cldOn) { gl.disable(gl.BLEND); gl.disable(gl.DEPTH_TEST); fillCloudBuffer(CLD_S, dots, 2); }
-    gl.uniform1f(U.pass, 2.0);
-    gl.enable(gl.BLEND); gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA);   // (premultiplied: so that a light in the sky beyond the cloud can be let through it evenly: see the end of the flight sky's main)
-    // The clouds go over the world untested: every world that can stand before them is drawn after them. All but the
-    // sun, which goes in with the worlds beyond: seen from the far side of it, its body is before the planet and hides
-    // it, and must hide its clouds too. So where the whole of the planet's air stands before the eye (seen from out in
-    // space), the clouds are tested against the depths the worlds have drawn, at the depth of the nearest of that air,
-    // and write none: what is nearer than all of the cloud hides it, and nothing else is any different. They pass at
-    // an equal depth too: from far off a depth buffer of 16 bits cannot tell the nearest of the air from the planet's
-    // own surface behind it, and the planet must not hide its own clouds (so LEQUAL, and a hair nearer than reckoned,
-    // for the last digit of the arithmetic). The sun, where it hides them, is whole steps of the buffer nearer.
-    let hid = false;
-    if (sky.pilot.cam) {                             // (the pilot's depth planes: without them, the pass as it was)
-      const c = sky.pilot.cam(), n = c.near, f = c.far;
-      const near = -(sky.radius + cam.alt - sky.sea) * cam.m[7] - (sky.radius - sky.sea + sky.layer.peak + 13), z = (f + n) / (f - n) - 2 * f * n / ((f - n) * near) - 1e-6;
-      if (near > 1 && z > -1 && z < 1) { hid = true; gl.enable(gl.DEPTH_TEST); gl.depthFunc(gl.LEQUAL); gl.depthMask(false); gl.uniform1f(U.z, z); }
-    }
-    gl.drawArrays(gl.TRIANGLES, 0, 3);
-    if (hid) { gl.uniform1f(U.z, 0); gl.depthMask(true); gl.depthFunc(gl.LESS); gl.disable(gl.DEPTH_TEST); }   // (LESS: the depth test the worlds are drawn with)
-    gl.disable(gl.BLEND);
-    gl.uniform1f(U.pass, 0.0);
+    if (SKY.cldOn && visible) drawClouds(cam, CLD_S, dots);
     sky.pilot.drawWorld(1); sky.pilot.draw(); mine();
   } else if (cam && cam.behind && sky.pilot.behind) {
     // Under the clouds, with lights of the pilot's behind them (its stars, an aurora): those first, on black; then
@@ -1349,6 +1379,7 @@ function frame(ts){
     gl.drawArrays(gl.TRIANGLES, 0, 3);
     if (cam) { sky.pilot.drawWorld(0); sky.pilot.drawWorld(1); sky.pilot.draw(); mine(); }   // under the clouds, the world is in front of them
   }
+  if (post && cam) post.finish(cam, dt);
   requestAnimationFrame(frame);
 }
 requestAnimationFrame(frame);

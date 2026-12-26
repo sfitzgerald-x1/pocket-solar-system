@@ -288,7 +288,6 @@ const trailPts = [new Float32Array(TRAIL_N * 3), new Float32Array(TRAIL_N * 3)];
 const trailHot = new Float32Array(TRAIL_N);        // how hard the boosters were burning when each point was laid
 const trailFar = new Float32Array(TRAIL_N);        // …and how much of the autopilot's deep-space drive was in it (see /drive.js)
 const trailVel = [new Float32Array(TRAIL_N * 3), new Float32Array(TRAIL_N * 3)];   // and which way the gas there is still going
-const trailBuf = new Float32Array(2 * (TRAIL_N - 1) * 12 * 10);
 // The first stretch of a trail bends from its flame's line onto the gas's own. The flame is drawn straight back along
 // the hull; the gas lies where it has gone, which in air is back along the ship's way. With the nose off that way
 // (in a turn, a roll, or turned freely in thin air) a ribbon drawn through the gas alone left the nozzle at an angle
@@ -438,18 +437,15 @@ function earthLand(p){
   // A lake lies level. The data has it so (Titicaca is 3,810 m from shore to shore); the roughness made up here for
   // high ground would stand ridges a sixth of a unit tall in the middle of it. So where the land's cover says water
   // — on ground high enough to be given any ridges at all — there is none of it.
-  if (m > 250) { terra.earth.cover(p[0], p[1], -p[2]); const still = 1 - sstep(0.15, 0.85, terra.earth.weights[0]); rug *= still; low *= still; }
-  const ridged = 1 + 0.5 * rug * (ridge3(x * 61, y * 61 + 3, z * 61) - 0.45), rough = low * (0.036 * (vn3(x * 140, y * 140, z * 140 + 5) - 0.5) + 0.05 * rug * (vn3(x * 290 + 2, y * 290, z * 290) - 0.5));
+  if (m > 250) { earthLand.kind = terra.earth.cover(p[0], p[1], -p[2]); const still = 1 - sstep(0.15, 0.85, terra.earth.weights[0]); rug *= still; low *= still; }
+  // On the lowlands the fine relief is still there, but both octaves of ridge noise have zero weight.
+  const ridged = rug ? 1 + 0.5 * rug * (ridge3(x * 61, y * 61 + 3, z * 61) - 0.45) : 1;
+  const rough = low * (0.036 * (vn3(x * 140, y * 140, z * 140 + 5) - 0.5) + (rug ? 0.05 * rug * (vn3(x * 290 + 2, y * 290, z * 290) - 0.5) : 0));
   const h = m * UP * ridged + rough;
   earthLand.was = Math.min(Math.max(m * UP_WAS * ridged + rough, 0.004), planet.top - 0.02);   // (the same place with the land EARTH_WAS times taller than life: the made roughness is of one size at any scale)
   return Math.min(Math.max(h, 0.004), planet.top - 0.02);
 }
-// Which of the made-up islands a world has room for. The real Earth has room for none: every one of them was land
-// that is not on the Earth — some of them hundreds of kilometres across, at this size — and its seas are left as
-// open as the real ones are (the real data is too coarse to hold the small islands of the real seas, and so they
-// are not there either). The made-up planet, where the real one could not be had, keeps them all.
 const spot = [0, 0, 0];
-function islandHere(v){ return real !== 1; }
 // How thick the planet's air is at a height over its sea: 1 at the sea, thinning fast, and none at all above 16.
 const AIR_TOP = 28, AIR_H = 4.4;    // where the air ends; and the height over which it thins to 1/e
 const airAt = h => h >= AIR_TOP ? 0 : Math.exp(-Math.max(h, 0) / AIR_H) * (1 - sstep(22, AIR_TOP, h));
@@ -734,7 +730,7 @@ function isleOf(cx, cz){
       };
       v.ext = v.r * (1.13 + 0.5 * wob) * long + 0.2;                              // nothing of it lies further from its centre than this
     }
-    if (v && !(inFace(v) && islandHere(v))) v = null;
+    if (v && !inFace(v)) v = null;
     if (real) isles.set(key, v);                       // (not kept until it is known which world this is)
   }
   return v;
@@ -754,7 +750,7 @@ function greatOf(gx, gz){
       };
       v.ext = v.r * (1.13 + 0.5 * wob) * long + 0.5 * v.bay + 0.2;
     }
-    if (v && (real === 1 || !inFace(v))) v = null;
+    if (v && !inFace(v)) v = null;
     if (real) greats.set(key, v);
   }
   return v;
@@ -771,6 +767,8 @@ function isleDist(s, x, z){
 }
 // Every island that reaches into a rectangle, shallows and all.
 function islesIn(x0, z0, x1, z1){
+  // Only the stand-in world uses these islands. On Earth even the small islands come from terrain.js.
+  if (real === 1) return [];
   const out = [], m = SHOAL + 0.5, take = s => { if (s && s.x + s.ext + m > x0 && s.x - s.ext - m < x1 && s.z + s.ext + m > z0 && s.z - s.ext - m < z1) out.push(s); };
   for (let j = Math.floor((z0 - 20) / ISLE); j <= Math.floor((z1 + 20) / ISLE); j++) for (let i = Math.floor((x0 - 20) / ISLE); i <= Math.floor((x1 + 20) / ISLE); i++) take(isleOf(i, j));
   for (let j = Math.floor((z0 - 46) / GREATS); j <= Math.floor((z1 + 46) / GREATS); j++) for (let i = Math.floor((x0 - 46) / GREATS); i <= Math.floor((x1 + 46) / GREATS); i++) take(greatOf(i, j));
@@ -829,9 +827,9 @@ function relief(s, x, z, d){
   }
   return Math.min(beach + h, LAND_TOP - SEA);
 }
-// Ground height at (x, z): an island's, or the sea's. Leaves land.d, the spot's shore(), and land.isle.
+// Ground height on the stand-in world.
 function land(x, z){
-  const d = land.d = shore(x, z); land.isle = shore.isle;
+  const d = shore(x, z);
   return d <= 0 ? SEA : SEA + relief(shore.isle, x, z, d);
 }
 
@@ -841,29 +839,38 @@ function land(x, z){
 // rank, where it comes from, and what it is.
 // Rank is what a plant shows of itself by distance (see PLANT_VS). 0: there from any distance. More than 0: detail,
 // which is not there from far off and grows, from where it comes from, as the ship comes near — the higher the
-// rank the nearer. Less than 0: the plain form that stands for the detail from far off (a crown's lumps, a
-// spruce's cones), which draws in toward where it comes from, by that share, as the detail grows over it, and
-// goes dark: it is then the shade inside the crown.
-// What it is: 0 nothing in particular; 5 a face of a closed lump of leaf (its far side is not drawn); 3 a petal (white: it takes its plant's colour of flower; it rides out from
-// where it comes from as the crown's detail grows under it); 4 needles, which snow can lie on.
+// rank the nearer. The primary foliage stays visible throughout.
+// What it is: -1 palm bark, -2 ridged bark, -3 birch bark, 0 plain geometry,
+// 3 flower petals, 4 conifer needles, 5 broadleaf sprays.
 const mixc = (a, b, t) => [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t, a[2] + (b[2] - a[2]) * t];
-const VEG = { a: new Float32Array(16 * 3 * 1600), x: new Float32Array(9 * 3 * 1600), n: 0, kind: 0, rank: 0, from: null, n0: null, c0: null, e0: null, thin: false };     // where a model is written as it is made (from: where the three corners of the next triangles come from; null: from where they are)
+const VEG = { a: new Float32Array(16 * 3 * 512), x: new Uint8Array(4 * 3 * 512), n: 0, kind: 0, rank: 0, from: null, uv: null, normals: null, thin: false };     // where a model is written as it is made (from: where the three corners of the next triangles come from; null: from where they are)
 function leaf(out, a, b, c, col, bend, flut){           // one flat triangle; flut: flutter at each corner
   if (out.n + 48 > out.a.length) return;
-  const ux = b[0] - a[0], uy = b[1] - a[1], uz = b[2] - a[2], vx = c[0] - a[0], vy = c[1] - a[1], vz = c[2] - a[2];
-  let nx = uy * vz - uz * vy, ny = uz * vx - ux * vz, nz = ux * vy - uy * vx;
-  const l = Math.hypot(nx, ny, nz) || 1, o = out.a; nx /= l; ny /= l; nz /= l;
-  let n = out.n;
+  const o = out.a;
+  let n = out.n, nx, ny, nz;
+  if (!out.normals) {
+    const ux = b[0] - a[0], uy = b[1] - a[1], uz = b[2] - a[2], vx = c[0] - a[0], vy = c[1] - a[1], vz = c[2] - a[2];
+    nx = uy * vz - uz * vy; ny = uz * vx - ux * vz; nz = ux * vy - uy * vx;
+    const l = Math.hypot(nx, ny, nz) || 1; nx /= l; ny /= l; nz /= l;
+  }
   for (let i = 0; i < 3; i++) {
-    const p = i === 0 ? a : i === 1 ? b : c, f = out.from ? out.from[i] : p, w = out.n0 ? out.n0[i] : [nx, ny, nz], k = out.c0 ? out.c0[i] : col, e = out.e0 ? out.e0[i] : [0, 0, flut[i]], m = n / 16 * 9;
-    out.x[m] = w[0]; out.x[m + 1] = w[1]; out.x[m + 2] = w[2]; out.x[m + 3] = k[0]; out.x[m + 4] = k[1]; out.x[m + 5] = k[2]; out.x[m + 6] = e[0]; out.x[m + 7] = e[1]; out.x[m + 8] = e[2];   // (…and, beside it, what it has where it comes from — its facing, its colour, its flutter — its own unless told: see MORPH)
-    o[n++] = p[0]; o[n++] = p[1]; o[n++] = p[2]; o[n++] = nx; o[n++] = ny; o[n++] = nz; o[n++] = col[0]; o[n++] = col[1]; o[n++] = col[2];
-    o[n++] = bend[i]; o[n++] = flut[i]; o[n++] = out.rank; o[n++] = f[0]; o[n++] = f[1]; o[n++] = f[2]; o[n++] = out.kind;
+    // Four model attributes, a byte-packed atlas address and two per instance.
+    // Scale by 252 so thirds and quarters of an arch are represented exactly.
+    const p = i === 0 ? a : i === 1 ? b : c, f = out.from ? out.from[i] : p;
+    const uv = out.uv ? out.uv[i] : STILL, m = n / 4;
+    out.x[m] = 252 * uv[0]; out.x[m + 1] = 252 * uv[1]; out.x[m + 2] = uv[2];
+    o[n++] = p[0]; o[n++] = p[1]; o[n++] = p[2]; o[n++] = bend[i];
+    const face = out.normals && out.normals[i];
+    o[n++] = face ? face[0] : nx; o[n++] = face ? face[1] : ny; o[n++] = face ? face[2] : nz; o[n++] = flut[i];
+    o[n++] = col[0]; o[n++] = col[1]; o[n++] = col[2]; o[n++] = out.rank;
+    o[n++] = f[0]; o[n++] = f[1]; o[n++] = f[2]; o[n++] = out.kind;
   }
   out.n = n;
 }
 const STILL = [0, 0, 0];
 function trunk(out, foot, y0, H, lean, r0, r1, col, sway, rnd, segs, sides){   // a stem that leans as it rises; returns its top
+  const kind = out.kind;
+  if (MATERIALS) { out.kind = -1; sides = 7; }   // palm bark: its scarred rings in PLANT_FS
   const at = f => [foot[0] + lean[0] * f * f, y0 + H * f, foot[1] + lean[1] * f * f], turn = rnd() * 6.28, step = 6.2832 / sides;
   for (let k = 0; k < segs; k++) {
     const f0 = k / segs, f1 = (k + 1) / segs, p0 = at(f0), p1 = at(f1), ra = r0 + (r1 - r0) * f0, rb = r0 + (r1 - r0) * f1;
@@ -872,43 +879,65 @@ function trunk(out, foot, y0, H, lean, r0, r1, col, sway, rnd, segs, sides){   /
       const a0 = turn + i * step, a1 = a0 + step;
       const q = (p, r, a) => [p[0] + r * Math.cos(a), p[1], p[2] + r * Math.sin(a)];
       const A = q(p0, ra, a0), B = q(p0, ra, a1), C = q(p1, rb, a1), D = q(p1, rb, a0), b0 = sway * f0 * f0, b1 = sway * f1 * f1;
-      leaf(out, A, B, C, c, [b0, b0, b1], STILL, foot); leaf(out, A, C, D, c, [b0, b1, b1], STILL, foot);
+      const nA = [Math.cos(a0), 0, Math.sin(a0)], nB = [Math.cos(a1), 0, Math.sin(a1)];
+      out.normals = [nA, nB, nB]; leaf(out, A, B, C, c, [b0, b0, b1], STILL, foot);
+      out.normals = [nA, nB, nA]; leaf(out, A, C, D, c, [b0, b1, b1], STILL, foot);
     }
   }
+  out.kind = kind; out.normals = null;
   return at(1);
 }
-const PALM = { dark: [0.02, 0.085, 0.022], light: [0.16, 0.40, 0.05], bark: [0.30, 0.26, 0.20] };
+const PALM = { dark: [0.02, 0.085, 0.022], light: [0.12, 0.34, 0.063], bark: [0.30, 0.26, 0.20] };
 const FAN = { dark: [0.014, 0.07, 0.03], light: [0.10, 0.32, 0.075], bark: [0.20, 0.175, 0.14] };
 const BANANA = { dark: [0.028, 0.115, 0.02], light: [0.20, 0.46, 0.055], bark: [0.10, 0.16, 0.05] };
 const SHRUB = { dark: [0.011, 0.058, 0.017], light: [0.07, 0.25, 0.045] };
 const JUNGLE_TREE = { dark: [0.012, 0.062, 0.02], light: [0.075, 0.24, 0.04], bark: [0.21, 0.19, 0.16] };
 // (and the real Earth's own: the oaks and beeches of its temperate woods, the spruce of its taiga, the thorn trees of its savanna)
-const OAK = { dark: [0.030, 0.095, 0.028], light: [0.15, 0.30, 0.065], bark: [0.19, 0.16, 0.12] };
-const SPRUCE = { dark: [0.014, 0.055, 0.032], light: [0.050, 0.135, 0.070], bark: [0.15, 0.11, 0.08], snow: [0.80, 0.84, 0.90] };
+const OAK = { dark: [0.030, 0.095, 0.028], light: [0.15, 0.28, 0.077], bark: [0.19, 0.16, 0.12] };
+const SPRUCE = { dark: [0.014, 0.055, 0.032], light: [0.064, 0.163, 0.078], bark: [0.15, 0.11, 0.08], snow: [0.80, 0.84, 0.90] };
 const THORN = { dark: [0.030, 0.080, 0.018], light: [0.17, 0.27, 0.060], bark: [0.16, 0.12, 0.085] };
-const RAIN = { dark: [0.010, 0.060, 0.020], light: [0.095, 0.30, 0.045], bark: [0.24, 0.215, 0.18] };
+const RAIN = { dark: [0.013, 0.064, 0.029], light: [0.084, 0.27, 0.072], bark: [0.24, 0.215, 0.18] };
 const LARCH = { dark: [0.030, 0.085, 0.020], light: [0.20, 0.33, 0.070], bark: [0.20, 0.14, 0.10] };
-const BIRCH = { dark: [0.045, 0.12, 0.022], light: [0.24, 0.42, 0.070], bark: [0.66, 0.65, 0.60] };
+const BIRCH = { dark: [0.045, 0.12, 0.022], light: [0.20, 0.39, 0.081], bark: [0.66, 0.65, 0.60] };
 const PETALS = [[0.86, 0.04, 0.05], [0.90, 0.26, 0.34], [0.74, 0.035, 0.40], [0.92, 0.36, 0.06], [0.90, 0.88, 0.80]];   // hibiscus red and pink; bougainvillea magenta and orange; plumeria white
-// A coconut palm: a tall grey trunk that leans, and a head of long fronds — a rib arching over, feathered down both
-// sides with leaflets that hang from it and overlap one another — with a few nuts under them.
+// Both species use a leaf folded along its midrib. The coconut's central rib
+// arches up and back down, while a fan palm opens from one point.
+function palmFrond(out, hub, az, up, length, width, col, sway, fan, detail){
+  const x = Math.cos(az), z = Math.sin(az), sections = fan ? 1 : MATERIALS ? 4 : 3;
+  const bend = [sway, sway, sway], tile = fan ? 9 : 8, rise = Math.sin(up);
+  const reach = fan ? Math.cos(up) : 0.55 + 0.45 * Math.cos(up);
+  const rib = t => [hub[0] + x * length * t * reach, hub[1] + length * t * (rise - (fan ? 0 : 0.65 * t)), hub[2] + z * length * t * reach];
+  const facing = (t, s) => {
+    const angle = rise - (fan ? 0 : 1.30 * t);
+    return norm([-x * angle - z * s * 0.62, reach, -z * angle + x * s * 0.62]);
+  };
+  out.kind = 5; out.rank = detail ? MORPH : 0;
+  out.from = detail ? [hub, hub, hub] : null;
+  for (let k = 0; k < sections; k++) {
+    const a = k / sections, b = (k + 1) / sections, A = rib(a), B = rib(b);
+    const nA = facing(a, 0), nB = facing(b, 0), uA = [0.5, a, tile], uB = [0.5, b, tile];
+    const fa = 0.08 + 0.4 * a, fb = 0.08 + 0.4 * b;
+    for (const side of [-1, 1]) {
+      const edge = (p, f) => [p[0] - z * side * width, p[1] - width * (fan ? 0.24 : 0.43 + 0.48 * f), p[2] + x * side * width];
+      const C = edge(B, b), D = edge(A, a), nC = facing(b, side), nD = facing(a, side);
+      const uC = [0.5 + 0.5 * side, b, tile], uD = [0.5 + 0.5 * side, a, tile];
+      out.normals = [nA, nB, nC]; out.uv = [uA, uB, uC];
+      leaf(out, A, B, C, col, bend, [fa, fb, fb + 0.26]);
+      out.normals = [nA, nC, nD]; out.uv = [uA, uC, uD];
+      leaf(out, A, C, D, col, bend, [fa, fb + 0.26, fa + 0.26]);
+    }
+  }
+  out.normals = out.uv = out.from = null; out.kind = out.rank = 0;
+}
+// Coconut palm. Arching, feathered fronds and a cluster of nuts on a leaning trunk.
 function coconut(out, x, y, z, rnd, toSea, tall){
   const foot = [x, z], H = (0.30 + 0.20 * rnd()) * tall, a = toSea !== null ? toSea + (rnd() - 0.5) : rnd() * 6.28, lean = H * (0.10 + 0.22 * rnd());
   const sway = 0.20 * H, top = trunk(out, foot, y, H, [Math.cos(a) * lean, Math.sin(a) * lean], 0.012, 0.0065, PALM.bark, sway, rnd, 4, 4);
-  const n = 10 + Math.floor(rnd() * 4), bend = [sway, sway, sway], S = 7;
-  for (let i = 0; i < n; i++) {
-    const az = (i + rnd() * 0.7) / n * 6.2832, up = 0.05 + 1.0 * rnd(), L = 0.15 + 0.07 * rnd(), cx = Math.cos(az), cz = Math.sin(az), out1 = 0.55 + 0.45 * Math.cos(up);
-    const tone = 0.25 + 0.6 * rnd(), rib = [], last = [null, null];   // (last: the leaflet before, on each side: its corners, colour and facing)
-    for (let k = 0; k <= S; k++) { const s = k / S; rib.push([top[0] + cx * L * s * out1, top[1] + L * (Math.sin(up) * s - 0.62 * s * s), top[2] + cz * L * s * out1]); }
-    for (let k = 0; k < S; k++) for (const side of [-1, 1]) {
-      const s = (k + 0.5) / S, w = 0.046 * Math.sin(Math.PI * (0.10 + 0.84 * s)) * (0.85 + 0.3 * rnd()), m = [(rib[k][0] + rib[k + 1][0]) / 2, (rib[k][1] + rib[k + 1][1]) / 2, (rib[k][2] + rib[k + 1][2]) / 2];
-      const tip = [m[0] - cz * side * w + cx * 0.016, m[1] - 0.012 - 0.030 * s - 0.35 * w, m[2] + cx * side * w + cz * 0.016];
-      const col = mixc(PALM.dark, PALM.light, clamp(tone + 0.25 * (rnd() - 0.5) + 0.2 * s - (side < 0 ? 0.08 : 0), 0, 1)), was = last[side < 0 ? 0 : 1];
-      if (k % 2) { out.rank = MORPH; out.from = was[0]; out.n0 = [was[1], was[1], was[1]]; out.c0 = [was[2], was[2], was[2]]; out.e0 = was[3].map(f => [0, 0, f]); }     // (every other leaflet is detail: from far off a frond is half of them; each of the rest is first drawn as the leaflet before it — in its place, its colour, its facing — and swings from it into its own)
-      leaf(out, rib[k], rib[k + 1], tip, col, bend, [0.25 * s, 0.3 * s, 0.5 + 0.5 * s], foot);
-      last[side < 0 ? 0 : 1] = [[rib[k], rib[k + 1], tip], norm(cross(sub(rib[k + 1], rib[k]), sub(tip, rib[k]))), col, [0.25 * s, 0.3 * s, 0.5 + 0.5 * s]];
-      out.rank = 0; out.from = out.n0 = out.c0 = out.e0 = null;
-    }
+  const n = 9 + Math.floor(rnd() * 3), bend = [sway, sway, sway];
+  for (let i = 0; i < n + 3; i++) {
+    const az = (i + 0.16 + rnd() * 0.68) / n * 6.2832, up = 0.03 + 1.13 * rnd();
+    const col = mixc(PALM.dark, PALM.light, 0.31 + 0.42 * rnd() + 0.10 * up);
+    palmFrond(out, top, az, up, 0.18 + 0.074 * rnd(), 0.045 + 0.018 * rnd(), col, sway, false, i >= n);
   }
   for (let k = 0, m = 2 + Math.floor(rnd() * 3); k < m; k++) {     // its nuts: each a small dark lump of eight faces, hung close under the fronds (there from any distance)
     const t = rnd() * 6.2832, q = 0.011, c = [top[0] + 0.014 * Math.cos(t), top[1] - 0.012 - 0.006 * rnd(), top[2] + 0.014 * Math.sin(t)], col = [0.10 + 0.05 * rnd(), 0.085, 0.03];
@@ -924,9 +953,8 @@ function fanPalm(out, x, y, z, rnd){
   for (let i = 0; i < 10; i++) {
     const az = (i + rnd()) / 10 * 6.2832, up = -0.5 + 1.6 * rnd(), cu = Math.cos(up), su = Math.sin(up), dx = Math.cos(az) * cu, dz = Math.sin(az) * cu;
     const hub = [top[0] + dx * 0.045, top[1] + su * 0.045, top[2] + dz * 0.045], R = 0.045 + 0.02 * rnd(), col = mixc(FAN.dark, FAN.light, 0.2 + 0.6 * rnd());
-    const sx = -Math.sin(az), sz = Math.cos(az), ux = -Math.cos(az) * su, uy = cu, uz = -Math.sin(az) * su, rim = [];   // the fan faces outward: spread in the plane across its stalk
-    for (let k = 0; k <= 5; k++) { const t = (k / 5 - 0.5) * 2.5, c = Math.cos(t), sn = Math.sin(t); rim.push([hub[0] + R * (sx * sn + (dx * 0.55 + ux * 0.45) * c), hub[1] + R * ((su * 0.55 + uy * 0.45) * c) - 0.012 * Math.abs(sn), hub[2] + R * (sz * sn + (dz * 0.55 + uz * 0.45) * c)]); }
-    for (let k = 0; k < 5; k++) leaf(out, hub, rim[k], rim[k + 1], [col[0] * (k % 2 ? 0.86 : 1), col[1] * (k % 2 ? 0.86 : 1), col[2] * (k % 2 ? 0.86 : 1)], bend, [0.1, 0.8, 0.8], foot);
+    const sx = -Math.sin(az), sz = Math.cos(az);
+    palmFrond(out, hub, az, up + 0.40, R * 1.25, R, col, sway, true, false);
     leaf(out, top, [hub[0] + sx * 0.003, hub[1], hub[2] + sz * 0.003], [hub[0] - sx * 0.003, hub[1], hub[2] - sz * 0.003], FAN.bark, bend, [0, 0.1, 0.1], foot);
   }
 }
@@ -944,13 +972,10 @@ function banana(out, x, y, z, rnd){
     }
   }
 }
-// A flowering shrub: a low faceted mound of dark leaves, thick with flowers of one colour.
+// Flowering scrub is a compact crown rooted just below the surface.
 function shrub(out, x, y, z, rnd, petal, many, big){
-  const foot = [x, z], R = (0.035 + 0.035 * rnd()) * big, Hh = R * (0.7 + 0.4 * rnd()), sides = 6, pt = (lat, i) => { const a = (i + (lat % 2) * 0.5) / sides * 6.2832, r = R * Math.cos(lat * 0.62) * (0.85 + 0.3 * rnd()); return [x + r * Math.cos(a), y + Hh * Math.sin(lat * 0.62) * (lat === 2 ? 1.25 : 1), z + r * Math.sin(a)]; };
-  const rings = [0, 1, 2].map(lat => Array.from({ length: sides }, (_, i) => pt(lat, i))), topPt = [x, y + Hh * 1.05, z], flut = [0.3, 0.3, 0.3];
-  const put = (a, b, c) => { const h = (a[1] + b[1] + c[1]) / 3 - y; leaf(out, a, b, c, mixc(SHRUB.dark, SHRUB.light, clamp(0.15 + 0.6 * rnd() + 3 * h, 0, 1)), STILL, flut, foot); };
-  for (let lat = 0; lat < 2; lat++) for (let i = 0; i < sides; i++) { const j = (i + 1) % sides; put(rings[lat][i], rings[lat][j], rings[lat + 1][j]); put(rings[lat][i], rings[lat + 1][j], rings[lat + 1][i]); }
-  for (let i = 0; i < sides; i++) put(rings[2][i], rings[2][(i + 1) % sides], topPt);
+  const foot = [x, z], R = (0.035 + 0.035 * rnd()) * big, Hh = R * (0.7 + 0.4 * rnd());
+  leafCluster(out, [x, y + Hh * 0.43, z], [R, Hh * 0.62, R], SHRUB, rnd, 0, 0.42);
   out.kind = 3;
   for (let k = 0; k < many; k++) {                      // flowers, lying on the mound
     const a = rnd() * 6.2832, lat = 0.25 + 1.1 * rnd(), r = R * Math.cos(lat) * 1.04, c = [x + r * Math.cos(a), y + Hh * Math.sin(lat) * 1.08 + 0.002, z + r * Math.sin(a)], q = (many > 16 ? 0.0062 : 0.009) * big;
@@ -963,6 +988,8 @@ function shrub(out, x, y, z, rnd, petal, many, big){
 const NEARER = 0.4, NEAREST = 0.8;
 // A limb: a tapering stem from a to b, bowed, of so many sides and lengths. sway0, sway1: how far the wind carries its two ends.
 function limb(out, a, b, r0, r1, col, sides, segs, bow, sway0, sway1){
+  const kind = out.kind;
+  if (MATERIALS) out.kind = col === BIRCH.bark ? -3 : -2;
   const at = f => { const k = 4 * f * (1 - f); return [a[0] + (b[0] - a[0]) * f + bow[0] * k, a[1] + (b[1] - a[1]) * f + bow[1] * k, a[2] + (b[2] - a[2]) * f + bow[2] * k]; };
   for (let k = 0; k < segs; k++) {
     const f0 = k / segs, f1 = (k + 1) / segs, p0 = at(f0), p1 = at(f1), ra = r0 + (r1 - r0) * f0, rb = r0 + (r1 - r0) * f1, s0 = sway0 + (sway1 - sway0) * f0 * f0, s1 = sway0 + (sway1 - sway0) * f1 * f1;
@@ -972,155 +999,207 @@ function limb(out, a, b, r0, r1, col, sides, segs, bow, sway0, sway1){
       const a0 = 0.7 + i * 6.2832 / sides, a1 = a0 + 6.2832 / sides, A = q(p0, ra, a0), B = q(p0, ra, a1), C = q(p1, rb, a1), D = q(p1, rb, a0), t = (i % 2 ? 0.80 : 1) * (0.9 + 0.04 * ((k * 7 + i * 3) % 5)), c2 = [col[0] * t, col[1] * t, col[2] * t];
       if (out.thin) out.from = [p0, p0, p1];
       leaf(out, A, B, C, c2, [s0, s0, s1], STILL);
+      if (!rb) continue;  // one triangle per side at a pointed twig
       if (out.thin) out.from = [p0, p1, p1];
       leaf(out, A, C, D, c2, [s0, s1, s1], STILL);
     }
   }
+  out.kind = kind;
   if (out.thin) out.from = null;                       // (out.thin: it comes from its own middle line — a limb that is in its place from the first, and as thick as nothing there)
 }
-// DETAIL THAT IS A MORPH OF THE PLAIN FORM (the ranks GONE and MORPH: see PLANT_VS). Nothing of a plant is seen to
-// arrive. Its detail is first drawn lying in the plain form's own surface — each corner at a place on that surface,
-// with the colour and the facing the plain form has there — so that in that first frame it cannot be told from the
-// plain form; and from there each corner goes to its own place, colour and facing as the ship comes.
-const GONE = -2, MORPH = 1.5;
-// Where a ray from o toward d strikes a plain form — a list of its triangles, each [a, b, c, its normal, its colour,
-// and after those, where the caller has them: two heights for its snow, a mark, its flutter] — at its outer side (the last place it strikes): [the place, the triangle]. If it strikes nothing: the middle
-// of the triangle that lies nearest that way.
-function strike(tris, o, d){
-  const dl = Math.hypot(d[0], d[1], d[2]) || 1, D = [d[0] / dl, d[1] / dl, d[2] / dl]; let best = 0, hit = null, near = tris[0], most = -2;
-  for (const T of tris) {
-    const e1 = sub(T[1], T[0]), e2 = sub(T[2], T[0]), q = cross(D, e2), det = dot(e1, q), mid = [(T[0][0] + T[1][0] + T[2][0]) / 3 - o[0], (T[0][1] + T[1][1] + T[2][1]) / 3 - o[1], (T[0][2] + T[1][2] + T[2][2]) / 3 - o[2]];
-    const c = dot(mid, D) / (Math.hypot(mid[0], mid[1], mid[2]) || 1); if (c > most) { most = c; near = T; }
-    if (Math.abs(det) < 1e-14) continue;
-    const tv = sub(o, T[0]), u = dot(tv, q) / det; if (u < -1e-5 || u > 1 + 1e-5) continue;
-    const r = cross(tv, e1), v = dot(D, r) / det; if (v < -1e-5 || u + v > 1 + 1e-5) continue;
-    const t = dot(e2, r) / det; if (t > best) { best = t; hit = T; }
-  }
-  return hit ? [[o[0] + D[0] * best, o[1] + D[1] * best, o[2] + D[2] * best], hit] : [[(near[0][0] + near[1][0] + near[2][0]) / 3, (near[0][1] + near[1][1] + near[2][1]) / 3, (near[0][2] + near[1][2] + near[2][2]) / 3], near];
-}
-// The next triangle comes from a plain form: each corner from where the ray given for it (from o toward d) strikes
-// the form, set k of the way out from o (a hair over 1: lying on the form; under 1: inside it, unseen).
-function fromPlain(out, tris, rays){
-  const F = [], N = [], C = [], E = [];
-  for (const [o, d, k] of rays) { const h = strike(tris, o, d); F.push([o[0] + (h[0][0] - o[0]) * k, o[1] + (h[0][1] - o[1]) * k, o[2] + (h[0][2] - o[2]) * k]); N.push(h[1][3]); C.push(h[1][4]); E.push([h[1][5] || 0, h[1][6] || 0, h[1][8] === undefined ? 0.5 : h[1][8]]); }
-  out.from = F; out.n0 = N; out.c0 = C; out.e0 = E;
-}
-// The next triangle (its corners P) comes from ONE face of a plain form: the face that a ray from o through the
-// triangle's middle strikes. Each corner comes from where its own ray from o meets that face's plane, held inside
-// the face, a hair proud of it: so the triangle lies in that face, all of it, and has that face's colour and facing.
-function fromFace(out, tris, o, P){
-  const mid = [(P[0][0] + P[1][0] + P[2][0]) / 3, (P[0][1] + P[1][1] + P[2][1]) / 3, (P[0][2] + P[1][2] + P[2][2]) / 3], T = strike(tris, o, sub(mid, o))[1];
-  const A = T[0], e1 = sub(T[1], A), e2 = sub(T[2], A), n = T[3], reach = dot(sub(A, o), n), side = reach > 0 ? 1 : -1, d11 = dot(e1, e1), d12 = dot(e1, e2), d22 = dot(e2, e2), den = d11 * d22 - d12 * d12 || 1e-12, F = [];
-  for (const q of P) {
-    const d = sub(q, o), dn = dot(d, n), t = Math.abs(dn) > 1e-9 ? reach / dn : -1, h = t > 0 ? [o[0] + d[0] * t, o[1] + d[1] * t, o[2] + d[2] * t] : [A[0] + (e1[0] + e2[0]) / 3, A[1] + (e1[1] + e2[1]) / 3, A[2] + (e1[2] + e2[2]) / 3];
-    const r = sub(h, A), b1 = dot(r, e1), b2 = dot(r, e2); let v = (d22 * b1 - d12 * b2) / den, w = (d11 * b2 - d12 * b1) / den, u = 1 - v - w;
-    u = Math.max(u, 0.04); v = Math.max(v, 0.04); w = Math.max(w, 0.04); const sum = u + v + w; v /= sum; w /= sum;
-    F.push([A[0] + e1[0] * v + e2[0] * w + n[0] * side * 0.0006, A[1] + e1[1] * v + e2[1] * w + n[1] * side * 0.0006, A[2] + e1[2] * v + e2[2] * w + n[2] * side * 0.0006]);
-  }
-  out.from = F; out.n0 = [n, n, n]; out.c0 = [T[4], T[4], T[4]]; const e = [T[5] || 0, T[6] || 0, T[8] === undefined ? 0.5 : T[8]]; out.e0 = [e, e, e];
-}
-// A ball of twenty flat faces, and the same with each face cut in four: what a mass of leaf is shaped from.
-const BALLS = [];
-function balls(){
-  if (BALLS.length) return BALLS;
-  const v = ROCK_V.slice(), f = [], mid = new Map(), m = (a, b) => { const k = a < b ? a * 100 + b : b * 100 + a; if (!mid.has(k)) { mid.set(k, v.length); v.push(norm([v[a][0] + v[b][0], v[a][1] + v[b][1], v[a][2] + v[b][2]])); } return mid.get(k); };
-  for (const [a, b, c] of ROCK_F) { const ab = m(a, b), bc = m(b, c), ca = m(c, a); f.push([a, ab, ca], [b, bc, ab], [c, ca, bc], [ab, bc, ca]); }
-  // (and the plainest: a point above, five round the middle, a point below — ten faces)
-  const ring = [0, 1, 2, 3, 4].map(i => [Math.cos(i * 1.2566), 0, Math.sin(i * 1.2566)]), pv = [[0, 1, 0], ...ring, [0, -1, 0]], pf = [];
-  for (let i = 0; i < 5; i++) { pf.push([0, 1 + (i + 1) % 5, 1 + i], [6, 1 + i, 1 + (i + 1) % 5]); }
-  BALLS.push({ v: pv, f: pf }, { v: ROCK_V, f: ROCK_F }, { v, f });
-  return BALLS;
-}
-// A mass of leaf round c, r wide each way: a lumpy ball of flat faces (how fine: 0, ten faces; 1, twenty; 2, eighty),
-// each its own green — lighter where it faces up and out of the crown (heart: the crown's middle), dark underneath.
-// Its corners come from part of the way in toward c (inside the plain form it grows out of, or draws in toward).
-// (o.keep: a list its faces are added to — [a, b, c, normal, colour, 0, 0, o.tag, its flutter] — for detail to come from. o.plain, o.eye:
-// it comes from that plain form instead, each face lying in one face of it, as seen from the point o.eye inside it; then
-// o.leaves of leaves, each o.long, stand out of it, and each of those comes from the middle of the face under it.)
-function mass(out, c, r, heart, pal, rnd, fine, bend, tone0, sag, inward, o){
-  const M = balls()[fine], turn = rnd() * 6.28, ct = Math.cos(turn), st = Math.sin(turn), flut = [0.5, 0.5, 0.5], b3 = [bend, bend, bend];
-  const pts = M.v.map(p => { const x = p[0] * ct - p[2] * st, z = p[0] * st + p[2] * ct, k = 0.80 + 0.40 * rnd(), low = p[1] < 0 ? 1 + sag * p[1] : 1; return [c[0] + r[0] * x * k, c[1] + r[1] * p[1] * k * low, c[2] + r[2] * z * k]; });
-  const from = pts.map(q => [c[0] + (q[0] - c[0]) * inward, c[1] + (q[1] - c[1]) * inward, c[2] + (q[2] - c[2]) * inward]);
-  const was = out.kind, faces = []; out.kind = 5;       // (a closed lump: see PLANT_VS)
-  for (const [i, j, k] of M.f) {
-    const a = pts[i], b = pts[j], d = pts[k], n = norm(cross(sub(b, a), sub(d, a))), o = norm([(a[0] + b[0] + d[0]) / 3 - heart[0], (a[1] + b[1] + d[1]) / 3 - heart[1], (a[2] + b[2] + d[2]) / 3 - heart[2]]);
-    const t = clamp(tone0 + 0.22 * n[1] + 0.16 * dot(n, o) + 0.20 * (rnd() - 0.5), 0, 1), col = n[1] < -0.45 ? [pal.dark[0] * 0.6, pal.dark[1] * 0.6, pal.dark[2] * 0.6] : mixc(pal.dark, pal.light, t);
-    if (o && o.plain) fromFace(out, o.plain, o.eye, [a, b, d]); else out.from = [from[i], from[j], from[k]];
-    leaf(out, a, b, d, col, b3, flut);
-    if (o && o.keep) o.keep.push([a, b, d, n, col, 0, 0, o.tag || 0, 0.5]);
-    if (o && o.leaves && n[1] > -0.25) faces.push([a, b, d, n, out.from, out.n0, out.c0, out.e0]);
-  }
-  out.kind = 0;
-  for (let e = 0; o && e < (o.leaves || 0) && faces.length; e++) {
-    const [P, Q, R, m, f, n0, c0, e0] = faces[Math.floor(rnd() * faces.length)], bc = [(P[0] + Q[0] + R[0]) / 3, (P[1] + Q[1] + R[1]) / 3, (P[2] + Q[2] + R[2]) / 3], fc = [(f[0][0] + f[1][0] + f[2][0]) / 3, (f[0][1] + f[1][1] + f[2][1]) / 3, (f[0][2] + f[1][2] + f[2][2]) / 3];
-    const t = norm(sub(Q, P)), L = o.long * (0.7 + 0.6 * rnd()), w = 0.55 * L, lean = 0.9 * (rnd() - 0.5), tip = [bc[0] + (m[0] + t[0] * lean) * L, bc[1] + (m[1] + t[1] * lean + 0.10) * L, bc[2] + (m[2] + t[2] * lean) * L];
-    out.from = f.map(q => [fc[0] + (q[0] - fc[0]) * 0.5 + n0[0][0] * 0.0003, fc[1] + (q[1] - fc[1]) * 0.5 + n0[0][1] * 0.0003, fc[2] + (q[2] - fc[2]) * 0.5 + n0[0][2] * 0.0003]); out.n0 = n0; out.c0 = c0; out.e0 = e0;
-    leaf(out, [bc[0] - t[0] * w, bc[1] - t[1] * w, bc[2] - t[2] * w], [bc[0] + t[0] * w, bc[1] + t[1] * w, bc[2] + t[2] * w], tip, mixc(pal.dark, pal.light, clamp(tone0 + 0.25 + 0.3 * rnd() + 0.2 * m[1], 0, 1)), b3, [0.6, 0.6, 1]);
-  }
-  out.from = out.n0 = out.c0 = out.e0 = null; out.kind = was;
-  return pts;
-}
-// A mass of leaf made twice over, as ONE thing seen from two distances. From far off it is a plain lump of twenty faces
-// (GONE: it is not drawn once its detail is). Its detail is that same lump with every face cut in four (MORPH): each
-// corner comes from the lump's own surface — a corner of the lump from that corner, a new one from the middle of the
-// edge it divides — and each small face from its parent's colour and its parent's facing. So where the detail is first
-// drawn it IS the lump, corner for corner and tone for tone, and nothing is seen to arrive; from there it wrinkles
-// into its eighty faces as the ship comes. The lump stands a hair proud of the corners it shares with the detail, and
-// the new corners rise as those settle: the outline neither swells nor shrinks on the whole.
-// The leaves that stand out of the mass (leaves of them, each so long) are there from the first as well: each lies
-// flat on a face of the lump, with that face's colour and facing, and lifts to stand as the face under it finds its place.
-function massMorph(out, c, r, heart, pal, rnd, bend, tone0, sag, leaves, long){
-  const B = balls(), M1 = B[1], M2 = B[2], turn = rnd() * 6.28, ct = Math.cos(turn), st = Math.sin(turn), flut = [0.5, 0.5, 0.5], b3 = [bend, bend, bend];
-  const at = (q, k) => { const x = q[0] * ct - q[2] * st, z = q[0] * st + q[2] * ct, low = q[1] < 0 ? 1 + sag * q[1] : 1; return [c[0] + r[0] * x * k, c[1] + r[1] * q[1] * k * low, c[2] + r[2] * z * k]; };
-  const of = [], k = M2.v.map((q, i) => i < 12 ? 0.80 + 0.40 * rnd() : 0), mean = (A, Bq, D) => [(A[0] + Bq[0] + D[0]) / 3, (A[1] + Bq[1] + D[1]) / 3, (A[2] + Bq[2] + D[2]) / 3];
-  M1.f.forEach(([a, b, d], F) => { const f0 = M2.f[4 * F], f1 = M2.f[4 * F + 1]; of[f0[1]] = [a, b]; of[f0[2]] = [d, a]; of[f1[1]] = [b, d]; });   // (which two corners of the lump each new corner lies between)
-  for (let i = 12; i < M2.v.length; i++) k[i] = 0.5 * (k[of[i][0]] + k[of[i][1]]) * (0.84 + 0.36 * rnd());
-  const lump = M1.v.map((q, i) => at(q, k[i] * 1.025)), pts = M2.v.map((q, i) => at(q, k[i]));
-  const from = pts.map((q, i) => i < 12 ? lump[i] : [0, 1, 2].map(j => 0.5 * (lump[of[i][0]][j] + lump[of[i][1]][j])));
-  const tint = (n, mid, jit) => { const o = norm(sub(mid, heart)); return n[1] < -0.45 ? [pal.dark[0] * 0.6, pal.dark[1] * 0.6, pal.dark[2] * 0.6] : mixc(pal.dark, pal.light, clamp(tone0 + 0.22 * n[1] + 0.16 * dot(n, o) + jit, 0, 1)); };
-  const was = out.kind, rank = out.rank, kids = []; out.kind = 5;   // (closed lumps: see PLANT_VS)
-  M1.f.forEach(([a, b, d], F) => {
-    const A = lump[a], Bq = lump[b], D = lump[d], n = norm(cross(sub(Bq, A), sub(D, A))), mid = mean(A, Bq, D), col = tint(n, mid, 0.20 * (rnd() - 0.5));
-    out.rank = GONE; out.from = out.n0 = out.c0 = out.e0 = null; leaf(out, A, Bq, D, col, b3, flut);
-    out.rank = MORPH; out.n0 = [n, n, n]; out.c0 = [col, col, col];
-    for (let q = 0; q < 4; q++) {
-      const [i, j, l] = M2.f[4 * F + q], P = pts[i], Q = pts[j], R = pts[l], m = norm(cross(sub(Q, P), sub(R, P)));
-      out.from = [from[i], from[j], from[l]]; leaf(out, P, Q, R, tint(m, mean(P, Q, R), 0.20 * (rnd() - 0.5)), b3, flut);
-      if (m[1] > -0.25) kids.push([P, Q, R, m, from[i], from[j], from[l], n, col, mid]);
+// Branch silhouettes and individual leaves, generated once in a 4x4 atlas. Red and green
+// carry local light and warmth, blue marks the woody twigs. All three are premultiplied
+// so small filtered leaves keep their colour. Rows 0 and 1 hold temperate and tropical
+// clusters. Row 2 holds both palm species and two conifer leaders. Row 3 holds boughs.
+function leafAtlas(){
+  const side = 512, pixels = new Uint8Array(side * side * 4);
+  let seed = 5623979;
+  const rand = () => (seed = Math.imul(1664525, seed) + 1013904223 >>> 0) / 4294967296;
+  for (let tile = 0; tile < 16; tile++) {
+    const row = tile >> 2, offset = ((tile & 3) + row * side) * 128;
+    // A tapered stroke from (x,y) to (x+dx,y+dy). The midrib divides the two
+    // sides of a leaf, with a small highlight on its sunward side.
+    function stroke(x, y, dx, dy, radius, light, warm, twig){
+      const xmin = Math.max(2, Math.floor(Math.min(x, x + dx) - radius)), xmax = Math.min(125, Math.ceil(Math.max(x, x + dx) + radius));
+      const ymin = Math.max(2, Math.floor(Math.min(y, y + dy) - radius)), ymax = Math.min(125, Math.ceil(Math.max(y, y + dy) + radius));
+      const inv = 1 / (dx * dx + dy * dy + 1e-6), size = Math.sqrt(inv) / radius;
+      for (let j = ymin; j <= ymax; j++) for (let i = xmin; i <= xmax; i++) {
+        const along = ((i - x) * dx + (j - y) * dy) * inv;
+        if (along < 0 || along > 1) continue;
+        const across = ((i - x) * dy - (j - y) * dx) * size;
+        if (twig ? Math.abs(across) > 1 - 0.35 * along : across * across > 4 * along * (1 - along)) continue;
+        const k = (offset + j * side + i) * 4;
+        pixels[k] = Math.min(255, light * (twig ? 1 : (across > 0 ? 0.88 : 1.03) + 0.15 * along));
+        pixels[k + 1] = warm; pixels[k + 2] = twig ? 255 : 0; pixels[k + 3] = 255;
+      }
     }
-  });
-  out.kind = 0;
-  for (let e = 0; e < (leaves || 0) && kids.length; e++) {
-    const [P, Q, R, m, fP, fQ, fR, n, col, mid] = kids[Math.floor(rnd() * kids.length)], bc = mean(P, Q, R), fc = mean(fP, fQ, fR), t = norm(sub(Q, P)), L = long * (0.7 + 0.6 * rnd()), w = 0.55 * L, lean = 0.9 * (rnd() - 0.5);
-    const tip = [bc[0] + (m[0] + t[0] * lean) * L, bc[1] + (m[1] + t[1] * lean + 0.10) * L, bc[2] + (m[2] + t[2] * lean) * L];
-    const tf = norm(sub(fQ, fP)), to = sub(mid, fc), far = Math.hypot(to[0], to[1], to[2]), uf = far > 1e-5 ? [to[0] / far, to[1] / far, to[2] / far] : cross(n, tf), Lf = Math.min(L, far > 1e-5 ? 0.9 * far : 0.3 * L), wf = Math.min(w, 0.6 * Lf), up = 0.0008;
-    out.from = [[fc[0] - tf[0] * wf + n[0] * up, fc[1] - tf[1] * wf + n[1] * up, fc[2] - tf[2] * wf + n[2] * up], [fc[0] + tf[0] * wf + n[0] * up, fc[1] + tf[1] * wf + n[1] * up, fc[2] + tf[2] * wf + n[2] * up], [fc[0] + uf[0] * Lf + n[0] * up, fc[1] + uf[1] * Lf + n[1] * up, fc[2] + uf[2] * Lf + n[2] * up]];
-    out.n0 = [n, n, n]; out.c0 = [col, col, col]; out.e0 = [[0, 0, 0.5], [0, 0, 0.5], [0, 0, 0.5]];
-    leaf(out, [bc[0] - t[0] * w, bc[1] - t[1] * w, bc[2] - t[2] * w], [bc[0] + t[0] * w, bc[1] + t[1] * w, bc[2] + t[2] * w], tip, mixc(pal.dark, pal.light, clamp(tone0 + 0.25 + 0.3 * rnd() + 0.2 * m[1], 0, 1)), b3, [0.6, 0.6, 1]);
+    const drift = 15 * (rand() - 0.5);
+    stroke(64, 2, drift, 113, 2.0, 100, 130, true);
+    if (tile === 8) {
+      // Coconut. The ribs arch in the model. The side leaflets taper to points here.
+      stroke(64, 0, 0, 127, 2.5, 135, 170, false);
+      for (let i = 0; i < 91; i++) {
+        const f = (i + rand()) / 91, y = 2 + 119 * f, s = i % 2 ? -1 : 1;
+        const w = (8 + 53 * Math.sin(Math.PI * f) ** 0.64) * (0.64 + 0.39 * rand());
+        const arc = (8 + 0.18 * w) * (1 - f) + 3 * Math.sin(0.42 * i + s);
+        stroke(64, y, s * w, arc + 3.5 * rand(), 0.77 + 0.95 * rand(), 91 + 89 * rand(), 74 + 120 * rand(), false);
+      }
+    } else if (tile === 9) {
+      // Fan palm. Pleats and gaps are arranged around one petiole.
+      for (let i = 0; i < 39; i++) {
+        const a = (i - 19 + 0.5 * rand()) * 0.071, len = 0.83 + 0.17 * rand();
+        stroke(64, 2, Math.sin(a) * 61 * len, Math.cos(a) * 124 * len,
+          1.95 + 0.84 * rand(), 94 + 96 * rand(), 105 + 80 * rand(), false);
+      }
+    } else if (tile === 10 || tile === 11) {
+      // A tapered secondary leader. Recurved branchlets fill the silhouette
+      // between the larger, three-dimensional tiers, especially at a distance.
+      for (let k = 0; k < 54; k++) {
+        const f = (k + rand()) / 54, sign = k % 2 ? -1 : 1;
+        const x = 64 + drift * f, y = 20 + f * 101, a = 0.49 + rand() * 0.55;
+        const span = (1 - f) ** 0.79, dx = sign * a * (3 + 58 * span) * (1 - 0.33 * f), dy = 4 - span * (5 + 21 * rand());
+        stroke(x, y, dx, dy, 1.4, 89, 102, true);
+        const tone = 72 + 29 * f + 55 * rand();
+        for (let n = 0; n < 19; n++) {
+          const t = n / 20, u = x + t * dx, v = y + t * dy;
+          const tip = sign * (2 + 7 * rand()) * (1 - f * 0.6), down = 2 + 6 * rand();
+          stroke(u, v, tip, down, 1.50, tone + 37, 88, false);
+          stroke(u, v, tip, -down * span, 1.58, tone - 15, 102, false);
+        }
+      }
+    } else if (row === 3) {
+      // Alternating offshoots fan out along a drooping branch. Each offshoot
+      // has its own paired rows of needles and a shorter spray at its tip.
+      for (let k = 0; k < 38; k++) {
+        const f = (k + 0.5) / 38, sign = k % 2 ? -1 : 1, x = 64 + drift * f, y = 5 + 105 * f;
+        const dx = sign * (46 - 36 * f) * (0.69 + 0.48 * rand()), dy = (18 + 31 * rand()) * (1 - 0.77 * f);
+        const tone = 73 + 61 * f + 50 * rand();
+        stroke(x, y, dx, dy, 1.2, 94, 145, true);
+        for (let i = 1; i <= 24; i++) {
+          const u = i / 24, q = 0.13 + 0.18 * rand(), s = (i % 2 ? 1 : -1) * (0.07 + 0.18 * rand());
+          stroke(x + dx * u, y + dy * u, dx * q + dy * s, dy * q - dx * s,
+            0.66 + 0.73 * rand(), tone * (0.78 + 0.32 * u + 0.24 * rand()), 60 + 133 * rand(), false);
+        }
+      }
+    } else {
+      const clusters = row === 0 ? 79 : 58;
+      for (let k = 0; k < clusters; k++) {
+        const angle = 2.39996 * k + 0.8 * rand(), f = 0.17 + 0.83 * Math.sqrt(rand());
+        const reach = f * (48 + 7 * Math.sin(angle * 5 + tile));
+        const x = 64 + reach * Math.cos(angle) + drift * 0.4, y = 67 + reach * Math.sin(angle);
+        const bx = 64 + drift * y / 124, by = y * (0.31 + 0.42 * rand());
+        stroke(bx, by, x - bx, y - by, 0.65 + rand(), 83, 121, true);
+        const tone = 59 + 0.55 * y + 50 * rand() + 24 * f, warmth = 59 + 126 * rand();
+        for (let i = 0; i < 9; i++) {
+          const u = 0.53 + 0.49 * rand(), a = Math.atan2(y - by, x - bx) + (i % 2 ? 1 : -1) * (0.25 + rand());
+          const len = (row === 1 ? 14 : 10) * (0.56 + 0.69 * rand());
+          stroke(bx + (x - bx) * u, by + (y - by) * u, Math.cos(a) * len, Math.sin(a) * len,
+            len * (row === 1 ? 0.24 : 0.32), tone * (0.66 + 0.25 * u + 0.35 * rand()), warmth, false);
+        }
+      }
+    }
   }
-  out.from = out.n0 = out.c0 = out.e0 = null; out.kind = was; out.rank = rank;
-  return pts;
+  return pixels;
 }
-// A broad-crowned tree — the rain tree of the tropics (wide), the oak of the temperate woods (round, forking low):
-// a trunk that flares at the foot and forks into limbs, each carrying a mass of leaf, the whole crown about half as
-// deep as it is wide. From far off: the trunk, and each mass a plain lump. Nearer: the limbs, and each lump wrinkled
-// into a mass of eighty faces with leaves standing out all over it — a morph of the lump, with no moment at which
-// anything arrives (see massMorph).
-// petal: in flower (a plumeria, white, or an ohia, red): clusters lying on the crown.
+
+// The primary sprays carry the silhouette at every distance. Extra shoots (MORPH)
+// unfold from their attachment points, in the same distance band as the palms.
+const MORPH = 1.5;
+let sprayMap;
+function prepareSprays(){
+  if (sprayMap) return;
+  const data = leafAtlas(), previous = gl.getParameter(gl.TEXTURE_BINDING_2D);
+  sprayMap = gl.createTexture();
+  gl.bindTexture(gl.TEXTURE_2D, sprayMap);
+  gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, 512, 512, 0, gl.RGBA, gl.UNSIGNED_BYTE, data);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR_MIPMAP_LINEAR);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+  gl.generateMipmap(gl.TEXTURE_2D);
+  gl.bindTexture(gl.TEXTURE_2D, previous);
+}
+function bindSprays(){
+  if (!sprayMap) prepareSprays();
+  gl.activeTexture(gl.TEXTURE3); gl.bindTexture(gl.TEXTURE_2D, sprayMap);
+  gl.uniform1i(plantProg.u.sprays, 3);
+  gl.activeTexture(gl.TEXTURE0);
+}
+
+// One branch with a leafy cutout. The planes follow the tree in 3D, including
+// the roll of each bough. Their normals follow the canopy, independent of the
+// plane's facing, so the light wraps around a crown and each spray has volume.
+function spray(out, base, tip, side, normal, col, bend, row, rnd, detail){
+  const tile = row === 4 ? 10 + Math.floor(2 * rnd()) : row * 4 + Math.floor(4 * rnd());
+  const u = rnd() < 0.5 ? 0 : 1;
+  const corner = (p, w) => [p[0] + w * side[0], p[1] + w * side[1], p[2] + w * side[2]];
+  const A = corner(base, -0.90), B = corner(base, 0.90), C = corner(tip, 1), D = corner(tip, -1);
+  const uvA = [u, 0, tile], uvB = [1 - u, 0, tile], uvC = [1 - u, 1, tile], uvD = [u, 1, tile];
+  const k = 0.54 / (Math.hypot(...side) || 1), h = row === 3 ? -0.05 : row === 4 ? 0.10 : 0.50;
+  const facing = (s, y) => norm([normal[0] + s * k * side[0], normal[1] + y + s * k * side[1], normal[2] + s * k * side[2]]);
+  const nA = facing(-1, -h), nB = facing(1, -h), nC = facing(1, h), nD = facing(-1, h);
+  const tipMotion = row === 3 ? 0.39 : row === 4 ? 0.19 : 0.56;
+  out.kind = row >= 3 ? 4 : 5;
+  out.rank = detail ? (tile % 2 ? NEAREST : MORPH) : 0;
+  out.from = detail ? [base, base, base] : null;
+  out.uv = [uvA, uvB, uvC]; out.normals = [nA, nB, nC];
+  leaf(out, A, B, C, col, [bend, bend, bend], [0.09, 0.09, tipMotion]);
+  out.uv = [uvA, uvC, uvD]; out.normals = [nA, nC, nD];
+  leaf(out, A, C, D, col, [bend, bend, bend], [0.09, tipMotion, tipMotion]);
+  out.normals = out.uv = out.from = null; out.kind = out.rank = 0;
+}
+
+// Fill one branch tip with overlapping sprays. Upright fans give a broken
+// outline from the ground, crossing inclined shoots carry it in a flyover.
+function leafCluster(out, c, r, pal, rnd, bend, tone){
+  const row = pal === RAIN || pal === SHRUB ? 1 : 0;
+  const angle = rnd() * 6.2832, count = pal === BIRCH || pal === SHRUB ? 3 : 4;
+  const extra = !MATERIALS ? 3 : count === 3 ? 4 : 6;
+  for (let i = 0; i < count + extra; i++) {
+    const detail = i >= count, flat = i === count - 1 || pal === THORN && i === 1;
+    const a = angle + i * 2.39996 + rnd() * 0.45, x = Math.cos(a), z = Math.sin(a);
+    const base = flat ? -1.06 : detail ? 0.04 : -0.28;
+    const end = flat ? 1.06 : detail ? 1.04 + 0.23 * rnd() : 0.46 + 0.26 * rnd();
+    const bottom = flat ? -0.32 : detail ? -0.42 + rnd() * 0.62 : -1.00;
+    const height = flat ? 0.48 : detail ? -0.60 + 1.68 * rnd() : 0.93 + 0.24 * rnd();
+    const width = detail ? 0.45 + 0.26 * rnd() : 1.06, roll = (rnd() - 0.5) * (detail ? 0.94 : 0.33);
+    const foot = [c[0] + r[0] * x * base, c[1] + r[1] * bottom, c[2] + r[2] * z * base];
+    const tip = [c[0] + r[0] * x * end, c[1] + r[1] * height, c[2] + r[2] * z * end];
+    const side = [-z * width * r[0], roll * r[1], x * width * r[2]];
+    const col = mixc(pal.dark, pal.light, clamp(tone + 0.14 * height + 0.32 * (rnd() - 0.5), 0, 1));
+    const normal = [x * 0.55 + c[0], flat ? 0.88 : 0.23 + 0.16 * height, z * 0.55 + c[2]];
+    spray(out, foot, tip, side, normal, col, bend, row, rnd, detail);
+  }
+}
+
+// Rain trees, flowering trees and oaks share a low fork with different crown proportions.
 function broad(out, rnd, pal, wide, low, petal){
-  const H = (0.11 + 0.07 * rnd()) * (low ? 0.75 : 1), R = (0.11 + 0.06 * rnd()) * wide, sway = 0.05 * (H + R), fork = [0.02 * (rnd() - 0.5), H, 0.02 * (rnd() - 0.5)], knee = [fork[0] * 0.3, H * 0.25, fork[2] * 0.3];
+  const H = (0.11 + 0.07 * rnd()) * (low ? 0.75 : 1.08), R = (0.11 + 0.06 * rnd()) * wide, sway = 0.05 * (H + R);
+  const fork = [0.04 * (rnd() - 0.5), H, 0.04 * (rnd() - 0.5)], knee = [fork[0] * 0.45, H * 0.25, fork[2] * 0.18];
   limb(out, [0, -0.01, 0], knee, 0.017, 0.011, pal.bark, 4, 1, STILL, 0, 0.02 * sway);
   limb(out, knee, fork, 0.011, 0.008, pal.bark, 3, 1, STILL, 0.02 * sway, 0.25 * sway);
   limb(out, fork, [fork[0], H + 0.5 * R / wide, fork[2]], 0.008, 0.004, pal.bark, 3, 1, STILL, 0.25 * sway, 0.6 * sway);   // (on up into the crown)
-  const n = 5 + Math.floor(rnd() * 3), deep = 1.2 * R / Math.sqrt(wide), heart = [fork[0], H + 0.45 * deep, fork[2]], tone = 0.18 + 0.25 * rnd(), lobes = [];
+  const n = 5 + Math.floor(rnd() * 3), deep = 1.2 * R / Math.sqrt(wide), tone = 0.18 + 0.25 * rnd(), lobes = [];
   for (let l = 0; l < n; l++) {
-    const top = l === 0, a = l / (n - 1) * 6.2832 + rnd() * 0.8, off = top ? 0 : R * (0.46 + 0.24 * rnd()), up = top ? 0.60 * deep : deep * (0.10 + 0.42 * rnd());
-    const r = R * (top ? 0.60 : 0.44 + 0.16 * rnd()), ry = r * (0.78 + 0.2 * rnd()) / Math.pow(wide, 0.3);
-    lobes.push({ c: [fork[0] + off * Math.cos(a), H + up, fork[2] + off * Math.sin(a)], r: [r, ry, r], tone: tone + (top ? 0.10 : 0) + 0.12 * (rnd() - 0.5), off });
+    // Oaks fork low into irregular rounded clusters. Rain trees carry a flatter, layered canopy.
+    const top = l === 0, a = l / (n - 1) * 6.2832 + rnd() * 0.66, off = top ? 0 : R * (0.40 + 0.37 * rnd());
+    const up = top ? deep * (low ? 0.66 : 0.54) : deep * ((low ? 0.04 : 0.16) + 0.41 * rnd());
+    const r = R * (top ? 0.59 : 0.38 + 0.26 * rnd()), ry = r * ((low ? 0.79 : 0.53) + 0.34 * rnd()), aspect = 1 + 0.19 * Math.sin(3 * a);
+    lobes.push({ c: [fork[0] + off * Math.cos(a), H + up, fork[2] + off * Math.sin(a)], r: [r * aspect, ry, r / aspect], tone: tone + (top ? 0.16 : 0) + 0.26 * (rnd() - 0.5), off });
   }
-  for (const L of lobes) {                             // (each mass with its limb: the limb in its place from the first and as thick as nothing there; the mass a lump that wrinkles, its leaves lying on it — see massMorph)
-    if (L.off) { out.rank = MORPH; out.thin = true; limb(out, fork, [L.c[0], L.c[1] - 0.25 * L.r[1], L.c[2]], 0.0065, 0.003, pal.bark, 3, 2, [0, -0.12 * L.off, 0], 0.25 * sway, 0.7 * sway); out.thin = false; out.rank = 0; }
-    massMorph(out, L.c, L.r, heart, pal, rnd, sway, L.tone, 0.35, 16, 0.017);
+  for (const L of lobes) {
+    if (L.off) {
+      // Keep the supporting branch from a distance. Smaller forks emerge closer in.
+      const dx = L.c[0] - fork[0], dz = L.c[2] - fork[2];
+      const joint = [fork[0] + dx * 0.56, 0.5 * (H + L.c[1]) - 0.22 * L.off, fork[2] + dz * 0.56];
+      limb(out, fork, joint, 0.008, 0.005, pal.bark, 3, 1, STILL, 0.25 * sway, 0.44 * sway);
+      out.rank = MORPH; out.thin = true;
+      for (const side of [-0.36, 0.30]) {
+        const end = [L.c[0] + side * dz, L.c[1] + side * L.r[1] * 0.2, L.c[2] - side * dx];
+        limb(out, joint, end, 0.0048, 0, pal.bark, 3, 1, STILL, 0.44 * sway, sway);
+      }
+      out.thin = false; out.rank = 0;
+    }
+    leafCluster(out, L.c, L.r, pal, rnd, sway, L.tone);
   }
   if (petal) {                                         // in flower: small clusters lying on the crown, at any distance (part of the plain form: the detail grows under them)
     out.kind = 3; out.rank = 0; out.from = null;
@@ -1136,72 +1215,56 @@ function broad(out, rnd, pal, wide, low, petal){
     out.kind = 0; out.from = null;
   }
 }
-// A conifer — a spruce (dark, full), or a larch (lighter, slighter, with gaps): from far off a short trunk under
-// three cones of needles; nearer, tier on tier of boughs round a leader, each bough a drooping wedge, the tiers
-// turned against one another and shorter as they climb, the cones drawn in to be the dark of its middle. The boughs
-// are a morph of the cones: there is no moment at which a bough arrives.
+// Spruce and larch. Spiralling tiers of drooping, individually rolled boughs
+// run all the way up a narrow leader. A smaller offset tier fills in near by.
 function conifer(out, rnd, pal, slim, gaps){
-  const H = 0.26 + 0.16 * rnd(), R = H * (0.26 + 0.08 * rnd()) * slim, sway = 0.05 * H, tiers = 6 + Math.floor(rnd() * 2), tone = 0.2 + 0.4 * rnd(), turn0 = rnd() * 6.28;
-  limb(out, [0, -0.01, 0], [0, 0.24 * H, 0], 0.010, 0.008, pal.bark, 3, 1, STILL, 0, 0.05 * sway);
-  out.kind = 4; out.rank = -0.5; const cones = [];
-  const FOOT = [0.01, 0.30, 0.58];                      // (how high each cone's foot is, of the tree's height: the outline of the three is the outline of the tiers of boughs they turn into)
-  for (let t = 0; t < 3; t++) {                         // the cones
-    const f0 = FOOT[t], f1 = f0 + 0.50, r = R * (1 - f0 / 1.06) * (1 + 0.07 * t), y0 = H * f0, b0 = sway * f0 * f0, b1 = sway * f1 * f1, tip = [0, H * f1, 0];
-    for (let i = 0; i < 5; i++) {
-      const a0 = turn0 + (i + 0.5 * t) / 5 * 6.2832, a1 = a0 + 6.2832 / 5, A = [r * Math.cos(a0), y0, r * Math.sin(a0)], B = [r * Math.cos(a1), y0, r * Math.sin(a1)];
-      out.from = [[0, y0, 0], tip, [0, y0, 0]];
-      const col = mixc(pal.dark, pal.light, clamp(tone + 0.30 * (rnd() - 0.5) + 0.10 * t, 0, 1)); leaf(out, A, tip, B, col, [b0, b1, b0], [0.12, 0.30, 0.12]);
-      cones.push([A, tip, B, norm(cross(sub(tip, A), sub(B, A))), col, y0, tip[1], t, 0.18]);
-    }
-  }
-  // The boughs are a morph of the cones (see MORPH). Each bough is first drawn lying flat in one face of the cone its
-  // tier stands in — within the part of that cone that shows — with that face's colour, facing and snow; and lifts
-  // from it into its place, as the cone draws in behind it.
-  out.rank = MORPH; out.from = null; out.kind = 0; out.thin = true;
-  limb(out, [0, 0.24 * H, 0], [0, 0.95 * H, 0], 0.008, 0.002, pal.bark, 3, 2, STILL, 0.05 * sway, 0.9 * sway); out.thin = false; out.kind = 4;
-  const band = [[FOOT[0] * H + 0.002, FOOT[1] * H - 0.002], [FOOT[1] * H + 0.002, FOOT[2] * H - 0.002], [FOOT[2] * H + 0.002, (FOOT[2] + 0.5) * H - 0.008]];
-  for (let t = 0; t < tiers; t++) {                     // the boughs
-    const f = t / (tiers - 1), y = H * (0.16 + 0.70 * f), r = R * 1.12 * (1 - 0.80 * f) * (0.85 + 0.3 * rnd()), n = t > tiers - 3 ? 5 : 7, turn = rnd() * 6.28, drop = r * (0.55 - 0.25 * f), rise = H * 0.13 * (1 + 0.6 * f), b = sway * Math.pow(0.16 + 0.7 * f, 2), b3 = [b, b, b];
-    for (let i = 0; i < n; i++) {
+  const H = 0.26 + 0.16 * rnd(), R = H * (0.25 + 0.08 * rnd()) * slim, sway = 0.05 * H;
+  const tiers = 5 + Math.floor(rnd() * 2), tone = 0.16 + 0.35 * rnd(), turn = rnd() * 6.28;
+  const lean = H * 0.09 * (rnd() - 0.5), stem = f => [lean * f * f, H * f, 0];
+  limb(out, [0, -0.01, 0], stem(0.95), 0.008, 0.0005, pal.bark, 3, 1, STILL, 0, sway);
+  for (let t = 0; t < tiers; t++) {
+    const f = t / (tiers - 1), y = 0.24 + 0.65 * f, r = R * (1.10 - 0.85 * f) * (0.88 + 0.24 * rnd());
+    const count = 3, extra = MATERIALS ? 5 : 2;
+    for (let i = 0; i < count + extra; i++) {
       if (rnd() < gaps) continue;
-      const a = turn + (i + 0.3 * (rnd() - 0.5)) / n * 6.2832, w = 3.6 / n, k = 0.8 + 0.4 * rnd(), top = [0, y + rise, 0], under = [0, y - 0.2 * drop, 0];
-      const tip = [r * k * Math.cos(a), y - drop * k, r * k * Math.sin(a)], l = [0.52 * r * Math.cos(a - w), y - 0.30 * drop, 0.52 * r * Math.sin(a - w)], rr = [0.52 * r * Math.cos(a + w), y - 0.30 * drop, 0.52 * r * Math.sin(a + w)];
-      const c1 = mixc(pal.dark, pal.light, clamp(tone + 0.25 * f + 0.25 * (rnd() - 0.5), 0, 1)), c2 = mixc(pal.dark, pal.light, clamp(tone + 0.25 * f + 0.25 * (rnd() - 0.5) - 0.12, 0, 1)), sh = [pal.dark[0] * 0.55, pal.dark[1] * 0.55, pal.dark[2] * 0.55];
-      const cone = y < FOOT[1] * H ? 0 : y < FOOT[2] * H ? 1 : 2, face = strike(cones.filter(T => T[7] === cone), [0, 0.5 * (band[cone][0] + band[cone][1]), 0], [Math.cos(a), 0, Math.sin(a)])[1], mine = [face], a0 = Math.atan2(face[0][2], face[0][0]);
-      const within = ang => { let d = (ang - a0) % 6.2832; if (d < -1.2) d += 6.2832; return a0 + clamp(d, 0.04, 1.2166); };   // (…held within the one face of the cone that the bough stands before: so that it lies IN that face, all of it, and takes that face's colour, facing and snow)
-      const lie = (q, ang, k) => { const an = within(ang); return [[0, clamp(q[1], band[cone][0], band[cone][1]), 0], [Math.cos(an), 0, Math.sin(an)], k]; };   // (a corner's place on the cone: straight out from the leader at its own height, held within the part of the cone that shows)
-      const Rt = lie(top, a, 1.006), Ri = lie(tip, a, 1.006), Rl = lie(l, a - w, 1.006), Rr = lie(rr, a + w, 1.006), Ru = lie(under, a, 0.90);
-      fromPlain(out, mine, [Rt, Ri, Rl]); leaf(out, top, tip, l, c1, b3, [0.1, 0.5, 0.3]);
-      fromPlain(out, mine, [Rt, Rr, Ri]); leaf(out, top, rr, tip, c2, b3, [0.1, 0.3, 0.5]);
-      fromPlain(out, mine, [Ru, Rl, Ri]); leaf(out, under, l, tip, sh, b3, [0.1, 0.3, 0.5]);
-      fromPlain(out, mine, [Ru, Ri, Rr]); leaf(out, under, tip, rr, sh, b3, [0.1, 0.5, 0.3]);
+      const detail = i >= count;
+      const a = turn + t * 2.39996 + (i + (detail ? 0.50 : 0) + 0.37 * rnd()) * 6.2832 / count;
+      const x = Math.cos(a), z = Math.sin(a), length = r * (0.84 + 0.36 * rnd()) * (detail ? 0.84 : 1);
+      const start = y + (detail ? 0.06 : 0) + 0.076 * (rnd() - 0.5), p = stem(start);
+      const drop = Math.min(H * 0.17, length * (0.37 + 0.42 * rnd()) * (1 - 0.46 * f));
+      const tip = [p[0] + length * x, p[1] - drop, p[2] + length * z];
+      const width = length * (detail ? 0.48 : 0.62), roll = (rnd() - 0.5) * 1.96;
+      const side = [-z * width, width * roll, x * width];
+      const col = mixc(pal.dark, pal.light, clamp(tone + 0.28 * f + 0.26 * (rnd() - 0.5), 0, 1));
+      spray(out, p, tip, side, [x, 0.32 + 0.31 * rnd(), z], col, sway * start * start, 3, rnd, detail);
     }
   }
-  out.kind = 0; out.rank = 0; out.from = out.n0 = out.c0 = out.e0 = null;
+  // Two crossed, tapered sprays fill in above the lower whorls, with shorter
+  // branchlets up to the tip. These share the motion and colour of the stem.
+  const spread = R * (gaps ? 0.64 : 0.79);
+  for (let i = 0; i < 2; i++) {
+    const a = turn + i * 1.571, x = Math.cos(a), z = Math.sin(a);
+    const p = stem(0.11 + i * 0.06), tip = stem(1.08 - i * 0.03);
+    p[0] += x * 0.08 * R; p[2] += z * 0.08 * R;
+    spray(out, p, tip, [-z * spread, 0, x * spread], [x, 0.26 + i * 0.09, z],
+      mixc(pal.dark, pal.light, tone + 0.12), sway, 4, rnd, false);
+  }
 }
-// A birch: a thin white trunk marked with black, and a light, airy crown of small masses of leaf hung up its top half
-// (from far off, two lumps: one over the other).
+
+// Birch. Small groups of leaves rise on gently leaning white trunks.
 function birch(out, rnd){
   const H = 0.26 + 0.12 * rnd(), sway = 0.07 * H, lean = [0.03 * (rnd() - 0.5), 0, 0.03 * (rnd() - 0.5)], top = [lean[0], H * 0.9, lean[2]];
   limb(out, [0, -0.01, 0], top, 0.0075, 0.0025, BIRCH.bark, 3, 2, STILL, 0, sway);
-  const n = 5 + Math.floor(rnd() * 2), heart = [lean[0], H * 0.7, lean[2]], tone = 0.35 + 0.3 * rnd(), lobes = [];
+  const n = 5 + Math.floor(rnd() * 2), tone = 0.35 + 0.3 * rnd(), lobes = [];
   for (let l = 0; l < n; l++) {
     const f = 0.45 + 0.55 * l / (n - 1), a = l * 2.4 + rnd(), off = H * 0.16 * (1.15 - f) * (0.6 + 0.6 * rnd()), r = H * (0.10 + 0.05 * rnd()) * (1.2 - 0.5 * f);
     lobes.push({ c: [lean[0] * f + off * Math.cos(a), H * f, lean[2] * f + off * Math.sin(a)], r: [r, r * 0.85, r], f, tone: tone + 0.15 * (rnd() - 0.5) });
   }
-  out.rank = -0.3;                                      // (the plain form: its crown two lumps, one over the other)
-  const plain = [], low = [lean[0] * 0.6, H * 0.58, lean[2] * 0.6], high = [lean[0] * 0.88, H * 0.88, lean[2] * 0.88];
-  mass(out, low, [H * 0.20, H * 0.22, H * 0.20], heart, BIRCH, rnd, 1, sway * 0.34, tone, 0.6, 0, { keep: plain, tag: 0 });
-  mass(out, high, [H * 0.12, H * 0.17, H * 0.12], heart, BIRCH, rnd, 1, sway * 0.77, tone + 0.06, 0.6, 0, { keep: plain, tag: 1 });
-  out.rank = 0;                                         // (the marks on its bark: there from any distance)
-  for (let k = 0; k < 3; k++) { const y = H * (0.12 + 0.2 * k + 0.1 * rnd()), a = rnd() * 6.28, r = 0.0078, m = [r * Math.cos(a + 0.8) * 1.05, y + 0.006, r * Math.sin(a + 0.8) * 1.05]; leaf(out, [r * Math.cos(a), y, r * Math.sin(a)], [r * Math.cos(a + 1.6), y + 0.004, r * Math.sin(a + 1.6)], [m[0], y + 0.012, m[2]], [0.03, 0.03, 0.03], STILL, STILL); }
-  out.rank = MORPH;                                     // (its small masses are a morph of the two lumps: each face of each begins lying in a face of the lump nearer it, with its leaves — see MORPH)
   for (const L of lobes) {
-    const at = [lean[0] * L.f, H * L.f * 0.9, lean[2] * L.f], which = L.f < 0.76 ? 0 : 1;
-    out.thin = true; limb(out, at, L.c, 0.0022, 0.0012, [BIRCH.bark[0] * 0.5, BIRCH.bark[1] * 0.5, BIRCH.bark[2] * 0.5], 3, 1, STILL, sway * L.f * L.f, sway * L.f * L.f); out.thin = false;
-    mass(out, L.c, L.r, heart, BIRCH, rnd, 1, sway * L.f * L.f, L.tone, 0.6, 0.5, { plain: plain.filter(T => T[7] === which), eye: which ? high : low, leaves: 8, long: 0.013 });
+    const at = [lean[0] * L.f, H * L.f * 0.9, lean[2] * L.f], bend = sway * L.f * L.f;
+    limb(out, at, L.c, 0.0025, 0, BIRCH.bark, 3, 1, STILL, bend, bend);
+    leafCluster(out, L.c, L.r, BIRCH, rnd, bend, L.tone);
   }
-  out.rank = 0;
 }
 // An acacia, as stands on a savanna: a trunk that forks low into spreading limbs, each holding up a thin flat pad
 // of leaf, the pads level with one another. From far off: a leaning trunk under one wide flat crown.
@@ -1210,21 +1273,12 @@ function acacia(out, rnd){
   const fork = [lean[0] * 0.4, H * 0.45, lean[2] * 0.4], crown = [lean[0], H, lean[2]], tone = 0.30 + 0.3 * rnd(), turn = rnd() * 6.28;
   limb(out, [0, -0.01, 0], fork, 0.013, 0.009, THORN.bark, 4, 1, STILL, 0, 0.1 * sway);
   limb(out, fork, [crown[0], H - 0.01, crown[2]], 0.008, 0.005, THORN.bark, 3, 1, STILL, 0.1 * sway, sway);   // (a stem on up into the crown)
-  out.rank = -1; const plain = [];                      // (the plain form: one flat crown, which draws in as the pads lift from it)
-  const rim = [0, 1, 2, 3, 4, 5].map(i => { const t = turn + (i + 0.4 * (rnd() - 0.5)) / 6 * 6.2832, q = R * (0.8 + 0.4 * rnd()); return [crown[0] + q * Math.cos(t), H + 0.012 * (rnd() - 0.5), crown[2] + q * Math.sin(t)]; });
-  const cap = [crown[0], H + 0.20 * R, crown[2]], under = [crown[0], H - 0.08 * R, crown[2]], shade = [THORN.dark[0] * 0.5, THORN.dark[1] * 0.5, THORN.dark[2] * 0.5], b3 = [sway, sway, sway];
-  out.from = [crown, crown, crown];
-  for (let i = 0; i < 6; i++) { const j = (i + 1) % 6, col = mixc(THORN.dark, THORN.light, clamp(tone + 0.4 * (rnd() - 0.5), 0, 1)); leaf(out, rim[i], cap, rim[j], col, b3, [0.4, 0.2, 0.4]); leaf(out, rim[j], under, rim[i], shade, b3, [0.4, 0.2, 0.4]);
-    plain.push([rim[i], cap, rim[j], norm(cross(sub(cap, rim[i]), sub(rim[j], rim[i]))), col, 0, 0, 0, 0.33], [rim[j], under, rim[i], norm(cross(sub(under, rim[j]), sub(rim[i], rim[j]))), shade, 0, 0, 0, 0.33]); }
-  out.rank = MORPH; out.from = null;                    // (the pads are a morph of the flat crown: each face of each begins lying in a face of it — see MORPH)
-  const within = [crown[0], H + 0.04 * R, crown[2]];
-  const n = 4 + Math.floor(rnd() * 3), heart = [lean[0], H * 0.9, lean[2]];
+  const n = 4 + Math.floor(rnd() * 3);
   for (let l = 0; l < n; l++) {
-    const a = l / n * 6.2832 + rnd() * 0.7, off = l === 0 ? 0.15 * R : R * (0.55 + 0.25 * rnd()), c = [lean[0] + off * Math.cos(a), H * (0.97 + 0.10 * rnd()) + (l === 0 ? 0.03 : 0), lean[2] + off * Math.sin(a)], r = R * (0.42 + 0.18 * rnd());
-    out.thin = true; limb(out, fork, [c[0], c[1] - 0.018, c[2]], 0.006, 0.0025, THORN.bark, 3, 3, [0, 0.05 * off, 0], 0.1 * sway, sway); out.thin = false;
-    mass(out, c, [r, r * 0.20, r], heart, THORN, rnd, 1, sway, tone + 0.15 * (rnd() - 0.5), 0.8, 0.1, { plain, eye: within });
+    const a = turn + l / n * 6.2832 + rnd() * 0.7, off = l === 0 ? 0.15 * R : R * (0.55 + 0.25 * rnd()), c = [lean[0] + off * Math.cos(a), H * (0.97 + 0.10 * rnd()) + (l === 0 ? 0.03 : 0), lean[2] + off * Math.sin(a)], r = R * (0.42 + 0.18 * rnd());
+    limb(out, fork, c, 0.005, 0, THORN.bark, 3, 2, [0, 0.14 * off, 0], 0.1 * sway, sway);
+    leafCluster(out, c, [r, r * 0.27, r], THORN, rnd, sway, tone + 0.15 * (rnd() - 0.5));
   }
-  out.rank = 0; out.from = null;
 }
 // A boulder: a few rough facets of the island's stone.
 const STONE = [[0.42, 0.40, 0.36], [0.075, 0.072, 0.07]];   // pale limestone; basalt
@@ -1240,8 +1294,8 @@ function boulder(out, x, y, z, rnd, size, stone){
 }
 
 // The library. For each kind of plant: how many shapes of it there are, and how one is made (at the origin, of size
-// 1, any flowers white, a palm leaning toward +x; and, for some, by how much the model so made is scaled). A shape is made, and handed to the GPU, the first time one of it
-// is planted: none of it is work the page does before it flies, and no chunk waits on more than the few it is first to grow.
+// 1, any flowers white, a palm leaning toward +x; and, for some, by how much the model so made is scaled).
+// Loading builds what it can in short slices. The first chunk to need a missing shape builds it on demand.
 const WHITE = [1, 1, 1];
 const MAKERS = {
   coconut: [4, (o, r) => coconut(o, 0, 0, 0, r, 0, 1)], fan: [3, (o, r) => fanPalm(o, 0, 0, 0, r)], banana: [3, (o, r) => banana(o, 0, 0, 0, r)],
@@ -1251,34 +1305,34 @@ const MAKERS = {
   spruce: [4, (o, r) => conifer(o, r, SPRUCE, 1, 0), 0.84], larch: [3, (o, r) => conifer(o, r, LARCH, 0.9, 0.25), 0.84], birch: [3, (o, r) => birch(o, r), 0.78, true], thorn: [4, (o, r) => acacia(o, r), 0.90],
   rock0: [3, (o, r) => boulder(o, 0, 0, 0, r, 1, STONE[0])], rock1: [3, (o, r) => boulder(o, 0, 0, 0, r, 1, STONE[1])],
 };
-const LIB = { buf: null, buf2: null, at: 0, room: 3 * 18000, models: [], forms: [], morph: [], kinds: {} };   // (models: where each shape's corners are in the buffer, and how many of them are there from any distance, from nearer, and in all; room: corners it can hold)
-const LIB_SORT = new Float32Array(VEG.a.length), LIB_SORT2 = new Float32Array(VEG.x.length);   // (LIB_SORT2, LIB.buf2: beside each corner, what it has where it comes from; LIB.morph: whether a shape's detail is a morph of its plain form)
+const LIB = { buf: null, buf2: null, at: 0, room: 3 * 9000, models: [], forms: [], morph: [], kinds: {} };   // (models: where each shape's corners are in the buffer, and how many of them are there from any distance, from nearer, and in all; room: corners it can hold)
+const LIB_SORT = new Float32Array(VEG.a.length), LIB_SORT2 = new Uint8Array(VEG.x.length);   // same vertex order for the model and its atlas addresses
 const FLOW = { e: null, ax: null, c: 0, env: new Float32Array(16), b: 0, hush: 0, gone: false, cut: false, t: 0 };   // the eye's own motion over the Earth, for the leaves' mottle (see PLANT_VS): where it was and how it looked a frame ago; how much it is moving (c) and the most it has moved in each tenth of a second lately (env, b); how much of the mottle is hidden (hush); whether it has gone altogether and waits for stillness (gone)
 function libShape(name, v){                           // which model is shape v of a kind: made now, if this is the first of it to be planted
   const K = LIB.kinds[name] || (LIB.kinds[name] = []);
   if (K[v] !== undefined) return K[v];
-  if (!LIB.buf) { LIB.buf = gl.createBuffer(); gl.bindBuffer(gl.ARRAY_BUFFER, LIB.buf); gl.bufferData(gl.ARRAY_BUFFER, LIB.room * 64, gl.STATIC_DRAW); LIB.buf2 = gl.createBuffer(); gl.bindBuffer(gl.ARRAY_BUFFER, LIB.buf2); gl.bufferData(gl.ARRAY_BUFFER, LIB.room * 36, gl.STATIC_DRAW); }
+  if (!LIB.buf) { LIB.buf = gl.createBuffer(); gl.bindBuffer(gl.ARRAY_BUFFER, LIB.buf); gl.bufferData(gl.ARRAY_BUFFER, LIB.room * 64, gl.STATIC_DRAW); LIB.buf2 = gl.createBuffer(); gl.bindBuffer(gl.ARRAY_BUFFER, LIB.buf2); gl.bufferData(gl.ARRAY_BUFFER, LIB.room * 4, gl.STATIC_DRAW); }
   let s = 0x2f6b1 + v * 7919; for (let i = 0; i < name.length; i++) s = (Math.imul(s, 31) + name.charCodeAt(i)) | 0;
   const rnd = () => { s = (Math.imul(s ^ (s >>> 15), 2246822519) + 0x9e3779b9) | 0; return ((s ^ (s >>> 13)) >>> 0) / 4294967296; };
-  VEG.n = 0; VEG.kind = 0; VEG.rank = 0; VEG.from = VEG.n0 = VEG.c0 = VEG.e0 = null; VEG.thin = false; MAKERS[name][1](VEG, rnd);
+  VEG.n = 0; VEG.kind = 0; VEG.rank = 0; VEG.from = VEG.uv = VEG.normals = null; VEG.thin = false; MAKERS[name][1](VEG, rnd);
   const big = MAKERS[name][2] || 1;                    // (a kind's own scale: the new trees are made a little large, and brought to the height today's stand)
-  if (big !== 1) for (let t = 0; t < VEG.n; t += 16) { VEG.x[t / 16 * 9 + 6] *= big; VEG.x[t / 16 * 9 + 7] *= big; VEG.a[t] *= big; VEG.a[t + 1] *= big; VEG.a[t + 2] *= big; VEG.a[t + 9] *= big; VEG.a[t + 12] *= big; VEG.a[t + 13] *= big; VEG.a[t + 14] *= big; }
+  if (big !== 1) for (let t = 0; t < VEG.n; t += 16) { VEG.a[t] *= big; VEG.a[t + 1] *= big; VEG.a[t + 2] *= big; VEG.a[t + 3] *= big; VEG.a[t + 12] *= big; VEG.a[t + 13] *= big; VEG.a[t + 14] *= big; }
   // (its triangles put in the order of their ranks: what is there from any distance, then the nearer detail, then the nearest)
   const all = Math.min(VEG.n / 16, LIB.room - LIB.at), at = [0, 0, 0];
   for (let pass = 0, n = 0; pass < 3; pass++) {
-    for (let t = 0; t < all * 16; t += 48) { const rank = VEG.a[t + 11]; if ((rank <= 0 ? 0 : rank <= NEARER || rank === MORPH ? 1 : 2) === pass) { LIB_SORT.set(VEG.a.subarray(t, t + 48), n); LIB_SORT2.set(VEG.x.subarray(t / 16 * 9, t / 16 * 9 + 27), n / 16 * 9); n += 48; } }
+    for (let t = 0; t < all * 16; t += 48) { const rank = VEG.a[t + 11]; if ((rank <= 0 ? 0 : rank <= NEARER || rank === MORPH ? 1 : 2) === pass) { LIB_SORT.set(VEG.a.subarray(t, t + 48), n); LIB_SORT2.set(VEG.x.subarray(t / 4, t / 4 + 12), n / 4); n += 48; } }
     at[pass] = n / 16;
   }
   gl.bindBuffer(gl.ARRAY_BUFFER, LIB.buf); gl.bufferSubData(gl.ARRAY_BUFFER, LIB.at * 64, LIB_SORT.subarray(0, all * 16));
-  gl.bindBuffer(gl.ARRAY_BUFFER, LIB.buf2); gl.bufferSubData(gl.ARRAY_BUFFER, LIB.at * 36, LIB_SORT2.subarray(0, all * 9));
+  gl.bindBuffer(gl.ARRAY_BUFFER, LIB.buf2); gl.bufferSubData(gl.ARRAY_BUFFER, LIB.at * 4, LIB_SORT2.subarray(0, all * 4));
   { let m = false; for (let t = 11; t < all * 16; t += 16) if (VEG.a[t] > 1.25) { m = true; break; } LIB.morph.push(m); }
   LIB.models.push(LIB.at, at[0], at[1], at[2]); LIB.at += all;
   { let reach = 0, bot = 1e9, top = 0;                 // (its form, for the camera's sake: see PLANT_VS)
-    for (let t = 0; t < all * 16; t += 16) { reach = Math.max(reach, Math.hypot(VEG.a[t], VEG.a[t + 2])); top = Math.max(top, VEG.a[t + 1]); if (VEG.a[t + 10] > 0.001) bot = Math.min(bot, VEG.a[t + 1]); }
+    for (let t = 0; t < all * 16; t += 16) { reach = Math.max(reach, Math.hypot(VEG.a[t], VEG.a[t + 2])); top = Math.max(top, VEG.a[t + 1]); if (VEG.a[t + 7] > 0.001) bot = Math.min(bot, VEG.a[t + 1]); }
     LIB.forms.push(reach, bot > top ? 0 : Math.max(bot, 0), top, MAKERS[name][3] ? 1 : 0); }   // (…and whether it is a tree that stands leafless on snow)
   return K[v] = LIB.models.length / 4 - 1;
 }
-const PLANTS = [], PLANT_ORDER = [], PLANT_BUF = new Float32Array(16 * 1600);   // a chunk's plants as they are planted: each its shape (and, after the point, its own number), place, size, turn, tone and one thing more
+const PLANTS = [], PLANT_ORDER = [], PLANT_CAP = 1600, PLANT_BUF = new Float32Array(9 * PLANT_CAP);   // a chunk's plants as they are planted: each its shape (and, after the point, its own number), place, size, turn, tone and one thing more
 
 const CH = 8, N = 40, CELL = CH / N;                  // a chunk of a map; cells per side, for ground with everything on it
 const NF = 16, NM = 32;                               // and for bare ground, seen from further off: the planet's, and the moon's (which has no sea to hide its edges)
@@ -1296,7 +1350,10 @@ const fineIdx = quads(2 * N), farFineIdx = quads(2 * NF);   // for ground that h
 // spread evenly over it (each blade: where in the square, its rank in that order, three numbers of its own; and for
 // each of its three corners which side of the blade and how far up). Every cell of ground that grows grass draws the
 // sod — as many of its blades as the cell's distance from the eye calls for — laid on the cell's own four heights.
-const SOD_N = 512;
+// Keep the same roots, wind and downwash in Performance, with fewer and
+// slightly wider blades. The CPU and vertex shader share this density curve.
+const lightGrass = sky.quality && sky.quality.level === "performance";
+const SOD_N = lightGrass ? 256 : 512;
 const SOD = (() => {
   const a = new Float32Array(SOD_N * 3 * 8); let s = 0x51ed27;
   const r = () => { s = (Math.imul(s ^ (s >>> 15), 2246822519) + 0x9e3779b9) | 0; return ((s ^ (s >>> 13)) >>> 0) / 4294967296; };
@@ -1311,9 +1368,9 @@ const SODS = new Float32Array(16 * 6400);             // where a chunk's cells o
 // the distance, down to SWARD.thin of it at SWARD.far, with a last fade to nothing from SWARD.fade. A blade stands
 // while its rank is under that share, and grows out of the ground as the two meet (see GRASS_VS, which has the same
 // numbers): nothing appears at once. GROW: the share is let pass 1 close by, so that the last blade is full grown too.
-const SWARD = { full: 0.6, far: 11, fade: 8.6, thin: 0.05, band: 0.25, close: 4, coarse: 5 };
+const SWARD = { full: lightGrass ? 0.48 : 0.6, far: lightGrass ? 7 : 11, fade: lightGrass ? 5.4 : 8.6, thin: 0.05, band: 0.25, close: 4, coarse: 5 };
 SWARD.grow = 1 / (1 - SWARD.band); SWARD.power = Math.log(SWARD.grow / SWARD.thin) / Math.log(SWARD.far / SWARD.full);
-const DETAIL = [4.5, 2.2];                               // plants: no detail beyond the first distance; all of it within the second (see leaf, and PLANT_VS)
+const DETAIL = lightGrass ? [3.0, 1.45] : [4.5, 2.2];                               // plants: no detail beyond the first distance; all of it within the second (see leaf, and PLANT_VS)
 const BORN = [14, 1.0];                              // plants: ground built in sight further off than the first distance has its plants come in over so many seconds from when it is built (see PLANT_VS); nearer ground has them at once
 const swardShare = d => SWARD.grow * Math.pow(SWARD.full / Math.max(d, SWARD.full), SWARD.power) * (1 - sstep(SWARD.fade, SWARD.far, d));
 const moonIdx = quads(NM);
@@ -1332,6 +1389,28 @@ const wild = (kind, like) => ({ kind, growth: GROWTH[like], real: true, seed: 0 
 const SWARD_REAL = [0.30, 0.50, 0.60, 1, 1, 0.40, 0.45, 0], SWARD_TALL = [1.0, 0.75, 0.8, 1.15, 1.0, 0.9, 0.55, 0.7], SWARD_SEED = [0, 0.03, 0.05, 0.14, 0.08, 0.10, 0, 0];
 const WILDS = { jungle: wild(RAINFOREST, JUNGLE), meadow: wild(VELD, MEADOW), taiga: wild(TAIGA, BAR), woods: wild(WOODS, BAR), plains: wild(PLAINS, BAR), bush: wild(BUSH, BAR), fell: wild(FELL, BAR), waste: wild(WASTE, BAR) };
 const COUNTRY = [null, null, WILDS.fell, WILDS.taiga, WILDS.woods, WILDS.jungle, WILDS.meadow, WILDS.plains, WILDS.bush, WILDS.waste];   // by terrain.js's class of land cover
+// The same broad patches as countryAt's noise3(up * radius * 0.9). Working in
+// globe coordinates keeps a grove continuous across chunks and cube faces.
+// The shader also uses this field to paint crowns beyond the individual trees.
+function groveCorner(x, y, z) {
+  x *= 0.1031; y *= 0.1030; z *= 0.0973;
+  x -= Math.floor(x); y -= Math.floor(y); z -= Math.floor(z);
+  const d = x * (y + 33.33) + y * (z + 33.33) + z * (x + 33.33);
+  const h = (x + y + 2 * d) * (z + d);
+  return h - Math.floor(h);
+}
+function groveRow(x, y, z, t) {
+  const left = groveCorner(x, y, z);
+  return left + t * (groveCorner(x + 1, y, z) - left);
+}
+function groveAt(p) {
+  const x = 0.9 * p[0], y = 0.9 * p[1], z = 0.9 * p[2];
+  const i = Math.floor(x), j = Math.floor(y), k = Math.floor(z);
+  const a = sstep(0, 1, x - i), b = sstep(0, 1, y - j), c = sstep(0, 1, z - k);
+  const lo = (1-b) * groveRow(i, j, k, a) + b * groveRow(i, j+1, k, a);
+  const hi = (1-b) * groveRow(i, j, k+1, a) + b * groveRow(i, j+1, k+1, a);
+  return sstep(0.22, 0.70, lo + c * (hi - lo));
+}
 // The shore. A corner of the ground's mesh that is in the sea lies at the sea's own level (its bed is not in the
 // mesh), and the water is drawn where the number inland is under nothing and the ground stands under SHORE_H of
 // height: or the sea would be painted up a cliff's face (see LAND_FS). Left at that, a coast follows the mesh and
@@ -1473,15 +1552,16 @@ function shoreMesh(grid, n, alt){
   const all = new Float32Array(grid.length + more.length); all.set(grid); all.set(more, grid.length);
   return { grid: all, idx: idx.subarray(0, m) };
 }
-// part: where given, the build is spread over several calls — part.rows of the grid's rows a call; until the last
-// of them the part itself is handed back, and nothing has been given to the GPU (see tendLand).
+// A near chunk can take several calls. Keep its own unfinished rows, never a half-written GPU buffer.
+const chunkLate = part => part && part.ms > 0 && performance.now() - part.began >= part.ms;
 function buildGround(b, x0, z0, n, part){
   const cell = (b.ch || CH) / n, W = n + 3, earth = b === planet && real === 1, list = b === planet ? islesIn(x0 - cell, z0 - cell, x0 + CH + cell, z0 + CH + cell) : null;
   if (list && !list.length && !earth) return null;
-  const st = part && part.hts ? part : Object.assign(part || {}, { hts: new Float32Array(W * W), ds: new Float32Array(W * W), who: list ? new Array(W * W) : null, was: list ? new Float32Array(W * W) : null, alt: earth ? new Float32Array(W * W) : null, more: new Float32Array(W * W * 3), most: -9, j: 0 });
+  const st = part && part.hts ? part : Object.assign(part || {}, { hts: new Float32Array(W * W), ds: b.land ? null : new Float32Array(W * W), who: list && (!earth || n >= N) ? new Array(W * W) : null, was: list ? new Float32Array(W * W) : null, alt: earth ? new Float32Array(W * W) : null, more: b.land ? null : new Float32Array(W * W * 3), most: -9, j: 0 });
   const { hts, ds, who, was, alt, more } = st, p = [0, 0, 0], j1 = part ? Math.min(W, st.j + part.rows) : W;
   let most = st.most;
   for (let j = st.j; j < j1; j++) for (let i = 0; i < W; i++) {
+    if (!i && j > st.j && !(j & 3) && chunkLate(part)) { st.j = j; st.most = most; return part; }
     const k = j * W + i, x = x0 + (i - 1) * cell, z = z0 + (j - 1) * cell;
     if (list) {
       let d = list.length ? shoreOf(list, x, z) : -9, isle = d > -9 ? shore.isle : null, h = d <= 0 ? 0 : relief(isle, x, z, d), stood = h;
@@ -1495,19 +1575,21 @@ function buildGround(b, x0, z0, n, part){
         alt[k] = earthLand.alt;
         if (g > h) {
           h = g; stood = earthLand.was; d = 0.06 + 9 * stood; isle = null; more[k * 3] = -1;
-          const kind = terra.earth.cover(p[0], p[1], -p[2]), wt = terra.earth.weights, warm = Math.abs(p[1]) < 0.47 * Math.hypot(p[0], p[1], p[2]);
+          const kind = earthLand.alt > 250 ? earthLand.kind : terra.earth.cover(p[0], p[1], -p[2]), wt = terra.earth.weights;
           more[k * 3 + 1] = wt[0];                                                 // how much of a lake
-          if (wt[0] < 0.3) isle = kind === 7 && warm && terra.earth.green(p[0], p[1], -p[2]) > 0.35 ? WILDS.meadow : COUNTRY[kind];
+          if (who && wt[0] < 0.3) isle = kind === 7 && Math.abs(p[1]) < 0.47 * Math.hypot(p[0], p[1], p[2]) && terra.earth.green(p[0], p[1], -p[2]) > 0.35 ? WILDS.meadow : COUNTRY[kind];
         } else if (d <= 0) { if (d <= -9) more[k * 3] = -1; d = Math.max(d, earthLand.was * 14); }   // (the sea is as far "offshore" as it is deep: 14 units of depth to the unit, as its depth stood at EARTH_WAS; and where no island is near, its bed is the real ground's to colour)
       }
-      ds[k] = d; who[k] = isle; hts[k] = SEA + h; was[k] = stood; if (d > most) most = d;
+      ds[k] = d; if (who) who[k] = isle; hts[k] = SEA + h; was[k] = stood; if (d > most) most = d;
     }
     else if (b.land) { most = 9; hts[k] = SEA + b.land(onGlobe(b, x, SEA, z, p)); }   // (one of the other planets: its own ground — see /planets.js)
     else { most = 9; hts[k] = moonLand(onGlobe(b, x, SEA, z, p)); ds[k] = moonLand.rim; more[k * 3] = moonLand.floor; more[k * 3 + 1] = moonLand.mare; more[k * 3 + 2] = moonLand.ray; }   // (the moon: how much of a rim, and of a crater's floor, go where an island's shore and growth would)
   }
+  const sampled = j1 > st.j;
   st.most = most; st.j = j1;
   if (j1 < W) return part;                             // (more rows to come)
   if (most < -0.3) return null;                        // nothing here but water, which is the sea's to draw
+  if (sampled && chunkLate(part)) return part;
   if (b.land) {                                        // one of the other planets: bare ground, with a skirt let down all round its edge — so that where a finely built chunk meets a coarse one, no sky shows between their edges
     const M = n + 3, skirted = new Float32Array(M * M * 11), drop = 1.6 * cell;
     for (let j = 0, q = 0; j < M; j++) for (let i = 0; i < M; i++, q += 11) {
@@ -1517,9 +1599,11 @@ function buildGround(b, x0, z0, n, part){
     const buf = gl.createBuffer(); gl.bindBuffer(gl.ARRAY_BUFFER, buf); gl.bufferData(gl.ARRAY_BUFFER, skirted, gl.STATIC_DRAW);
     return { b, grid: buf, most, hts, ds, who, W, cell, x0, z0, veg: null, vegN: 0, grass: null, grassN: 0 };
   }
-  const grid = new Float32Array((n + 1) * (n + 1) * 11), smooth = b === moon && n === N && moon.fx && moonMaps ? Math.floor(x0 / PITCH + 3) : -1, tilt = [0, 0, 0];   // (the Moon's ground near the camera, once its close look is in: see moonTilt)
+  const grid = st.grid || new Float32Array((n + 1) * (n + 1) * 11), smooth = b === moon && n === N && moon.fx && moonMaps ? Math.floor(x0 / PITCH + 3) : -1, tilt = [0, 0, 0];   // (the Moon's ground near the camera, once its close look is in: see moonTilt)
   const taller = k => list && more[k * 3] < 0 && hts[k] > SEA ? Math.min(Math.max(was[k] / (hts[k] - SEA), 1), Math.max(EARTH_WAS / EARTH_TALL, 1)) : 0;   // (of the real land; 0: sea, or an island's)
-  for (let j = 0, q = 0; j <= n; j++) for (let i = 0; i <= n; i++) {
+  const row = st.normalRow || 0;
+  for (let j = row, q = row * (n + 1) * 11; j <= n; j++) for (let i = 0; i <= n; i++) {
+    if (!i && j > row && !(j & 3) && chunkLate(part)) { st.normalRow = j; st.grid = grid; return part; }
     const k = (j + 1) * W + i + 1, nx = hts[k - 1] - hts[k + 1], ny = 2 * cell, nz = hts[k - W] - hts[k + W], nl = Math.hypot(nx, ny, nz);
     grid[q++] = x0 + i * cell; grid[q++] = hts[k]; grid[q++] = z0 + j * cell;
     if (smooth < 0) { grid[q++] = nx / nl; grid[q++] = ny / nl; grid[q++] = nz / nl; } else { moonTilt(smooth, x0 + i * cell - faceX(smooth), z0 + j * cell, tilt); grid[q++] = tilt[0]; grid[q++] = tilt[1]; grid[q++] = tilt[2]; }
@@ -1644,7 +1728,7 @@ function buildChunk(cx, cz, cells, part){
   const { hts, ds, who, was, W, x0, z0 } = c, alt = buildGround.alt, off = buildGround.off;
   c.hts = c.ds = c.who = c.was = buildGround.alt = buildGround.off = null;
   if (c.most <= 0.1) return c;
-  const late = () => part && part.ms > 0 && performance.now() - part.began > part.ms;   // (this call has had its time)
+  const late = () => chunkLate(part);
   // (A coast, cut along its shore — see shoreCut: how high the cut ground stands over the sea at (fx, fz) of the way across the square whose first corner is k; -1 where it is not cut there.)
   const shown = k => Math.fround(shownD(ds[k], was[k])), cutAt = (k, fx, fz) => shoreUp(fx, fz, hts[k] - SEA, hts[k + 1] - SEA, hts[k + W] - SEA, hts[k + W + 1] - SEA, shown(k), shown(k + 1), shown(k + W), shown(k + W + 1), alt[k], alt[k + 1], alt[k + W], alt[k + W + 1]);
   // (…and the sods on such a square. A sod lies on its square's four corners in two flat halves, as the ground did (see GRASS_VS); and a corner in the sea is at the sea's level, so a half the shore crosses
@@ -1712,44 +1796,66 @@ function buildChunk(cx, cz, cells, part){
     const kind = isle.kind, stone = isle.growth[3] ? "rock1" : "rock0", drift = vn(px * 0.45 + 9 + isle.seed, pz * 0.45 + 4);   // what grows in drifts and groves, each a mix of its own
     if (isle.real) {                                   // The real land: what grows there in life, as thick as the real place is green.
       const m = up / EARTH_UP, rock = () => grow(stone, px, y, pz, 0.04 + 0.09 * r());
+      onGlobe(planet, px, SEA, pz, here);
       let snowy = sstep(snowLine - 400, snowLine + 500, m);
       if (snowDays) {                                  // (where the real snow's picture has come: as the ground's shader has it, see realShade)
-        onGlobe(planet, px, SEA, pz, here);
         const days = snowDays(here[0], here[1], -here[2]), ls = Math.abs(here[1]) / Math.hypot(here[0], here[1], here[2]);
         if (days >= 0) { const ln = 5200 - 4200 * sstep(0.30, 0.90, ls) + 2400 * (1 - sstep(0.25, 0.75, days)) * sstep(0.15, 0.45, ls); snowy = Math.max(sstep(ln - 400, ln + 500, m), sstep(0.30, 0.60, days)); }
       }
       if (riverBy || lakeIn) {                         // (nothing is planted in a river, or within a tenth of a cell of its bank, or in a lake: where the rivers' and the lakes' pictures have come)
-        onGlobe(planet, px, SEA, pz, here);
         if ((riverBy && riverBy(here[0], here[1], -here[2]) < 0.1) || (lakeIn && lakeIn(here[0], here[1], -here[2]) > 0)) continue;
       }
       if (steep > 0.75) { if (keep < 0.08 && steep < 2.2) rock(); continue; }                       // too steep for anything but stones
       if (kind === FELL || kind === WASTE) { if (keep < (kind === FELL ? 0.035 : 0.014)) rock(); else if (kind === FELL && keep < 0.05 && snowy < 0.5) bush(px, y, pz, 4, 0, 0.6); continue; }   // tundra and desert: stones, and a little dwarf growth
       if (m > timber + 600 * (pick - 0.5)) { if (keep < 0.04) rock(); continue; }                   // above the trees
-      onGlobe(planet, px, SEA, pz, spot);
-      const thick = sstep(0.25, 0.70, terra.earth.green(spot[0], spot[1], -spot[2]));
+      const thick = sstep(0.25, 0.70, terra.earth.green(here[0], here[1], -here[2]));
       const coast = warm * (1 - sstep(120, 220, m)) * (1 - sstep(0.6, 1.3, d)), cold = 1 - warm * (1 - sstep(1200, 2000, m)), coin = vn(px * 7.3 + 5, pz * 7.3 + 1), open = lane;   // a warm low coast; where northern trees grow; a number of the spot's own; in a meadow's lane: no tree
       const palm = () => { if (off > 1.6 && vn(px * 3.1 + 17, pz * 3.1 + 3) < 0.45) grow("fan", px, y, pz, 0.8 + 0.5 * pick); else grow("coconut", px, y, pz, 1.1 + 0.6 * pick); };
+      // Cluster trees in stands of different ages. Thin the edges, let light
+      // into clearings and keep the camera lane free in every forest type.
+      const grove = kind <= PLAINS ? groveAt(here) : 0;
+      const vigour = 0.83 + 0.28 * grove + 0.16 * thick - 0.12 * sstep(0.30, 0.70, steep);
       if (kind === RAINFOREST) {                       // a closed canopy of wide domes, a second storey under it, palms standing through — and palms along the shore
-        if (m < 12) { if (keep < 0.20) beach(px, y, pz, 1); }
-        else if (keep < 0.34) tree(px, y, pz, 0.9 + 0.9 * r(), pick < 0.08 ? 0 : -1);
-        else if (keep < 0.42) grow("banana", px, y, pz, 1);
-        else if (keep < 0.47) grow("fan", px, y, pz, 1);
-        else if (keep < 0.50 && steep < 0.4) grow("coconut", px, y, pz, 1.5);
-        else if (keep < 0.53) tree(px, y, pz, 0.6, 4);
-      } else if (kind === TAIGA) {                     // spruce, in twos and threes, with snow on it where snow lies
-        if (keep < 0.20 + 0.50 * thick) for (let k2 = 0; k2 < 2; k2++) {
-          const qx = clamp(px + (k2 ? 0.36 * (r() - 0.5) : 0), x0, x0 + CH), qz = clamp(pz + (k2 ? 0.36 * (r() - 0.5) : 0), z0, z0 + CH), qy = at(qx, qz);
-          if (at.steep < 0.75 && at.d > 0.10) { if (open) {} else if (coin < coast) { if (coin < 0.3 * coast) grow("coconut", qx, qy, qz, 1.1 + 0.6 * pick); else tree(qx, qy, qz, 0.75 + 0.6 * r(), -1, true, 0); } else if (pick < 0.12) grow("birch", qx, qy, qz, 0.8 + 0.5 * r(), snowy); else grow(drift > 0.58 ? "larch" : "spruce", qx, qy, qz, 0.6 + 0.6 * r(), snowy); }   // (spruce; larch, in stands of its own; a birch here and there)
-        }
-        else if (keep > 0.985) rock();
-      } else if (kind === WOODS) {                     // broadleaf woods, with spruce among them in the north, and a thicket under them
-        if (keep < 0.10 + 0.24 * thick) { if (open) {} else if (coin < 0.30 * coast) palm(); else if (pick < (latS > 0.72 ? 0.45 : 0.08) * cold) grow("spruce", px, y, pz, 0.9 + 0.6 * r(), 0.8 * snowy); else if (pick > (latS > 0.62 ? 0.72 : 0.90) && cold > 0.5) grow("birch", px, y, pz, 0.9 + 0.5 * r(), snowy); else tree(px, y, pz, 0.75 + 0.6 * r(), -1, true, snowy); }
-        else if (keep < 0.14 + 0.26 * thick) bush(px, y, pz, 4, 0, 1.2);
-      } else if (kind === VELD) {                      // savanna: thorn trees standing apart, and low bush
-        if (keep < 0.035 + 0.05 * thick) { if (open) {} else if (coin < 0.6 * coast) palm(); else grow("thorn", px, y, pz, 1); } else if (keep < 0.06 + 0.06 * thick) bush(px, y, pz, 4, 0, 0.9);
-      } else if (kind === PLAINS) {                    // grassland and farmland: copses, and a tree alone here and there
-        if (keep < (vn(px * 0.55 + 31, pz * 0.55 + 7) > 0.66 ? 0.30 : 0.012 + 0.02 * coast)) { if (open) {} else if (coin < 0.7 * coast) palm(); else if (latS > 0.74) grow("spruce", px, y, pz, 0.9 + 0.5 * r(), 0.8 * snowy); else if (latS > 0.60 && pick > 0.6) grow("birch", px, y, pz, 0.9 + 0.5 * r(), snowy); else tree(px, y, pz, 0.7 + 0.5 * r(), -1, true, snowy); }
-        else if (keep > 0.975) bush(px, y, pz, 4, 0, 0.9);
+        if (open) continue;
+        const canopy = (0.24 + 0.25 * thick) * (0.68 + 0.46 * grove);
+        if (m < 12 && keep < 0.20) beach(px, y, pz, 1);
+        else if (keep < canopy) tree(px, y, pz, Math.min(1.95, (1.05 + 0.70 * r()) * vigour), pick < 0.055 ? 0 : -1);
+        else if (keep < canopy + 0.072) grow("banana", px, y, pz, 0.7 + 0.45 * pick);
+        else if (keep < canopy + 0.115) grow("fan", px, y, pz, 0.85 + 0.45 * pick);
+        else if (keep < canopy + 0.14 && steep < 0.4) grow("coconut", px, y, pz, 1.3 + 0.5 * pick);
+        else if (keep < canopy + 0.18) tree(px, y, pz, 0.52 + 0.31 * pick, 4);
+      } else if (kind === TAIGA) {
+        // Vary the age of neighbouring trees. Each root passes the river,
+        // lake and slope tests above, including saplings by the shore.
+        if (!open && keep < (0.29 + 0.67 * thick) * (0.42 + 0.73 * grove)) {
+          const size = (0.66 + 0.64 * r()) * vigour;
+          if (coin < 0.3 * coast) palm();
+          else if (coin < coast) tree(px, y, pz, size, -1, true, 0);
+          else if (pick < 0.08 + 0.11 * (1 - grove)) grow("birch", px, y, pz, size, snowy);
+          else grow(drift > 0.58 ? "larch" : "spruce", px, y, pz, size, snowy);
+        } else if (keep > 0.985) rock();
+      } else if (kind === WOODS) {
+        const canopy = (0.12 + 0.34 * thick) * (0.40 + 0.95 * grove);
+        if (!open && keep < canopy) {
+          const size = (0.78 + 0.68 * r()) * vigour;
+          if (coin < 0.30 * coast) palm();
+          else if (pick < (0.08 + 0.37 * sstep(0.60, 0.78, latS)) * cold) grow("spruce", px, y, pz, size, 0.8 * snowy);
+          else if (pick > 0.90 - 0.18 * sstep(0.50, 0.70, latS) && cold > 0.5) grow("birch", px, y, pz, size, snowy);
+          else tree(px, y, pz, size, -1, true, snowy);
+        } else if (keep >= canopy && keep < canopy + 0.08) bush(px, y, pz, 4, 0, 0.65 + 0.6 * pick);
+      } else if (kind === VELD) {
+        const shade = (0.025 + 0.06 * thick) * (0.48 + grove);
+        if (!open && keep < shade) { if (coin < 0.6 * coast) palm(); else grow("thorn", px, y, pz, 0.68 + 0.68 * pick); }
+        else if (keep >= shade && keep < shade + 0.035) bush(px, y, pz, 4, 0, 0.9);
+      } else if (kind === PLAINS) {
+        const copse = sstep(0.65, 0.92, 0.72 * grove + 0.28 * drift);
+        if (!open && keep < 0.012 + 0.02 * coast + copse * (0.12 + 0.19 * thick)) {
+          const size = (0.65 + 0.62 * r()) * vigour;
+          if (coin < 0.7 * coast) palm();
+          else if (latS > 0.74) grow("spruce", px, y, pz, size, 0.8 * snowy);
+          else if (latS > 0.60 && pick > 0.6) grow("birch", px, y, pz, size, snowy);
+          else tree(px, y, pz, size, -1, true, snowy);
+        } else if (keep > 0.975) bush(px, y, pz, 4, 0, 0.9);
       } else if (kind === BUSH) {                      // dry scrub: low bushes, stones, the odd thorn tree
         if (keep < 0.07) bush(px, y, pz, 4, 0, 0.7 + 0.6 * r()); else if (keep < 0.09) rock(); else if (keep < 0.097 && latS < 0.5) grow("thorn", px, y, pz, 1);
       }
@@ -1798,38 +1904,34 @@ function buildChunk(cx, cz, cells, part){
       else { if (pick < 0.40) tree(px, y, pz, 1, -1); else if (pick < 0.62) grow("banana", px, y, pz, 1); else if (pick < 0.80) bush(px, y, pz, pick < 0.7 ? 0 : 4, 9, 1); else grow("fan", px, y, pz, 1); }
     }
   } return true; };
-  // …written twice over. First in the order of their shapes, so that all of one shape are one call to draw (c.shapes:
-  // for each shape that grows here, which, where its plants begin, and how many). Then again in the order of
-  // their shapes and, within a shape, of the sixty-four blocks of the chunk they stand in (a unit a side): close by,
-  // each block's plants are drawn again for as much of their detail as its own distance calls for, and no more
-  // (c.blocks: for each shape and block, which, where its plants begin, how many, and the block's middle on the globe).
+  // One instance per plant. Sorted by shape, then by the block where it stands, so the plain
+  // shape can draw the whole range and the detail can draw just the blocks near the eye.
   const pack = () => {
   if (grown !== PLANTS) { PLANTS.length = 0; for (let i = 0; i < grown.length; i++) PLANTS.push(grown[i]); }
-  const many = Math.min(PLANTS.length / 8, PLANT_BUF.length / 16);
+  const many = Math.min(PLANTS.length / 8, PLANT_CAP);
   if (many) {
     PLANT_ORDER.length = many; for (let i = 0; i < many; i++) PLANT_ORDER[i] = i;
-    PLANT_ORDER.sort((i, j) => PLANTS[i * 8] - PLANTS[j * 8]);
+    const blockOf = q => Math.min(7, Math.floor(PLANTS[q + 1] - x0)) + 8 * Math.min(7, Math.floor(PLANTS[q + 3] - z0));
+    PLANT_ORDER.sort((i, j) => Math.floor(PLANTS[i * 8]) - Math.floor(PLANTS[j * 8]) || blockOf(i * 8) - blockOf(j * 8) || PLANTS[i * 8] - PLANTS[j * 8]);
     const shapes = [], blocks = [], mid = [0, 0, 0];
     let n = 0;
     const write = q => { PLANT_BUF[n++] = PLANTS[q + 1]; PLANT_BUF[n++] = PLANTS[q + 2]; PLANT_BUF[n++] = PLANTS[q + 3]; PLANT_BUF[n++] = PLANTS[q + 4]; PLANT_BUF[n++] = PLANTS[q + 5]; PLANT_BUF[n++] = PLANTS[q + 6]; PLANT_BUF[n++] = PLANTS[q + 7]; PLANT_BUF[n++] = PLANTS[q] % 1; };
     for (let i = 0; i < many; i++) {
-      const q = PLANT_ORDER[i] * 8, shape = Math.floor(PLANTS[q]);
-      if (!shapes.length || shapes[shapes.length - 3] !== shape) shapes.push(shape, i, 0);
-      shapes[shapes.length - 1]++; write(q);
-    }
-    const blockOf = q => Math.min(7, Math.floor(PLANTS[q + 1] - x0)) + 8 * Math.min(7, Math.floor(PLANTS[q + 3] - z0));
-    PLANT_ORDER.sort((i, j) => (Math.floor(PLANTS[i * 8]) - Math.floor(PLANTS[j * 8])) * 64 + blockOf(i * 8) - blockOf(j * 8));
-    for (let i = 0; i < many; i++) {
       const q = PLANT_ORDER[i] * 8, shape = Math.floor(PLANTS[q]), block = blockOf(q), k = blocks.length - 7;
-      if (k < 0 || blocks[k] !== shape || blocks[k + 1] !== block) blocks.push(shape, block, many + i, 0, 0, 0, 0);
+      if (!shapes.length || shapes[shapes.length - 3] !== shape) shapes.push(shape, i, 0);
+      shapes[shapes.length - 1]++;
+      if (k < 0 || blocks[k] !== shape || blocks[k + 1] !== block) blocks.push(shape, block, i, 0, 0, 0, 0);
       const g = blocks.length - 7; blocks[g + 3]++; blocks[g + 5] += PLANTS[q + 2];
+      // One extra scalar per root, after the instance records, for the
+      // canopy shadow pass. Reuse the same GPU buffer and lifetime.
+      if (MATERIALS) PLANT_BUF[many * 8 + i] = Math.min(0.43, LIB.forms[shape * 4] * PLANTS[q + 4]);
       write(q);
     }
     for (let g = 0; g < blocks.length; g += 7) { onGlobe(planet, x0 + blocks[g + 1] % 8 + 0.5, blocks[g + 5] / blocks[g + 3], z0 + Math.floor(blocks[g + 1] / 8) + 0.5, mid); blocks[g + 4] = mid[0]; blocks[g + 5] = mid[1]; blocks[g + 6] = mid[2]; }   // (the middle of the block, at its plants' height)
     let vlo = 1e9, vhi = -1e9; for (let i = 0; i < many; i++) { const h = PLANTS[i * 8 + 2]; if (h < vlo) vlo = h; if (h > vhi) vhi = h; }
     c.vegMid = onGlobe(planet, x0 + CH / 2, (vlo + vhi) / 2, z0 + CH / 2, [0, 0, 0]); c.vegRad = Math.hypot(0.71 * CH, (vhi - vlo) / 2) + 1.0;   // (the ball its plants are within: for the frame test)
     c.vegN = many; c.shapes = shapes; c.blocks = blocks;
-    c.veg = gl.createBuffer(); gl.bindBuffer(gl.ARRAY_BUFFER, c.veg); gl.bufferData(gl.ARRAY_BUFFER, PLANT_BUF.subarray(0, many * 16), gl.STATIC_DRAW);
+    c.veg = gl.createBuffer(); gl.bindBuffer(gl.ARRAY_BUFFER, c.veg); gl.bufferData(gl.ARRAY_BUFFER, PLANT_BUF.subarray(0, many * (MATERIALS ? 9 : 8)), gl.STATIC_DRAW);
   }
   };
   // Grass: for each cell of the ground (the ground's own cells, so that every blade stands on the ground as it is
@@ -1918,7 +2020,8 @@ for (const b of [planet, moon]) for (let f = 0; f < 6; f++) for (let j = 0; j < 
   const x0 = faceX(f) - b.half + i * CH, z0 = -b.half + j * CH;
   pieces.push({ b, f, x0, z0, mid: onGlobe(b, x0 + CH / 2, SEA, z0 + CH / 2, [0, 0, 0]), far: undefined, near: null, d: 0 });
 }
-const moonPieces = pieces.filter(p => p.b === moon); let coarseMade = 0, moonOrder = null, moonAt = 0;   // (the moon's; and how many of them have their coarse ground — p.coarse: see buildCoarse)
+const earthPieces = pieces.filter(p => p.b === planet), moonPieces = pieces.filter(p => p.b === moon);
+let coarseMade = 0, moonOrder = null, moonAt = 0;   // (how many of the Moon's chunks have their coarse ground — p.coarse: see buildCoarse)
 // One of the other planets' chunks (see /planets.js: b.ch is the width of one, a whole number of them to a face).
 // They are made when the camera comes into the planet's sphere with its real ground in, and let go when it leaves.
 function piecesOf(b){
@@ -1933,7 +2036,7 @@ function leaveLand(b){
   for (const p of b.pieces) { if (p.far) gl.deleteBuffer(p.far.grid); if (p.near) gl.deleteBuffer(p.near.grid); p.far = undefined; p.near = null; }
   const gone = p => p.b !== b;
   for (let i = pieces.length - 1; i >= 0; i--) if (pieces[i].b === b) pieces.splice(i, 1);
-  nearQueue = nearQueue.filter(gone); if (farOrder) { farOrder = farOrder.slice(farAt).filter(gone); farAt = 0; }
+  nearQueue = nearQueue.filter(gone); farOrder = farOrder.slice(farAt).filter(gone); farAt = 0;
   b.pieces = null; b.todo = 0; b.rise = 0;
 }
 let landAt = null;                                    // the one of the other planets whose ground the camera is at, if any
@@ -1955,9 +2058,9 @@ function tendPlanets(){
 // Keep the ground built. The bare ground of the whole system is built once, a few chunks a frame, nearest the
 // camera first, and kept; close to the camera the ground is built again with everything on it, one chunk a frame,
 // and let go when the camera has left.
-const CHUNK_MS = 3;                                    // a chunk's plants and grass: no more of a frame than this, in milliseconds (see buildChunk)
+const CHUNK_MS = 2, FAR_MS = 1.5;                    // live terrain budget in ms, for a near chunk or a batch of bare ground
 const NEAR_REACH = 26, FAR_REACH = 72;                // (the real Earth is all ground or shallows: its bare ground is built only this near the camera, and let go further off — beyond, the sea's shader paints the land from the chart)
-let farOrder = null, farAt = 0, nearQueue = [], nearFrom = null, nearAge = 0;
+let farOrder = [], farAt = 0, nearQueue = [], nearFrom = null, nearAge = 0;
 let camE = [0, 0, 0];                                 // the camera, from the planet's centre, in the planet's own axes
 let camIn = [0, 0, 0];                                // the camera, from the moon's centre, in the moon's own axes
 const awayOf = p => { const c = p.b === moon ? camIn : p.b === planet ? camE : p.b.eye; return Math.hypot(p.mid[0] - c[0], p.mid[1] - c[1], p.mid[2] - c[2]); };   // (p.b.eye: one of the other planets — see tendPlanets)
@@ -1992,19 +2095,26 @@ function tendLand(busy){                              // busy: this frame has ha
   camIn = into(moon, sub(camPos, moon.pos)); camE = into(planet, camPos);
   if (PLANETS.length) tendPlanets();
   const camL = landAt ? landAt.eye : camE;             // (at one of the other planets, it is by the camera's move over that planet's ground that what to build is looked for again)
-  if (!farOrder) { for (const p of pieces) p.d = awayOf(p); farOrder = pieces.slice().sort((p, q) => p.d - q.d); }
   const due = !nearFrom || nearAge >= 45 || Math.hypot(camL[0] - nearFrom[0], camL[1] - nearFrom[1], camL[2] - nearFrom[2]) > 2;   // (the frame that looks round for what to build next builds nothing rich itself)
   if (nearQueue.length && !busy && !due) {
     const p = nearQueue[0];
     if (p.near) nearQueue.shift();
-    else if (p.b === planet) {                         // The Earth's: built through a part (p.brew), over as many frames as it needs. An island's chunk has four
-      busy = tendLand.rich = true;                     // times the ground, and builds a quarter of its rows a frame; a plain one's ground is built at once. Either
-      const fine = fineHere(p);                        // then stops for the frame once CHUNK_MS have gone (see buildChunk): but not while the page is loading or a link's picture is held (`placing`),
-      p.brew = p.brew || { rows: fine ? N / 2 + 1 : N + 3 };   // when nothing is seen yet. Till its last call it is no chunk at all: the piece keeps its place at the
-      p.brew.ms = loading || placing ? 0 : CHUNK_MS;   // head of the queue, and is drawn as its far ground, or the sea's picture of it, as any unbuilt piece is.
-      const c = buildChunk(p.x0 / CH, p.z0 / CH, fine ? 2 * N : N, p.brew);
-      if (c !== p.brew) { p.brew = null; p.near = c; nearQueue.shift(); if (p.near) p.near.hts = p.near.ds = p.near.who = null; chartDue.push(p); }
-    } else { nearQueue.shift(); busy = tendLand.rich = true; p.near = buildGround(p.b, p.x0, p.z0, N); if (p.near) { if (p.b === moon) buildRocks(p.near, p.f); p.near.hts = p.near.ds = p.near.who = null; } }
+    else {
+      // Leave the coarse mesh in place until all rows, normals and scenery are ready.
+      busy = tendLand.rich = true;
+      const fine = fineHere(p), part = p.brew || (p.brew = { rows: fine ? N / 2 + 1 : N + 3 });
+      part.ms = loading || placing ? 0 : CHUNK_MS;
+      part.began = performance.now();
+      const c = p.b === planet ? buildChunk(p.x0 / CH, p.z0 / CH, fine ? 2 * N : N, part) : buildGround(p.b, p.x0, p.z0, N, part);
+      if (c !== part) {
+        p.brew = null; p.near = c; nearQueue.shift();
+        if (c) {
+          if (p.b === moon) buildRocks(c, p.f);
+          if (c.cover) chartDue.push(p);
+          c.hts = c.ds = c.who = null;
+        }
+      }
+    }
   }
   let made = busy ? 9 : 0;                            // (a frame that builds a chunk with everything on it builds nothing else)
   if (coarseMade < moonPieces.length && (!busy || loading || placing)) {   // (the moon's whole ball, coarsely, before anything else of the bare ground: about three milliseconds' worth a frame — but none of a frame that has already built ground with everything on it, once the page is seen: while it loads, or a link's picture is held, when nothing is seen, it is built with the rest, and so is whole before the first frame)
@@ -2017,48 +2127,48 @@ function tendLand(busy){                              // busy: this frame has ha
   // in a turn of its own, nearest the camera first, not in the line below with the Earth's far ground: at speed that
   // line is begun again every few frames, and the pieces of the Earth out of reach would be looked through first.
   const moonWaits = real === 1 && Math.hypot(camIn[0], camIn[1], camIn[2]) > 150 * MOON_GREW && (landAt || Math.hypot(camE[0], camE[1], camE[2]) < PLANET_R + AIR_TOP);
+  // All bare ground shares one deadline, including the pieces the camera reaches before their turn.
+  // Open sea still costs a whole grid of height samples even when there is no mesh to upload.
+  const until = performance.now() + (loading || placing ? 2.5 : FAR_MS);
   if (!moonWaits && made < 3 && moonAt >= 0) {
     if (!moonOrder || (due && moonAt > 0)) { moonOrder = moonPieces.filter(p => p.far === undefined); for (const p of moonOrder) p.d = awayOf(p); moonOrder.sort((p, q) => p.d - q.d); moonAt = 0; }
-    while (moonAt < moonOrder.length && made < 3) { const p = moonOrder[moonAt++]; if (p.far !== undefined) continue; const c = buildGround(moon, p.x0, p.z0, NM); if (c) { c.hts = c.ds = c.who = null; made += 3 / MOON_GREW; } p.far = c; shedCoarse(p); }   // (a chunk of the moon is three times the work of one of the Earth's far ground — and on a Moon with four times as many of them, two are built a frame)
+    while (moonAt < moonOrder.length && made < 3 && (!made || performance.now() < until)) { const p = moonOrder[moonAt++]; if (p.far !== undefined) continue; const c = buildGround(moon, p.x0, p.z0, NM); if (c) { c.hts = c.ds = c.who = null; made += 3 / MOON_GREW; } p.far = c; shedCoarse(p); }   // (a chunk of the moon is three times the work of one of the Earth's far ground — and on a Moon with four times as many of them, two are built a frame)
     if (moonAt >= moonOrder.length && !moonOrder.some(p => p.far === undefined)) { moonAt = -1; if (!moonPieces.some(p => p.coarse)) gl.deleteBuffer(coarseIdxBuf); }   // (all of it is there: and the coarse ball's one list of corners, which nothing will draw with again, is let go with the last of it)
-  }
-  const far0 = performance.now();
-  for (let tried = 0; farAt < farOrder.length && made < 3 && tried < 48 && (made === 0 || performance.now() - far0 < 2.5); tried++) {
-    const p = farOrder[farAt++];
-    if (p.far !== undefined) continue;
-    if (p.b === planet && real === 1 && p.d > FAR_REACH) continue;
-    if (p.b === moon) continue;                      // (the moon's: in their own turn, above)
-    if (p.b.sight && p.d > p.b.sight[0]) continue;      // (a world whose ground is seen only from near: no further than that)
-    const c = buildGround(p.b, p.x0, p.z0, fineHere(p) ? 2 * NF : NF);
-    if (c) { c.hts = c.ds = c.who = null; made += p.fine ? 3 : p.b.ball ? 0.5 : 1; }   // (an island's chunk is three times the work; one of another planet's, half)
-    p.far = c; if (p.b.ball && p.b.todo > 0) p.b.todo--;
   }
   nearAge++;
   if (due) {
-    nearFrom = camL.slice(); nearAge = 0; nearQueue = [];
-    if (real === 1) {                                 // (the Earth: ground left far behind is let go, to be built again if the camera comes back)
-      for (const p of pieces) if ((p.b === planet ? FAR_REACH : p.b.sight ? p.b.sight[0] : 1e9) + 18 < awayOf(p) && p.far !== undefined && !p.near && !p.brew) { if (p.far) { gl.deleteBuffer(p.far.grid); if (p.far.cutBuf) gl.deleteBuffer(p.far.cutBuf); } p.far = undefined; }   // (…and so with a world built only within its `sight`. A piece with a chunk built, or half built, keeps its far ground this once: the chunk is let go first, below, and the far ground the next time round.)
-      if (landAt && landAt.fresh) { landAt.fresh = false; landAt.todo = 0; for (const p of landAt.pieces) if (p.far === undefined && awayOf(p) < landAt.sight[0]) landAt.todo++; }   // (what of it must be built before it is shown: what is within sight, this once)
-      const rest = pieces.filter(p => p.far === undefined); for (const p of rest) p.d = awayOf(p);
-      farOrder = rest.sort((p, q) => p.d - q.d); farAt = 0;
-    } else if (farAt < farOrder.length) {             // what is still to build: nearest the camera first, wherever it has got to
-      const rest = farOrder.slice(farAt).filter(p => p.far === undefined); for (const p of rest) p.d = awayOf(p);
-      farOrder = rest.sort((p, q) => p.d - q.d); farAt = 0;
-    }
+    nearFrom = camL.slice(); nearAge = farAt = 0; nearQueue.length = farOrder.length = 0;
+    if (real === 1 && landAt && landAt.fresh) { landAt.fresh = false; landAt.todo = 0; for (const p of landAt.pieces) if (p.far === undefined && awayOf(p) < landAt.sight[0]) landAt.todo++; }   // (what of it must be built before it is shown: what is within sight, this once)
+    // Visit each chunk once. Only sort what can actually be built until the next look round. The Moon
+    // has its own queue, and most of the Earth is out of reach, especially on a flight to another planet.
     for (const p of pieces) {
-      if (p.far === undefined && awayOf(p) < NEAR_REACH + 30 && made < 4) {   // ground the camera has come to before its turn: now
-        const c = buildGround(p.b, p.x0, p.z0, p.b === moon ? NM : fineHere(p) ? 2 * NF : NF);
-        if (c) { c.hts = c.ds = c.who = null; made++; }
-        p.far = c; if (p.coarse) shedCoarse(p); if (p.b.ball && p.b.todo > 0) p.b.todo--;
-      }
-      if (!p.far && !(p.far === null && p.fine)) continue;   // (an island can be too small for its far ground to have found: its chunk is built all the same)
+      const b = p.b, reach = b === planet && real === 1 ? FAR_REACH : b.sight ? b.sight[0] : Infinity;
       p.d = awayOf(p);
+      if (p.d > reach + 18 && p.far !== undefined && !p.near && !p.brew) {
+        if (p.far) { gl.deleteBuffer(p.far.grid); if (p.far.cutBuf) gl.deleteBuffer(p.far.cutBuf); }
+        p.far = undefined;                         // a chunk with near ground keeps its far ground until the next look
+      }
+      if (p.far === undefined && b !== moon && (p.d <= reach || p.d < NEAR_REACH + 30)) farOrder.push(p);
+      if (!p.far && !(p.far === null && p.fine)) continue;   // (an island can be too small for its far ground to have found: its chunk is built all the same)
       if (p.d < NEAR_REACH && !p.near) nearQueue.push(p);
       else if (p.d > NEAR_REACH + 8 && p.brew) { if (p.brew.made) for (const buf of [p.brew.made.grid, p.brew.made.veg, p.brew.made.grass, p.brew.made.cutBuf]) if (buf) gl.deleteBuffer(buf); p.brew = null; }
-      else if (p.d > NEAR_REACH + 8 && p.near) { for (const buf of [p.near.grid, p.near.veg, p.near.grass, p.near.rocks, p.near.cutBuf]) if (buf) gl.deleteBuffer(buf); p.near = null; chartDue.push(p); }
+      else if (p.d > NEAR_REACH + 8 && p.near) { for (const buf of [p.near.grid, p.near.veg, p.near.grass, p.near.rocks, p.near.cutBuf]) if (buf) gl.deleteBuffer(buf); if (p.near.cover) chartDue.push(p); p.near = null; }
     }
-    nearQueue.sort((p, q) => p.d - q.d);
+    farOrder.sort((p, q) => p.d - q.d);
   }
+  // Work from the freshly sorted queue, never the previous camera's order. Queue newly available
+  // close ground now, so that a stationary approach needn't wait another 45 frames for it.
+  let sortNear = due;
+  while (farAt < farOrder.length && made < 3 && (!made || performance.now() < until)) {
+    const p = farOrder[farAt++];
+    if (p.far !== undefined) continue;
+    const c = p.far = buildGround(p.b, p.x0, p.z0, fineHere(p) ? 2 * NF : NF);
+    if (c) c.hts = c.ds = c.who = c.was = null;
+    made += p.fine ? 3 : p.b.ball ? 0.5 : c ? 1 : 0.25;
+    if (p.b.ball && p.b.todo > 0) p.b.todo--;
+    if ((c || p.fine) && p.d < NEAR_REACH && !p.near) { nearQueue.push(p); sortNear = true; }
+  }
+  if (sortNear) nearQueue.sort((p, q) => p.d - q.d);
   chartMend();
 }
 
@@ -2087,7 +2197,9 @@ const chartSeen = new Map();
 function chartLand(x, z){
   const u = (x + MAPX) / MAPCELL - 0.5, v = (z + MAPZ) / MAPCELL - 0.5, i = Math.floor(u), j = Math.floor(v), fx = u - i, fz = v - j;
   const px = (ii, jj) => {
-    const key = clamp(jj, 0, MAPH - 1) * MAPW + clamp(ii, 0, MAPW - 1); let b = chartSeen.get(key);
+    const key = clamp(jj, 0, MAPH - 1) * MAPW + clamp(ii, 0, MAPW - 1);
+    if (chartPx) return chartPx[key * 4];           // the original chart stays in memory. Only the GPU copy is mended
+    let b = chartSeen.get(key);
     if (b === undefined) { if (chartSeen.size > 4096) chartSeen.clear(); const d = chartReal(key % MAPW, Math.floor(key / MAPW)); chartSeen.set(key, b = d === undefined ? 0 : Math.round(255 * clamp(Math.fround(d) / 5.12 + 0.5, 0, 1))); }
     return b;
   };
@@ -2198,7 +2310,7 @@ function tendChart(budget){
   gl.generateMipmap(gl.TEXTURE_2D);
   gl.activeTexture(gl.TEXTURE0);
   chart = null;
-  if (real === 1) { chartPx = job.px; for (const p of pieces) if (p.b === planet && p.near) chartDue.push(p); chartMend(); }   // (kept, for the land that the ground near the camera draws to be taken out of it and put back)
+  if (real === 1) { chartPx = job.px; chartSeen.clear(); for (const p of pieces) if (p.b === planet && p.near) chartDue.push(p); chartMend(); }   // (kept, for the land that the ground near the camera draws to be taken out of it and put back)
   return true;
 }
 
@@ -2234,8 +2346,241 @@ const HEAD = `uniform vec4 u_proj;        // x, y: clip scale; z: clip y offset 
 uniform vec2 u_depth;       // depth = z * x + y
 vec4 project(vec3 p){ return vec4(p.x * u_proj.x, p.y * u_proj.y + p.z * u_proj.z, p.z * u_depth.x + u_depth.y, p.z); }
 `;
-// The ship's light is worked out at each point of the picture, not at each corner of the mesh: a highlight is then
-// as round as the skin it lies on, and moves over it without stepping from face to face.
+// High quality uses two mipmapped surface tiles and a small HDR probe, made locally. Everything below is
+// optional: no texture, sampler, extra varying or shader work on the light path. Unit 15 is the probe. 3 and
+// 7 are shared with sun.js and aurora.js, which also bind their pictures immediately before drawing.
+const MATERIALS = !!sky.materials && gl.getParameter(gl.MAX_TEXTURE_IMAGE_UNITS) >= 16;
+const PROBE_LOD = MATERIALS && !!gl.getExtension("EXT_shader_texture_lod");
+const PROBE_HEAD = PROBE_LOD ? "#extension GL_EXT_shader_texture_lod : enable\n" : "";
+let hullMap, alloyMap, groundMap, probe;
+function materialMaps(){
+  const n = 128, mask = n - 1, bytes = n * n, heights = new Float32Array(bytes);
+  const tile = new Uint8Array(bytes * 4), alloy = new Uint8Array(bytes);
+  let state = 23129;   // independent of the world and the flight
+  const random = () => (state = Math.imul(state, 1664525) + 1013904223 >>> 0) / 4294967296;
+  const index = (x, y) => (y & mask) * n + (x & mask);
+  const upload = (data, format) => {
+    const t = gl.createTexture();
+    gl.bindTexture(gl.TEXTURE_2D, t);
+    gl.texImage2D(gl.TEXTURE_2D, 0, format, n, n, 0, format, gl.UNSIGNED_BYTE, data);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR_MIPMAP_LINEAR);
+    gl.generateMipmap(gl.TEXTURE_2D);
+    return t;
+  };
+  const byte = v => Math.round(clamp(v, 0, 1) * 255);
+  gl.activeTexture(gl.TEXTURE3);
+  for (const hull of [false, true]) {
+    // Periodic value noise. Small features contribute to the normal but leave the larger forms in the AO.
+    heights.fill(0);
+    for (let step = 16; step >= 1; step >>= 1) {
+      const grid = new Float32Array(bytes);
+      for (let j = 0; j < n; j += step) for (let i = 0; i < n; i += step) grid[index(i, j)] = random() - 0.5;
+      for (let j = 0; j < n; j++) for (let i = 0; i < n; i++) {
+        const x = i - i % step, y = j - j % step, u = (i - x) / step, v = (j - y) / step;
+        heights[index(i, j)] += ((1 - v) * ((1 - u) * grid[index(x, y)] + u * grid[index(x + step, y)])
+                               + v * ((1 - u) * grid[index(x, y + step)] + u * grid[index(x + step, y + step)])) * (step + 4) / 28;
+      }
+    }
+    for (let j = 0; j < n; j++) {
+      const brush = random() - 0.5;
+      for (let i = 0; i < n; i++) {
+        const k = index(i, j), h = heights[k];
+        if (hull) {
+          // Recessed inspection panels, their fasteners and the wear of the brushed facing.
+          const x = Math.abs(i - 64), y = Math.abs(j - 64), edge = Math.abs(Math.max(x - 53, y - 28));
+          const groove = 1 - sstep(0.3, 1.6, edge), bolt = 1 - sstep(1.2, 2.3, Math.hypot(x - 47, y - 22));
+          const nick = Math.max(0, (h + 0.23 * brush - 0.24) * 3);
+          heights[k] = 0.18 * h + 0.05 * brush - 0.24 * groove - 0.13 * bolt;
+          tile[k * 4 + 2] = byte(1 - 0.38 * groove - 0.27 * bolt - 0.12 * nick);
+          tile[k * 4 + 3] = byte(0.41 + 0.24 * h + 0.08 * brush - 0.17 * bolt + 0.14 * groove);
+          alloy[k] = byte(0.28 + 0.65 * Math.max(bolt, nick) - 0.16 * groove);
+        } else {
+          tile[k * 4 + 2] = byte(0.975 + 0.38 * h);
+          tile[k * 4 + 3] = byte(0.78 - 0.30 * h);
+        }
+      }
+    }
+    for (let j = 0; j < n; j++) for (let i = 0; i < n; i++) {
+      const k = index(i, j) * 4;
+      tile[k] = byte(0.5 + (heights[index(i - 1, j)] - heights[index(i + 1, j)]) * 0.75);
+      tile[k + 1] = byte(0.5 + (heights[index(i, j - 1)] - heights[index(i, j + 1)]) * 0.75);
+    }
+    if (hull) { hullMap = upload(tile, gl.RGBA); alloyMap = upload(alloy, gl.LUMINANCE); }
+    else groundMap = upload(tile, gl.RGBA);
+  }
+  gl.activeTexture(gl.TEXTURE0);
+}
+
+// A local reflection probe for the ship and the water below. The rays are fixed in the stars' frame, so
+// banking or orbiting the camera never spins the light. Trace the nearby globe, taking its colour from the
+// real maps, and the sun, sky and bright horizon from this hour's light. The sun's disc is in the direct
+// BRDF, only its aureole here. Store sqrt(radiance / 8) so filtering works even without float textures.
+const PROBE_N = 16;
+function makeProbe(){
+  const n = PROBE_N, dirs = new Float32Array(6 * n * n * 3);
+  for (let f = 0, i = 0; f < 6; f++) for (let j = 0; j < n; j++) for (let k = 0; k < n; k++) {
+    const u = 2 * (k + 0.5) / n - 1, v = 2 * (j + 0.5) / n - 1;
+    const ray = f < 2 ? [1, -v, -u] : f < 4 ? [u, 1, v] : [u, -v, 1];
+    if (f & 1) { ray[f >> 1] *= -1; ray[f < 4 ? 2 : 0] *= -1; }
+    dirs.set(norm(ray), i); i += 3;
+  }
+  const target = gl.TEXTURE_CUBE_MAP, tex = gl.createTexture();
+  gl.activeTexture(gl.TEXTURE15); gl.bindTexture(target, tex);
+  gl.texParameteri(target, gl.TEXTURE_MIN_FILTER, gl.LINEAR_MIPMAP_LINEAR);
+  gl.texParameteri(target, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE); gl.texParameteri(target, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+  for (let f = 0; f < 6; f++) gl.texImage2D(gl.TEXTURE_CUBE_MAP_POSITIVE_X + f, 0, gl.RGBA, n, n, 0, gl.RGBA, gl.UNSIGNED_BYTE, null);
+  gl.activeTexture(gl.TEXTURE0);
+  return { tex, dirs, pixels: new Uint8Array(n * n * 4), time: -Infinity, frame: new Float32Array(9) };
+}
+function refreshProbe(){
+  const b = refOf(s.pos);
+  if (probe.body === b && s.t >= probe.time && s.t - probe.time < 0.125) return;
+  probe.body = b; probe.time = s.t;
+  const pos = sub(s.pos, b.pos), up = norm(pos), r = Math.max(len(pos), b.R), sunward = norm(sub(sun.pos, s.pos));
+  const elevation = dot(up, sunward), limb = Math.sqrt(Math.max(0, 1 - b.R * b.R / (r * r))), air = b === planet ? 1 - shipSpace : 0;
+  const hz = sky.haze || ambc, zn = sky.zenith || ambc, local = into(b, pos);
+  const { dirs, pixels } = probe;
+  const ground = b === moon ? [0.255, 0.245, 0.23] : b.kind === 2 ? [0.40, 0.16, 0.07] : b.cloud ? [0.77, 0.48, 0.23] : [0.19, 0.17, 0.15];
+  const ocean = [0.024, 0.12, 0.23], soil = [0.37, 0.25, 0.13], wood = [0.065, 0.14, 0.048];
+  gl.activeTexture(gl.TEXTURE15); gl.bindTexture(gl.TEXTURE_CUBE_MAP, probe.tex);
+  for (let f = 0, k = 0; f < 6; f++) {
+    for (let i = 0; i < pixels.length; i += 4, k += 3) {
+      const x = dirs[k], y = dirs[k + 1], z = dirs[k + 2];
+      const mu = x * up[0] + y * up[1] + z * up[2], sunCos = x * sunward[0] + y * sunward[1] + z * sunward[2];
+      const hit = b === sun ? 0 : (1 - sstep(-0.055, 0.055, mu + limb)) * sstep(0.025, 0.15, b.R / r);
+      const skyT = Math.sqrt(Math.max(0, mu)), shine = Math.exp(32 * (sunCos - 1));
+      let albedo = ground, green = 0, lit = 0;
+      if (hit > 0) {
+        const dist = r * Math.max(0, -mu - Math.sqrt(Math.max(0, mu * mu - limb * limb)));
+        lit = Math.max(0, (r * elevation + dist * sunCos) / b.R);
+        if (b === planet && real === 1) {
+          const X = b.ax[0], Y = b.ax[1], Z = b.ax[2];
+          const a = local[0] + dist * (x * X[0] + y * X[1] + z * X[2]);
+          const c = local[1] + dist * (x * Y[0] + y * Y[1] + z * Y[2]);
+          const d = local[2] + dist * (x * Z[0] + y * Z[1] + z * Z[2]);
+          if (terra.earth.height(a, c, -d) <= 0) albedo = ocean;
+          else { albedo = soil; green = terra.earth.green(a, c, -d); }
+        }
+      }
+      for (let j = 0; j < 3; j++) {
+        const skyC = hz[j] + (zn[j] - hz[j]) * skyT;
+        const dome = air * (skyC * skyC + 0.35 * ambc[j]) + (1 - air) * ambc[j] * 0.44 + sunc[j] * shine * (0.30 + 1.65 * air);
+        const bounce = (albedo[j] + (wood[j] - albedo[j]) * green) * (ambc[j] + lit * sunc[j]);
+        pixels[i + j] = 255 * Math.sqrt(clamp(dome + (bounce - dome) * hit, 0, 8) / 8);
+      }
+      pixels[i + 3] = 255;
+    }
+    gl.texSubImage2D(gl.TEXTURE_CUBE_MAP_POSITIVE_X + f, 0, 0, 0, PROBE_N, PROBE_N, gl.RGBA, gl.UNSIGNED_BYTE, pixels);
+  }
+  gl.generateMipmap(gl.TEXTURE_CUBE_MAP); gl.activeTexture(gl.TEXTURE0);
+}
+function bindMaterial(P, b){
+  const U = P.u;
+  if (U.surfaceMap) {
+    gl.activeTexture(gl.TEXTURE3); gl.bindTexture(gl.TEXTURE_2D, b ? groundMap : hullMap); gl.uniform1i(U.surfaceMap, 3);
+    if (U.alloy) { gl.activeTexture(gl.TEXTURE7); gl.bindTexture(gl.TEXTURE_2D, alloyMap); gl.uniform1i(U.alloy, 7); }
+  }
+  if (U.probe) {
+    gl.activeTexture(gl.TEXTURE15); gl.bindTexture(gl.TEXTURE_CUBE_MAP, probe.tex); gl.uniform1i(U.probe, 15);
+    if (b) for (let i = 0; i < 3; i++) probe.frame.set(b.ax[i], 3 * i);
+    gl.uniformMatrix3fv(U.probeFrame, false, b ? probe.frame : camW);
+  }
+  if (U.surfaceMap || U.probe) gl.activeTexture(gl.TEXTURE0);
+  if (U.contact) {
+    const at = sub(s.pos, b.pos);
+    if (s.boom || !s.shipAx || len(at) > b.R + b.top + 0.4) { gl.uniform4f(U.contact, 0, 0, 0, 0); return; }
+    const q = into(b, add(at, norm(at), footLift)), sign = b === planet || b === moon ? 1 : -1;
+    gl.uniform4f(U.contact, q[0], q[1], sign * q[2], 1);
+    for (let i = 0; i < 3; i++) {
+      const a = into(b, s.shipAx[i]);
+      shipM[i] = a[0] / SCALE; shipM[3 + i] = a[1] / SCALE; shipM[6 + i] = sign * a[2] / SCALE;
+    }
+    gl.uniformMatrix3fv(U.contactAx, false, shipM);
+  }
+}
+const BRDF = MATERIALS ? `
+// GGX distribution, joint Smith visibility and Schlick Fresnel. Returns reflected sunlight, including N.L.
+// A finite solar disc puts a floor on the highlight width, even on polished surfaces.
+vec3 glint(vec3 n, vec3 eye, vec3 sunDir, float rough, vec3 f0){
+  vec3 h = eye + sunDir; h *= inversesqrt(max(dot(h, h), 1.e-6));
+  float nh = clamp(dot(n, h), 0.0, 1.0), nv = max(dot(n, eye), 0.001), nl = max(dot(n, sunDir), 0.0);
+  float a = max(rough * rough, 0.10), a2 = a * a, d = 1.0 + nh * nh * (a2 - 1.0);
+  float vis = 0.5 / max(nl * mix(nv, 1.0, a) + nv * mix(nl, 1.0, a), 0.001);
+  return mix(f0, vec3(1.0), pow(clamp(1.0 - dot(h, eye), 0.0, 1.0), 5.0)) * (nl * a2 * vis / (3.14159 * d * d));
+}
+` : "";
+const IMAGE_LIGHT = MATERIALS ? `uniform samplerCube u_probe;
+uniform mat3 u_probeFrame;
+vec3 environment(vec3 ray, float rough){
+  vec3 light = ${PROBE_LOD ? "textureCubeLodEXT(u_probe, u_probeFrame * ray, rough * 3.8)" : "textureCube(u_probe, u_probeFrame * ray, rough * 3.8)"}.rgb;
+  return light * light * 8.0;
+}
+` : "";
+const STONE_GLSL = MATERIALS ? BRDF + `uniform sampler2D u_surfaceMap;
+uniform vec4 u_contact; uniform mat3 u_contactAx;
+// The solid angle of the hull, swept wings and three landing feet, approximated in model space.
+// Unlike the solar silhouette this short-range occlusion still grounds a ship in shade or by lamplight.
+float contactShade(vec3 position){
+  vec3 p = position - u_contact.xyz;
+  if (u_contact.w == 0.0 || dot(p, p) > 0.16) return 1.0;
+  p = u_contactAx * p; p.x = abs(p.x);
+  vec3 body = p * vec3(2.65, 3.4, 1.15), wing = vec3(p.x, p.y * 4.0, (p.z + 0.17 + 0.12 * p.x) * 2.4);
+  vec3 fin = p - vec3(0.971, -0.215, -0.50), skid = p - vec3(0.0, -0.215, 0.735);
+  skid.z *= 0.65;
+  return 1.0 - 0.34 * exp2(-dot(body, body)) - 0.24 * exp2(-dot(wing, wing))
+             - 0.50 * exp2(-100.0 * min(dot(fin, fin), dot(skid, skid)));
+}
+// Triplanar sampling keeps grain fixed on steep cliffs and continuous across cube faces. RG carries
+// the tangent normal, B cavity occlusion and A perceptual roughness. Rock, ice and soil are dielectrics.
+vec2 stoneDetail(vec3 p, inout vec3 n, float strength){
+  vec3 w = n * n; w *= w; w /= w.x + w.y + w.z;
+  vec4 a = texture2D(u_surfaceMap, p.yz), b = texture2D(u_surfaceMap, p.zx), c = texture2D(u_surfaceMap, p.xy);
+  vec3 slope = vec3(0.0, a.xy - 0.5) * w.x + vec3(b.y - 0.5, 0.0, b.x - 0.5) * w.y + vec3(c.xy - 0.5, 0.0) * w.z;
+  n = normalize(n + strength * (slope - dot(slope, n) * n));
+  return a.ba * w.x + b.ba * w.y + c.ba * w.z;
+}
+` : "";
+const HULL_LIGHT = MATERIALS ? BRDF + IMAGE_LIGHT + `
+uniform sampler2D u_surfaceMap, u_alloy;
+uniform mat3 u_rot;
+float polish = 0.0;
+vec3 hullLight(vec3 base, vec3 n, vec3 view, float open){
+  float kind = v_k.x;
+  if (kind > 4.5) return base * (0.78 + 0.62 * max(dot(n, view), 0.0));
+  bool glass = kind > 0.5 && kind < 1.5;
+  // The thin plating follows the model: its long brush strokes run fore and aft. Project on the dominant
+  // plane so neither a bank nor a chase camera cut can send a panel swimming over the wing.
+  vec3 localN = abs(n * u_rot);
+  bool top = localN.y >= max(localN.x, localN.z), end = localN.z > localN.x && !top;
+  vec2 uv = (top ? v_m.xz : end ? v_m.xy : v_m.yz) * 1.82 + vec2(0.50, 0.04);
+  vec4 tile = texture2D(u_surfaceMap, uv);
+  vec2 xy = tile.xy - 0.5;
+  vec3 slope = u_rot * (top ? vec3(xy.x, 0.0, xy.y) : end ? vec3(xy, 0.0) : vec3(0.0, xy));
+  float bare = 1.0 - smoothstep(0.34, 0.48, base.g);
+  float metal = glass ? 0.0 : mix(texture2D(u_alloy, uv).r, 0.78, bare);
+  float rough = glass ? 0.125 : clamp(tile.a - 0.085 * bare, 0.22, 0.74);
+  float ao = open * (glass ? 1.0 : tile.b);
+  if (!glass) n = normalize(n + 0.46 * (slope - n * dot(slope, n)));
+  float nv = clamp(dot(n, view), 0.0, 1.0), nl = max(0.0, dot(n, u_sun));
+  float grazing = pow(1.0 - nv, 5.0);
+  vec3 dye = base * base, f0 = mix(vec3(0.045), dye, metal);
+  vec3 fresnel = mix(f0, max(f0, vec3(1.0 - rough)), grazing);
+  vec3 dome = environment(n, 0.92);
+  vec3 diffuse = (1.0 - fresnel) * (1.0 - metal) * dye;
+  vec3 ambient = (0.62 * u_ambc + 0.46 * dome + u_space * vec3(0.070, 0.085, 0.138)) * ao;
+  vec3 key = u_sunc * (0.58 + 0.42 * ao);
+  vec3 spec = glint(n, view, u_sun, rough, f0);
+  vec3 reflected = environment(reflect(-view, n), rough);
+  vec3 light = diffuse * (ambient + nl * key * 0.78) + spec * key
+             + fresnel * reflected * (ao * (1.0 - 0.35 * rough));
+  light += u_space * vec3(0.042, 0.059, 0.095) * grazing * ao;
+  // A cool anti-reflective coating on the canopy, with the seat behind it in shadow.
+  if (glass) light += vec3(0.012, 0.043, 0.088) * (ambient + 0.16 * key * nl);
+  polish = glass ? 0.91 : clamp((0.14 + metal + 0.5 * grazing) * (1.0 - rough) * ao, 0.0, 0.85);
+  return sqrt(max(light, 0.0));
+}
+` : "";
+// The ship's light is evaluated per pixel so highlights move continuously over the rounded hull.
 const SHIP_VS = `attribute vec3 a_p; attribute vec3 a_n; attribute vec4 a_c;
 uniform mat3 u_rot; uniform vec3 u_pos; uniform vec3 u_scale;
 uniform vec4 u_fog;         // cloud colour + how deep in cloud the ship is
@@ -2249,7 +2594,7 @@ varying vec4 v_c, v_fog; varying vec3 v_n, v_e, v_m; varying vec2 v_k;   // colo
   v_c = vec4(a_c.rgb, lit ? 1.0 : a_c.a * u_proj.w * (1.0 - 0.6 * u_fog.a));
   gl_Position = project(p);
 }`;
-const SHIP_FS = (gl.getExtension("OES_standard_derivatives") ? `#extension GL_OES_standard_derivatives : enable
+const SHIP_FS = PROBE_HEAD + (gl.getExtension("OES_standard_derivatives") ? `#extension GL_OES_standard_derivatives : enable
 #define SEAMS
 ` : ``) + `#ifdef GL_FRAGMENT_PRECISION_HIGH
 precision highp float;
@@ -2262,7 +2607,7 @@ uniform float u_space;      // how far out of the air the ship is: 0 in it, 1 ou
 uniform vec2 u_noz;         // the autopilot's deep-space drive (see /drive.js): how hot the nacelles' tails, and the boosters at the nose, have got
 uniform vec4 u_heat; uniform float u_wrap;   // near the sun (see /heat.js): how hot the hull is — a face of normal n is u_heat.w + n . u_heat.xyz hot; and how far round the ship the sun's light reaches
 varying vec4 v_c, v_fog; varying vec3 v_n, v_e, v_m; varying vec2 v_k;
-#ifdef SEAMS
+${HULL_LIGHT}#ifdef SEAMS
 // A seam between plates, d from here (in the model's measure): how much of this point of the picture it covers. A
 // seam finer than a point of the picture is fainter, not broken: far off it fades and does not glitter.
 float seam(float d){ float f = fwidth(d) + 1e-5, w = 0.0022; return clamp((d + w) / f + 0.5, 0.0, 1.0) - clamp((d - w) / f + 0.5, 0.0, 1.0); }
@@ -2281,7 +2626,7 @@ void main(){
     alb *= 1.0 - 0.30 * s;
   }
 #endif
-  // Out of the air there is still the stars' light: a very low cool fill, so that the side the sun does not reach
+  ${MATERIALS ? 'col = hullLight(alb, n, toEye, open);' : `// Out of the air there is still the stars' light: a very low cool fill, so that the side the sun does not reach
   // is a shape and not a hole in the stars, and a thin cool edge where a skin turns away from the eye. In the air
   // the sky's own light does that work, and there is none of this.
   vec3 stars = vec3(0.090, 0.116, 0.190) * u_space;
@@ -2298,7 +2643,7 @@ void main(){
     col = alb * light + u_sunc * 0.60 * (0.40 * shine * open + 0.13 * rim * (0.4 + 0.6 * up));
   }
   if (v_k.x < 4.5) col += stars * 1.8 * rim * rim * rim;   // (the edge: only where a skin is seen all but edge on, so that a flat wing seen aslant is not washed with it)
-  col = min(col, 0.7 + 0.3 * (1.0 - exp(-max(col - 0.7, 0.0) / 0.3)));   // its brightest is eased toward white and does not reach it: a sunlit side keeps its shape
+  `}col = min(col, 0.7 + 0.3 * (1.0 - exp(-max(col - 0.7, 0.0) / 0.3)));   // its brightest is eased toward white and does not reach it: a sunlit side keeps its shape
   if (u_wrap > 0.0) {                                     // near the sun, and only there:
     float t = max((u_heat.w + dot(n, u_heat.xyz)) * (0.90 + 0.22 * smoothstep(0.25, 1.1, length(v_m.xz))), 0.0), t2 = t * t;
     if (f < u_wrap) col += v_c.rgb * u_sunc * 0.76 * ((f + u_wrap) * max(f + u_wrap, 0.0) / (4.0 * u_wrap) - max(f, 0.0));   // it fills the sky below: its light comes round the ship's sides
@@ -2309,7 +2654,7 @@ void main(){
                              + u_noz.y * smoothstep(0.45, 0.70, v_m.z) * (1.0 - smoothstep(0.040, 0.052, length(vec2(ax - 0.118, v_m.y + 0.030)))), t2 = t * t;
     col += vec3(1.62 * t, 0.80 * t2, 0.52 * t2 * t2 * t) * (0.55 + 0.75 * v_c.g);
   }
-  gl_FragColor = vec4(mix(col, v_fog.rgb, v_fog.a), 1.0);
+  gl_FragColor = vec4(mix(col, v_fog.rgb, v_fog.a), ${MATERIALS ? "0.55 + polish * 0.4 * (1.0 - v_fog.a)" : "1.0"});
 }`;
 // What every program of the world shares: the camera, the globe the maps are wrapped on, the light, the wind, the haze.
 const LAMP = `// The ship's lamps (Z): two, side by side, lit as one here (from the chase camera their two pools cannot be told
@@ -2467,13 +2812,26 @@ vec3 haze(vec3 col, vec3 P, vec3 rel){
   if (u_twE.y > 0.5 && ECL >= 0.9995 && u_moonAx.w >= 1.0) { float in_ = 1.0 - u_out; hzL = mix(HAZE, u_hzE, in_); znL = mix(ZEN, u_znE, in_); twL = mix(TWI, u_twE.x, in_); }
   vec3 air = mix(znL * 0.95, hzL * mix(0.72, 1.0, exp(-14.0 * down)), exp(-4.0 * down));
   // toward the sun the horizon glows, as the sky above it does
-  vec3 vt = V - up * dot(V, up), st = u_sun - up * dot(u_sun, up);
-  float az = acos(clamp(dot(normalize(vt + 1e-5), normalize(st + 1e-5)), -1.0, 1.0));
-  float ember = twL * clamp(0.85 * exp(-az * 2.3) + 0.34 * exp(-az), 0.0, 1.0) * exp(-14.0 * down);
-  air = mix(air, mix(vec3(0.62, 0.13, 0.05), vec3(1.08, 0.70, 0.22), exp(-az * 2.0)), ember * 0.62);
+  if (twL > 0.001 && down < 0.55) {
+    vec3 vt = V - up * dot(V, up), st = u_sun - up * dot(u_sun, up);
+    float az = acos(clamp(dot(normalize(vt + 1e-5), normalize(st + 1e-5)), -1.0, 1.0));
+    float ember = twL * clamp(0.85 * exp(-az * 2.3) + 0.34 * exp(-az), 0.0, 1.0) * exp(-14.0 * down);
+    air = mix(air, mix(vec3(0.62, 0.13, 0.05), vec3(1.08, 0.70, 0.22), exp(-az * 2.0)), ember * 0.62);
+  }
   float limb = sqrt(max(he, 0.0) * (2.0 * u_R + he)) + sqrt(max(hp, 0.0) * (2.0 * u_R + hp));   // how far off a thing this high goes behind the curve
   float edge = smoothstep(0.62, 1.0, d / max(limb, 0.5));                       // going over the curve: into the horizon's own light
-  return mix(col, mix(mix(col, air, 1.0 - exp(-pow(d * mean / 40.0, 1.8))), mix(air, hzL, 0.8), edge), u_air);
+  vec3 result = mix(mix(col, air, 1.0 - exp(-pow(d * mean / 40.0, 1.8))), mix(air, hzL, 0.8), edge);
+  // Long paths through the atmosphere above the horizon turn blue on the
+  // sunlit side. A low sun gives the last strip of daylight a copper rim.
+  if (u_twE.y > 0.5 && u_out > 0.0) {
+    float sun = dot(up, u_sun);
+    float day = smoothstep(-0.12, 0.18, sun);
+    float dusk = 1.0 - smoothstep(0.0, 0.17, abs(sun + 0.01));
+    float horizon = 1.0 - smoothstep(0.0, 0.56, down);
+    result += u_out * ECL * horizon * (vec3(0.018,0.078,0.14) * day
+            + vec3(0.19,0.067,0.018) * dusk * (0.4 + 0.6 * edge));
+  }
+  return mix(col, result, u_air);
 }
 `;
 // The surface of the world: clear shallow water over coral sand, a mirror for the sky wherever it is seen at a
@@ -2542,11 +2900,9 @@ float sunThrough(vec3 P){
 // much as the deck is high. That is what shows the deck standing over the world.
 // It is a second pair of programs, the sea's and the ground's, used only from that height (a test made while
 // drawing is paid for at every point, whichever way it falls: so the work is not put into the pair that draws the
-// low frames, and below that height a frame costs what it did). The pair is asked for once the page has been up a
-// while (SHADOW_WAIT) and made off to one side (see later) — or, where the browser cannot do that, with the first
-// frame, before anything is seen to move. Until both are made the plain pair draws everything; and a pair that
-// arrives when the eye is already high brings its shadow in over a second (u_deep), not in one frame.
-const SHADOW_FROM = 15, SHADOW_WAIT = 12000;
+// low frames, and below that height a frame costs what it did). Start linking during loading. Until both
+// are ready the plain pair draws everything, with a second for the new shadow to come in (u_deep).
+const SHADOW_FROM = 15;
 const SUN_THROUGH = `float sunThrough(vec3 P){
   float sy = dot(normalize(P), u_sun);
   if (u_shade <= 0.0 || sy < 0.03) return 1.0;
@@ -2570,10 +2926,10 @@ float sunThrough(vec3 P){
   float sy = dot(normalize(P), u_sun);
   if (u_shade <= 0.0 || sy < 0.03) return 1.0;
   float high = u_deep * smoothstep(${SHADOW_FROM.toFixed(1)}, ${(2 * SHADOW_FROM).toFixed(1)}, length(u_eye) - u_R);
-  float sh = smoothstep(mix(0.04, 0.02, high), mix(0.55, 0.12, high), deckAt(deckOver(P)));
+  float sh = smoothstep(mix(0.04, 0.02, high), mix(0.55, 0.43, high), deckAt(deckOver(P)));
   vec3 v = normalize(u_eye - P); float b = dot(P, v), rc = u_R + ${(BASE - SEA + 0.65).toFixed(2)};
-  sh *= 1.0 - 0.85 * high * smoothstep(0.02, 0.12, deckAt(u_wind * (P + v * (sqrt(max(b * b - dot(P, P) + rc * rc, 0.0)) - b))));   // (the deck where the eye's line to the place goes through it)
-  return 1.0 - (u_shade + 0.16 * high) * sh * smoothstep(0.03, 0.24, sy);
+  sh *= 1.0 - 0.74 * high * smoothstep(0.02, 0.34, deckAt(u_wind * (P + v * (sqrt(max(b * b - dot(P, P) + rc * rc, 0.0)) - b))));   // (the deck where the eye's line to the place goes through it)
+  return 1.0 - (u_shade - 0.11 * high) * sh * smoothstep(0.03, 0.24, sy);
 }
 `;
 const SHADOWS_FS = SHADE_AT + `uniform sampler2D u_clouds;
@@ -2763,14 +3119,19 @@ vec3 countryDrawn(vec3 alb, float steep, float turf, vec4 f1, vec4 f2, float w1,
     forest *= 1.0 - ramp(timber - 400.0, timber + 300.0, m + 500.0 * (v2 - 0.5));
     float needles = conifer / max(conifer + leafy, 1e-3);
     vec3 crownc = mix(wood, vec3(0.050, 0.125, 0.075), needles), under = alb * mix(0.80, 0.96, snow);
-    float open = mix(0.60, 0.06, (0.25 + 0.75 * ramp(0.30, 0.75, g)) * mix(1.0, 0.85, needles));
+    float grove = smoothstep(0.22, 0.70, v1);
+    float density = (0.27 + 0.73 * ramp(0.30, 0.75, g)) * mix(0.56, 1.0, grove);
+    float open = mix(0.67, 0.035, density * mix(1.0, 0.94, needles));
+    // The lighter, younger outer crowns surround the deeper forest green.
+    crownc *= mix(vec3(1.21,1.16,0.98), vec3(0.77,0.89,0.92), grove);
+    crownc += vec3(0.042,0.050,0.015) * smoothstep(0.43,0.78,v2) * (1.0 - snow);
     crown = ramp(open - a1, open + a1, f1.b) * painted;
     alb = mix(alb, mix(mix(under, crownc, (1.0 - open) * (1.0 - open) * painted), mix(under, crownc * (0.60 + 0.80 * f1.a), crown), w1), forest);
     // Close to, where the crowns are not painted (the trees themselves stand there), the floor of a forest: leaf litter,
     // dark and brown with a little of the wood's own green, the turf's grain in it, and a soft dapple of shade. It was
     // the grass's green, and a forest was a lawn with trees stood on it.
     float floor_ = forest * (1.0 - painted) * (1.0 - snow);
-    alb = mix(alb, mix(vec3(0.150, 0.125, 0.060), wood * 1.25, 0.45) * (0.72 + 0.56 * turf) * (1.0 - 0.26 * smoothstep(0.38, 0.66, v2)), 0.85 * floor_);
+    alb = mix(alb, mix(vec3(0.150, 0.125, 0.060), wood * 1.25, 0.45) * (0.72 + 0.56 * turf) * (1.0 - 0.26 * smoothstep(0.38, 0.66, v2)), (0.55 + 0.38 * grove) * floor_);
   }
   // savanna: tawny grass, dotted with flat-topped trees
   if (savanna > 0.0) alb = mix(alb, vec3(0.07, 0.15, 0.05), u_life * savanna * (1.0 - forest) * level * ramp(0.20, 0.40, g) * step(0.70, f1.a) * ramp(0.42, 0.42 + a1, f1.b) * w1 * painted);
@@ -2838,8 +3199,9 @@ float riverAt(vec2 x, vec2 bend, out float lakes){
   return r;
 }
 `;
-const SURFACE = REAL + SHADOWS_FS + `uniform vec2 u_cloud;      // the cloud base's height over the sea, and how far its clouds have drifted
+const SURFACE = STONE_GLSL + IMAGE_LIGHT + REAL + SHADOWS_FS + `uniform vec2 u_cloud;      // the cloud base's height over the sea, and how far its clouds have drifted
 uniform sampler2D u_turf;
+float waterGloss = 0.0;
 // The Earth's life (see /earth-life.js): the facets, what grows where, and the towns' lights by night; u_life is 1
 // once they are in.
 uniform sampler2D u_detail, u_biome, u_lights; uniform float u_life;
@@ -2916,10 +3278,12 @@ vec3 seaShade(vec3 P, vec2 x, vec3 rel, float off){
   vec3 d0 = P - u_wake[0].xyz, rings = vec3(0.0);
   if (dot(d0, d0) < 25.0) for (int i = 0; i < 7; i++){                         // along its track, from each place it was to the one before
     float ha = length(u_wake[i].xyz) - u_R, hb = length(u_wake[i + 1].xyz) - u_R;
+    if (u_wake[i + 1].w < 0.001 || min(ha, hb) >= 0.55) continue;
     vec3 a = u_wake[i].xyz * (u_R / (u_R + ha)), ab = u_wake[i + 1].xyz * (u_R / (u_R + hb)) - a;
     float t = clamp(dot(P - a, ab) / max(dot(ab, ab), 1e-6), 0.0, 1.0), r = length(P - a - ab * t);
     float age = (i == 0 ? 0.0 : float(i - 1) * 0.15 + u_wakeT) * (1.0 - t) + (float(i) * 0.15 + u_wakeT) * t, sig = 0.06 + 0.17 * age;
-    float f = (1.0 - smoothstep(0.10, 0.55, mix(ha, hb, t))) * step(0.001, u_wake[i + 1].w) * exp(-age * 1.3);
+    if (r > 8.0 * sig) continue;  // even the broadest ripple has fallen below 0.000024
+    float f = (1.0 - smoothstep(0.10, 0.55, mix(ha, hb, t))) * exp(-age * 1.3);
     spray = max(spray, f * exp(-r * r / (sig * sig)));
     float bear = f * exp(-r * r / (6.0 * sig * sig));                         // (how strongly this stretch of the track bears on the place)
     rings += (P - a - ab * t) / max(r, 1e-3) * (bear * cos(30.0 * r - 13.0 * age)); bears += bear; most = max(most, bear);
@@ -2930,7 +3294,20 @@ vec3 seaShade(vec3 P, vec2 x, vec3 rel, float off){
   // (the ripples, on a sea that is a globe. Seen nearly edge on, as from a ship standing on the shore, they tilt the mirror
   // less: there the same tilt swings the mirrored ray from the horizon's sky far up into the clouds, and the sea was marbled)
   vec3 n = normalize(up - 0.055 * mix(0.25, 1.0, smoothstep(0.03, 0.42, -dot(V, up))) * (sl - up * dot(sl, up)));
-  // At a sunset seen from inside the air (tw) the light on the sea is the hour's, not the day's: the low sun glances off
+  ${MATERIALS ? `// Two crossed, wind-driven capillary wave bands on top of the long swells. The mip chain
+  // integrates them at a distance. Project in globe space so no seams cross the ocean at a face boundary.
+  float ripples = 1.0 - smoothstep(7.0, 28.0, dist), glitter = 0.0;
+  if (ripples > 0.0) {
+    vec3 e = normalize(cross(up, vec3(0.37, 0.81, -0.45))), b = cross(up, e);
+    vec2 p = vec2(dot(P, vec3(0.65, 0.27, 0.71)), dot(P, vec3(-0.73, 0.51, 0.43)));
+    vec2 q = vec2(dot(P, vec3(0.31, 0.91, -0.26)), dot(P, vec3(0.82, -0.22, 0.52)));
+    vec2 w1 = texture2D(u_surfaceMap, p * vec2(0.38, 0.82) - u_time * vec2(0.025, 0.061), -0.6).xy - 0.5;
+    vec2 w2 = texture2D(u_surfaceMap, q * vec2(1.31, 0.59) + u_time * vec2(-0.043, 0.027), -0.5).xy - 0.5;
+    vec2 slope = (w1 + 0.69 * w2) * (0.65 + 0.35 * smoothstep(0.0, 0.18, off));
+    n = normalize(n + ripples * (0.39 * slope.x * e + 0.56 * slope.y * b));
+    glitter = smoothstep(0.0, 0.105, dot(n - up, -V) + 0.036);
+  }
+  ` : ""}// At a sunset seen from inside the air (tw) the light on the sea is the hour's, not the day's: the low sun glances off
   // the water and little of it goes under, and what the sky sends down is the sky's own colour then, red and dim. Without
   // this the shoals, looked down on from a little height, stayed a daylight turquoise under a red sky.
   float tw = TWI * (1.0 - u_out); vec3 skyl = mix(AMBC, (HAZE + ZEN) * 0.5, tw);
@@ -2960,7 +3337,8 @@ vec3 seaShade(vec3 P, vec2 x, vec3 rel, float off){
     }
   }
   vec3 bed = mix(vec3(0.86, 0.80, 0.64), vec3(0.74, 0.70, 0.56), mix(0.5, smoothstep(0.38, 0.62, noise(x * 7.0)), fine));
-  float net = 1.0 - smoothstep(0.0, 0.085, abs(noise(x * 11.0 + u_time * vec2(0.21, -0.13)) - noise(x * 14.0 + 3.0 - u_time * vec2(0.17, 0.19))));
+  float net = 0.0;
+  if (off < 2.3 && dist < 28.0) net = (1.0 - smoothstep(16.0, 28.0, dist)) * (1.0 - smoothstep(0.0, 0.085, abs(noise(x * 11.0 + u_time * vec2(0.21, -0.13)) - noise(x * 14.0 + 3.0 - u_time * vec2(0.17, 0.19)))));
   vec3 lit = SUNC * 0.27 * (1.0 - 0.80 * tw) + skyl * 0.9;                 // the light that goes under: see tw
   // (toward the poles the sea is cold: darker, greyer, and without the pale shoals of a warm one)
   float cold = smoothstep(0.62, 0.86, abs(up.y));
@@ -2972,11 +3350,32 @@ vec3 seaShade(vec3 P, vec2 x, vec3 rel, float off){
             + mix(mix(vec3(0.012, 0.30, 0.52), vec3(0.020, 0.17, 0.33), cold), vec3(0.17, 0.17, 0.21), 0.6 * tw) * mix(vec3(1.0), vec3(0.50, 0.66, 0.80), abyss) * (SUNC * 0.30 * (1.0 - 0.80 * tw) + skyl * 0.9) * (1.0 - through);
   float mirror = 0.06 + 0.94 * pow(1.0 - max(dot(-V, n), 0.0), 4.0);
   vec3 seen = skyMirror(reflect(V, n), up, P, smoothstep(8.0, 60.0, dist));
-  seen /= max(1.0, max(seen.r, max(seen.g, seen.b)));          // (brighter than the screen can show: brought down whole, so that the sun's glitter keeps the sun's colour and is not a slab of white)
+  ${MATERIALS ? `// Only the local water can use the ship's probe. From orbit every point has its own sky.
+  if (dist < 24.0) {
+    float nearby = 1.0 - smoothstep(5.0, 24.0, dist);
+    vec3 ray = reflect(V, n);
+    vec3 env = sqrt(environment(ray, 0.135));
+    seen = mix(seen, env, 0.30 * nearby);
+    // Broken path of sunlight on the facing wavelets. Keep the troughs cool and cap the GGX peak
+    // before the filmic shoulder, or a single tiny crest bleaches the whole reflected sun.
+    float visible = smoothstep(-0.10, 0.025, dot(up, u_sun));
+    vec3 flash = min(glint(n, -V, u_sun, 0.26, vec3(0.021)), vec3(3.0));
+    seen *= mix(vec3(1.0), vec3(0.54, 0.66, 0.78) + vec3(0.34, 0.31, 0.21) * glitter, nearby);
+    seen += nearby * visible * SUNC * (0.25 * flash + 0.55 * glitter * smoothstep(0.978, 0.998, dot(ray, u_sun)));
+    waterGloss = (0.38 + 0.53 * mirror) * nearby * (1.0 - min(spray, 1.0));
+  }
+  ` : ""}seen /= max(1.0, max(seen.r, max(seen.g, seen.b)));          // (brighter than the screen can show: brought down whole, so that the sun's glitter keeps the sun's colour and is not a slab of white)
   vec3 col = mix(show(body), seen, mirror);
+  ${MATERIALS ? "col += ripples * glitter * smoothstep(0.969, 0.998, dot(reflect(V, n), u_sun)) * min(SUNC, vec3(1.0)) * 0.25;" : ""}
   // The sun's glint from high above: round the place where the sea would mirror the sun to the eye, a broad pale
   // patch with a bright heart — every small wave over hundreds of miles is throwing a little of the sun upward.
   float high = smoothstep(8.0, 60.0, dist);
+  // Separate the shallow, light-scattering shelf from the open ocean. Use
+  // measured depths, keeping the surface reflection and sea ice independent.
+  float blue = smoothstep(60.0, 1600.0, fathom);
+  float depthTint = (1.0 - reef) * (1.0 - 0.68 * tw) * (1.0 - mirror);
+  vec3 transmission = mix(vec3(0.72, 0.90, 0.94), vec3(0.26, 0.43, 0.66), blue);
+  col *= mix(vec3(1.0), transmission, depthTint * smoothstep(2.0, 38.0, dist));
   if (high > 0.0) { float sg = max(dot(reflect(V, up), u_sun), 0.0); col += show(SUNC) * (high * smoothstep(0.02, 0.20, dot(up, u_sun)) * (0.16 * pow(sg, 24.0) + 0.24 * pow(sg, 110.0))); }
   // Sea ice, where the real sea has it in March (the second of u_lights' pictures: see /earth-life.js). Close to,
   // it is floes: the facets' cells, each a plate of ice of its own shade, with the dark sea in the leads between
@@ -2989,13 +3388,25 @@ vec3 seaShade(vec3 P, vec2 x, vec3 rel, float off){
     float pack = u_life * texture2D(u_lights, bandUv(uv, 1.0)).r;
     if (pack > 0.0) {
       float uneven = noise3(P * 1.9 + 3.0), conc = clamp(pack + 0.55 * (uneven - 0.5) * min(1.0, 3.0 * pack), 0.0, 1.0), w1, w2, a1, a2;
+      // Melt along sinuous channels, leaving rafts of neighbouring floes.
+      // Vary their edges at a finer scale without shifting them over time.
+      float localIce = 1.0 - smoothstep(5.0, 16.0, dist);
+      float grain = 0.0;
+      if (localIce > 0.0) {
+        float tide = noise(fl * vec2(3.8, 7.7) + uneven);
+        grain = texture2D(u_turf, fl * 0.46).r - 0.5;
+        conc = clamp(conc + (tide - 0.5 + grain * 0.34) * localIce * min(1.0, 3.0 * pack), 0.0, 1.0);
+        fl += vec2(tide - 0.5, uneven - 0.5) * (0.098 * localIce);
+      }
       vec4 f1 = facets(fl * ${(29 * 32 / (2 * planet.half)).toFixed(7)}, 1.0, w1, a1), f2 = facets(mat2(0.8, 0.6, -0.6, 0.8) * fl * ${(10 * 32 / (2 * planet.half)).toFixed(7)}, 1.0, w2, a2);
       // (where the pack is closest its floes are frozen together into plates, of every size and shape, with no leads in
       // them; elsewhere they are floes with their leads, as they were. So the pack is not a pavement. Which it is goes
       // by the same slow unevenness that the pack's closeness has, and a lead fades out whole: it is never thinner than
       // it was, nor on one side of a floe only, which would be a hairline, and glitter. And only some of the larger
       // facets' sides are cracks.)
-      float lead = mix(0.62, 0.05, conc), crack = mix(0.30, 0.03, conc), shut = smoothstep(0.46, 0.58, uneven) * smoothstep(0.45, 0.85, conc) * (1.0 - ramp(5.0, 14.0, dist));   // (from far off the plates would be white blotches in the pack: there it is floes all through, as it was)
+      float fragments = localIce * (1.0 - smoothstep(0.50,0.85,conc));
+      f1.b += 0.22 * grain * localIce;
+      float lead = mix(0.62, 0.05, conc) * (1.0 + fragments * (f1.a - 0.5)), crack = mix(0.30, 0.03, conc), shut = smoothstep(0.35, 0.58, uneven) * smoothstep(0.32, 0.72, conc) * (1.0 - ramp(5.0, 14.0, dist));   // (from far off the plates would be white blotches in the pack: there it is floes all through, as it was)
       // (Over the pack in flight a tenth of the picture changed and changed back from frame to frame: it was the leads,
       // a net of dark lines on white, and nothing else. Three things calm it. In close pack a lead between two floes is
       // not open sea: it is skinned with new ice, and pale; only toward the pack's edge, where the floes drift apart, is
@@ -3006,14 +3417,17 @@ vec3 seaShade(vec3 P, vec2 x, vec3 rel, float off){
       float seen1 = w1 * ramp(2.0, 5.0, 2.0 * leadw / max(a1 - 0.004, 0.0002)), seen2 = w2 * ramp(2.0, 5.0, 2.0 * crackw / max(a2 - 0.004, 0.0002));
       float cover = (1.0 - open_ * (1.0 - mix(conc * conc, mix(1.0 - (lead / leadw) * (1.0 - ramp(leadw - a1, leadw + a1, f1.b)), 1.0, shut), seen1)))
                   * mix(1.0, 1.0 - (crack / crackw) * (1.0 - ramp(crackw - a2, crackw + a2, f2.b)), seen2 * 0.9 * step(f2.a, 0.45)) * ramp(0.0, 0.12, conc);
+      cover *= mix(1.0, smoothstep(0.13, 0.51, conc + 0.24 * (f1.a - 0.5)), fragments * w1);
+      waterGloss *= 1.0 - cover;
       vec3 floe = mix(vec3(0.86, 0.90, 0.95), vec3(0.60, 0.71, 0.80), 0.32 * step(0.78, f2.a) * w2) * (0.92 + 0.12 * (f1.a - 0.5) * w1 + 0.10 * (f2.a - 0.5) * w2);
       vec3 t1 = normalize(cross(up, vec3(0.31, 0.83, 0.46))), nf = normalize(up + (t1 * (f2.x - 0.5) + cross(up, t1) * (f2.y - 0.5)) * (0.20 * w2));
       col = mix(col, show(floe * 0.86 * mix(mix(vec3(0.66, 0.77, 0.97), vec3(0.84, 0.89, 0.97), ramp(6.0, 30.0, dist)), vec3(1.0, 0.985, 0.95), smoothstep(0.05, 0.75, 0.7 * dot(nf, LDIR) / max(dot(up, LDIR), 0.15))) * (AMBC * 0.95 + SUNC * (0.22 + 0.9 * max(dot(nf, LDIR), 0.0)))), cover);   // (in the light as snow is: see realShade)
     }
   }
   // the lap of small waves on the sand
-  float lap = smoothstep(0.55, 1.0, sin(off * 95.0 - u_time * 1.9 + 4.0 * noise(x * 3.0))) * (1.0 - smoothstep(0.0, 0.09, off)) * fine;
-  col = mix(col, foam, min(spray, 1.0) * (0.35 + 0.65 * noise(x * 30.0 + u_time * 3.0)) * 0.85);
+  float lap = 0.0;
+  if (off < 0.09) lap = smoothstep(0.55, 1.0, sin(off * 95.0 - u_time * 1.9 + 4.0 * noise(x * 3.0))) * (1.0 - smoothstep(0.0, 0.09, off)) * fine;
+  if (spray > 0.0005) col = mix(col, foam, min(spray, 1.0) * (0.35 + 0.65 * noise(x * 30.0 + u_time * 3.0)) * 0.85);
   // Surf: on the stretches of coast that lie open to the swell, lines of breakers a little way out, rolling in one
   // after another and broken along their length — more of them the more gently the sea shoals — and the white line
   // on a reef's edge. It is fine work, and goes with distance.
@@ -3023,6 +3437,15 @@ vec3 seaShade(vec3 P, vec2 x, vec3 rel, float off){
     float roll = sin(off * 13.0 + u_time * 0.85 + 3.0 * noise(x * 1.7)), swell = 0.35 + 0.65 * smoothstep(0.30, 0.62, noise(x * 0.33 + 3.0));
     surf = smoothstep(0.78, 0.97, roll) * smoothstep(0.05, 0.22, off) * (1.0 - smoothstep(0.6, 1.2, off)) * swell * smoothstep(0.34, 0.58, noise(x * 3.1 + vec2(u_time * 0.07, 5.0))) * (0.5 + 0.5 * noise(x * 8.0 + u_time * 0.3)) * (1.0 - smoothstep(30.0, 45.0, dist));   // (each line is broken along its length: no wave breaks for miles at once)
   }
+  ${MATERIALS ? `// Break up the white fringe into patches of foam. Use the same mipmapped
+  // relief as the small waves so distant breakers merge without shimmer.
+  if (dist < 12.0 && (lap + surf + reefEdge) > 0.0) {
+    vec2 froth = texture2D(u_surfaceMap, x * vec2(0.77, 1.21) + u_time * vec2(0.04,-0.07)).xy - 0.5;
+    float lace = mix(0.38, 1.0, smoothstep(0.0, 0.054, dot(froth, froth)));
+    lace = mix(lace, 1.0, smoothstep(3.5, 12.0, dist));
+    lap *= lace; surf *= lace; reefEdge *= lace;
+  }
+  ` : ""}waterGloss *= 1.0 - max(lap, max(surf, reefEdge));
   col = mix(col, foam, 0.85 * max(surf / (1.0 + 0.012 * dist * dist), 0.8 * reefEdge / (1.0 + 0.004 * dist * dist)));
   return mix(col, foam, 0.75 * max(lap, (1.0 - smoothstep(0.0, 0.012, off)) / (1.0 + 0.03 * dist * dist)));   // (the line of foam at the shore goes with height, as the surf does)
 }
@@ -3113,7 +3536,15 @@ ${FINE ? `  { float pr = 0.5 * (a1 - 0.004), wq = u_life * (1.0 - ramp(0.009, 0.
     // Snow lying level is in long soft drifts, which catch the light or lose it: the plainest noise there is, drawn out
     // long one way. (Two of the finer kind, in the round, cost a third of a millisecond a frame over a snowfield; the
     // turf's picture drawn out is scratches, not drifts.)
-    if (drift > 0.0) tilt += drift * 1.35 * (noise(loc * vec2(2.3, 5.5) + 11.0) - 0.5) * vec2(0.8, 0.6);
+    // Keep the large rock faces, but soften polygonal shading across drifts,
+    // mixed treetops and scree. Secondary relief follows the slope of cliffs.
+    ${MATERIALS ? `float relief = 1.0 - ramp(12.0, 35.0, dist);
+    if (relief > 0.0) {
+      vec2 grain = texture2D(u_surfaceMap, c * vec2(0.18, 0.33)).xy - 0.5;
+      tilt = tilt * (1.0 - relief * mix(0.69, 0.42, rocky))
+           + grain * relief * (0.23 + 0.68 * rocky + 0.47 * forest * crown + 0.20 * snow);
+    }
+    ` : ""}if (drift > 0.0) tilt += drift * 1.35 * (noise(loc * vec2(2.3, 5.5) + 11.0) - 0.5) * vec2(0.8, 0.6);
     // A sand sea's dunes, on its level ground: long ridges lying across the wind, each rising gently to a crest and
     // falling away from it, so that the light runs smoothly over a dune's back and breaks at its crest: a line as sharp
     // as the screen however near, and wandering (by the broad noise the country already has: nothing new is worked out
@@ -3131,6 +3562,18 @@ ${FINE ? `  { float pr = 0.5 * (a1 - 0.004), wq = u_life * (1.0 - ramp(0.009, 0.
       rd = sl * (0.24 * ridged * (1.0 - ramp(0.10, 0.30, ra)) * (0.55 + 0.9 * v2) * (2.0 * rs - 1.0) * clamp(min(rs, 1.0 - rs) / ra, 0.0, 1.0) / max(length(sl), 0.001));
     }
     nl = normalize(n + t1 * tilt.x + t2 * tilt.y + rd);
+    float mineral = rocky * (1.0 - snow) * (1.0 - ramp(0.002, 0.022, pxw));
+    if (mineral > 0.0) {
+      // Follow elevation with shallow tilted seams, broken by local weathering.
+      float strata = sin(P.y * 110.0 + 7.0 * v1 + 3.5 * v2 + 1.4 * v3);
+      float seam = smoothstep(0.62, 0.99, strata) * smoothstep(0.32, 0.63, v2);
+      alb *= mix(vec3(1.0), mix(vec3(0.77,0.82,0.90), vec3(1.05,0.98,0.87), v1) * (1.0 - 0.28 * seam), mineral);
+    }
+    // Let the green of the understorey cool in shaded groves, and warm
+    // the sunlit clearings as individual crowns give way to forest cover.
+    float canopy = forest * (1.0 - snow);
+    alb *= mix(vec3(1.0), mix(vec3(0.65,0.84,0.95), vec3(1.10,1.08,0.87), v2), canopy);
+    alb *= mix(vec3(1.0), vec3(1.06,0.94,0.77), dune * (1.0 - snow) * (0.3 + 0.7 * v2));
   }
   // Snow in its light: white where the sun is full on it, blue in its own shade, and a little under white everywhere
   // (it was the colour of the screen's own white wherever the sun shone at all, so nothing on it could be seen).
@@ -3150,7 +3593,27 @@ ${FINE ? `  { float pr = 0.5 * (a1 - 0.004), wq = u_life * (1.0 - ramp(0.009, 0.
     alb = mix(alb, pow(seen, vec3(2.2)) * 1.30 + 0.012, 0.82 * true_);
   }
   alb *= 1.0 + 0.30 * lieOf(upv) * mix(0.35, 1.0, ramp(6.0, 30.0, dist));        // the lie of the land: most of all from above, where the ground's own shape is too small to see
-  vec3 col = show(alb * (AMBC * (0.75 + 0.25 * ny) + SUNC * (0.22 + 0.9 * max(dot(nl, LDIR), 0.0))));
+  ${MATERIALS ? `vec3 terrainSpec = vec3(0.0);
+#ifndef FAR_LAND
+  if (dist < 14.0) {
+    vec3 point = upv * (u_R + P.y - u_sea), view = normalize(u_eye - point);
+    float detail = 1.0 - smoothstep(4.0, 14.0, dist);
+    vec2 ar = stoneDetail(point * 1.7, nl, detail * (0.36 + 1.05 * rocky) * (1.0 - 0.65 * snow));
+    alb *= mix(1.0, ar.x, detail);
+    float wetSand = beach * (1.0 - smoothstep(0.005, 0.042, K_run));
+    alb *= mix(vec3(1.0), mix(vec3(0.63,0.57,0.49), vec3(0.82,0.77,0.68), v3), beach * detail * (1.0 - snow));
+    alb *= mix(vec3(1.0), vec3(0.71, 0.81, 0.92), wetSand * detail * (1.0 - snow));
+    float roughness = mix(ar.y, 0.27, wetSand + (1.0 - wetSand) * 0.50 * snow);
+    terrainSpec = detail * SUNC * min(glint(nl, view, LDIR, roughness, vec3(0.033)), vec3(0.72)) * (1.0 - forest);
+    float grazing = 1.0 - clamp(dot(nl, view), 0.0, 1.0);
+    terrainSpec += AMBC * (wetSand * detail * 0.24 * grazing * grazing);
+    // Short-range diffusion of blue-green light in snow, strongest just past a ridge's terminator.
+    float wrap = clamp((dot(nl, LDIR) + 0.30) / 1.3, 0.0, 1.0) - max(dot(nl, LDIR), 0.0);
+    terrainSpec += detail * snow * SUNC * vec3(0.09, 0.19, 0.27) * wrap;
+    waterGloss = 0.23 * wetSand * detail;
+  }
+#endif
+  ` : ""}vec3 col = show(alb * (AMBC * (0.75 + 0.25 * ny) + SUNC * (0.22 + 0.9 * max(dot(nl, LDIR), 0.0)))${MATERIALS ? " + terrainSpec" : ""});
   // Fresh water: the rivers, the real lakes (the third of u_lights' pictures: how far it is to a lake's shore),
   // and the lakes the land cover tells of. It lies level whatever the ground under it does, dark, and gives back the
   // sky's colour — so that at dusk a river is a bright thread — and where the country is under snow it is frozen
@@ -3182,7 +3645,18 @@ ${FINE ? `  { float pr = 0.5 * (a1 - 0.004), wq = u_life * (1.0 - ramp(0.009, 0.
     bool lk = rvk > 8.0 || lakeWet > 0.25; float twL = TWI * (1.0 - u_out), more = twL;
     vec3 water = show(mix(vec3(0.150, 0.230, 0.190), lk ? mix(vec3(0.055, 0.250, 0.290), vec3(0.030, 0.150, 0.245), deepL) : vec3(0.030, 0.120, 0.200), lk ? 1.0 : ramp(0.004, 0.040, -rvk)) * (AMBC + 0.45 * SUNC)) * (0.62 - 0.14 * more) + mix(HAZE, ZEN, 0.35 - 0.20 * more) * (0.40 + 0.14 * more);
     vec3 frozen = show(vec3(0.365, 0.467, 0.582) * (AMBC * 0.95 + SUNC * (0.22 + 0.9 * max(dot(upv, LDIR), 0.0))));
-    col = mix(col, mix(water, frozen, smoothstep(0.45, 0.80, snow)), wet);
+    ${MATERIALS ? `if (dist < 24.0) {
+      float nearby = 1.0 - smoothstep(5.0, 24.0, dist);
+      vec3 view = normalize(u_eye - upv * (u_R + P.y - u_sea));
+      vec3 east = normalize(cross(upv, vec3(0.31, 0.83, 0.46)));
+      vec2 ripple = texture2D(u_surfaceMap, loc * vec2(0.48, 1.26) - u_time * vec2(0.013,0.044)).xy - 0.5;
+      vec3 wn = normalize(upv + (east * ripple.x + cross(upv, east) * ripple.y) * (lk ? 0.26 : 0.34));
+      float fresnel = pow(clamp(1.0 - dot(view, wn), 0.0, 1.0), 5.0);
+      water = mix(water, sqrt(environment(reflect(-view, wn), 0.12)), nearby * (0.15 + 0.64 * fresnel));
+      water += nearby * min(SUNC * glint(wn, view, LDIR, 0.24, vec3(0.021)), vec3(0.68));
+      waterGloss = wet * nearby * mix(0.50 + 0.40 * fresnel, 0.25, snow);
+    }
+    ` : ""}col = mix(col, mix(water, frozen, smoothstep(0.45, 0.80, snow)), wet);
   }
   // By night, the lights of the towns: close to, lamps — a cell of the facets here and there lit at its middle, more
   // of them the brighter the real place is, each with its pool of light on the ground — and from far off the glow of them all.
@@ -3192,7 +3666,12 @@ ${FINE ? `  { float pr = 0.5 * (a1 - 0.004), wq = u_life * (1.0 - ramp(0.009, 0.
     float many = clamp(lit * 1.9, 0.0, 1.0), on = step(fract(f1.a * 13.7), many) * (0.6 + 0.6 * fract(f1.a * 5.3));
     float pool = ramp(0.40, 0.96, f1.b), lamp = on * (3.2 * ramp(0.91 - a1, 0.91 + a1, f1.b) + 0.55 * pool * pool * pool);   // (a lamp is a point, with a small soft pool of light about it: not its cell lit, nor a bright tile)
     // (not at one's feet: there is nothing there that could be their source, and the grass does not take their light, so they showed between its blades as sparks)
-    col += (vec3(1.00, 0.70, 0.36) * (step(0.004, lit) * (0.35 + 0.65 * lit) * mix(0.30 * many, lamp, w1)) + vec3(0.30, 0.19, 0.09) * (lit * lit)) * smoothstep(0.5, 2.4, dist);
+    // Amber residential pools, cooler lamps in the brightest districts,
+    // and a continuous low glow once the individual lights shrink to points.
+    vec3 source = mix(vec3(1.0,0.66,0.31), vec3(0.91,0.92,1.0), smoothstep(0.28,0.85,lit) * (0.22 + 0.78 * f1.a));
+    float bulbs = step(0.004, lit) * (0.35 + 0.65 * lit) * mix(0.37 * many, lamp, w1);
+    float spill = lit * (0.09 + 0.43 * lit) * ramp(2.0, 18.0, dist);
+    col += (source * bulbs + vec3(1.0,0.53,0.21) * spill) * smoothstep(0.5,2.4,dist) * (1.0 - wet);
   }
   return col;
 }
@@ -3296,6 +3775,7 @@ ${FINE ? "  EDGE = step(0.5, abs(dFdx(MAPF)) + abs(dFdy(MAPF))); EDGEPX = u_R * 
   ECL = sunLeft(P);
   daylight(up);
   SUNC *= sunThrough(P) * ridgeShade(P) * shipShade(P);   // (the ship's own shadow, on the water as on the shallows the ground draws beside it)
+  ${MATERIALS ? "AMBC *= contactShade(P);" : ""}
   vec3 lampOn = lamp(P, up); AMBC += LAMP_SEA * lampOn;   // (the ship's lamps: water takes less of them than land does)
   vec3 col;
   if (d < 0.0) col = seaShade(P, x, rel, -d) + lampOn * LAMP_BACK;   // (…and what its own body throws back of them: see LAMP_BACK)
@@ -3317,7 +3797,7 @@ ${FINE ? "  EDGE = step(0.5, abs(dFdx(MAPF)) + abs(dFdy(MAPF))); EDGEPX = u_R * 
     } else
     col = groundShade(vec3(x.x, u_sea, x.y), up, up, d, vec4(m.g * 2.55, m.b, (a - 128.0 * stone) / 100.0, stone), 1.0);
   }
-  gl_FragColor = vec4(haze(col, P, rel), 1.0);
+  gl_FragColor = vec4(haze(col, P, rel), ${MATERIALS ? "0.45 * waterGloss" : "1.0"});
 }`;
 // A world's ground, built, with (on the planet) the shallows round it: a_d is how far inland (+) or offshore (−) each point lies.
 const LAND_VS = `attribute vec3 a_p; attribute vec3 a_n; attribute float a_d; attribute vec4 a_k;
@@ -3356,9 +3836,27 @@ void main(){
   v_ec = sunLeft(v_P);                                   // (the Moon's shadow, worked out at the ground's corners: they are close set beside the shadow's edge)
   gl_Position = project((v_P - u_eye) * u_cam);
 }`;
+// A small patch in the local tangent plane, shared by ground and blades.
+// Red stores contact occlusion and green stores the soft shadow cast away
+// from the sun. No second draw of branches and leaves is needed.
+const CROWN_RES = 384, CROWN_WIDTH = 16;
+const GRASS_SHADOW = MATERIALS && gl.getParameter(gl.MAX_VERTEX_TEXTURE_IMAGE_UNITS) >= 8;
+const CROWN_LIGHT = MATERIALS ? `uniform sampler2D u_crowns;
+uniform vec3 u_crownX, u_crownY;
+uniform float u_crownStrength;
+void shadeUnderTrees(vec3 at) {
+  if (u_crownStrength <= 0.0) return;
+  vec2 q = vec2(dot(at, u_crownX), dot(at, u_crownY));
+  float fade = u_crownStrength * (1.0 - smoothstep(0.31, 0.46, length(q)));
+  if (fade <= 0.0) return;
+  vec2 cover = texture2D(u_crowns, q + 0.5).rg * fade;
+  AMBC *= 1.0 - 0.54 * cover.r;
+  SUNC *= 1.0 - 0.70 * max(cover.g, cover.r * 0.48);
+}
+` : "";
 const LAND_FS = (SHADE_OK ? SHIP_HEAD : "") + FS_HEAD + SHIP_SHADE_FS + `varying vec3 v_P; varying vec3 v_n; varying vec3 v_w; varying float v_d; varying vec4 v_k; varying vec3 v_m; varying float v_ec; varying vec4 v_hue;
 #define K_GIVEN
-` + WORLD + SURFACE + `void main(){
+` + WORLD + SURFACE + CROWN_LIGHT + `void main(){
   // Beyond its own shallows the sea is the sea's to draw: what lies in the sea's surface there is left to it. But only
   // what lies in the sea's surface. A triangle that runs from a high corner of the land down to a corner in deep water
   // is "far offshore" by a_d over most of its length while it still stands high above the sea, and it is the face of
@@ -3378,12 +3876,14 @@ const LAND_FS = (SHADE_OK ? SHIP_HEAD : "") + FS_HEAD + SHIP_SHADE_FS + `varying
   // number). Okeechobee and the great lakes, whose beds the heights once had under the sea's level, stand at their
   // own surfaces in the data now (see /terrain.js) and no longer come here.)
   if (sea && v_d > -0.04 && u_lit > 0.5 && lakeShore(realUv(v_w.xz)) < 0.0) sea = false;
+  ${MATERIALS ? "AMBC *= contactShade(v_P); if (!sea) shadeUnderTrees(v_P);" : ""}
   vec3 lampOn = lamp(sea ? up * u_R : v_P, sea ? up : normalize(v_n)); AMBC += (sea ? LAMP_SEA : 1.0) * lampOn;   // (the ship's lamps: on the land; and on the water, as the sea's own shader has them)
   float d = max(v_d, 0.0);
   K_hue = v_hue;                                         // (what the land's colour is turned toward, from the ground's corners: see countryAt)
   K_was = v_k.x < -0.5 ? clamp(v_k.z, 1.0, ${Math.max(EARTH_WAS / EARTH_TALL, 1).toFixed(4)}) : 1.0;
   if (v_k.x < -0.5) K_off = v_k.w;                       // (the real ground: how far off the shore the place is, as its corners have it: for the beach — see countryAt)
-  gl_FragColor = vec4(haze(sea ? seaShade(up * u_R, v_w.xz, rel, -v_d) + lampOn * LAMP_BACK : v_k.x < -0.5 ? realShade(v_w, normalize(v_n), up, d, v_k.y, length(rel), normalize(v_m), 0.0) : groundShade(v_w, normalize(v_n), up, d, v_k, smoothstep(14.0, 26.0, length(rel))), v_P, rel), 1.0);
+  vec3 litGround = haze(sea ? seaShade(up * u_R, v_w.xz, rel, -v_d) + lampOn * LAMP_BACK : v_k.x < -0.5 ? realShade(v_w, normalize(v_n), up, d, v_k.y, length(rel), normalize(v_m), 0.0) : groundShade(v_w, normalize(v_n), up, d, v_k, smoothstep(14.0, 26.0, length(rel))), v_P, rel);
+  gl_FragColor = vec4(litGround, ${MATERIALS ? "0.45 * waterGloss" : "1.0"});
 }`;
 // The light in the Earth's full shadow (see ECLIPSE, and shipLight, which share it): toward the shadow's edge, on its axis, the grey-blue at the very edge, and how deep that band is.
 const BENT = { edge: [0.66, 0.22, 0.075], core: [0.30, 0.036, 0.016], blue: [0.20, 0.22, 0.25], band: 0.14 };
@@ -3603,7 +4103,7 @@ const moonFs = fx => SHIP_HEAD + FS_HEAD + `varying vec3 v_P; varying vec3 v_n; 
 uniform highp sampler2D u_moonTex; uniform float u_far; uniform vec3 u_tint, u_glow;
 uniform float u_through;   // by day, in the planet's air: how far the unlit part is seen through (the lit air before it is all there is to see); 0 by night, in space, and in an eclipse of the sun
 uniform vec4 u_land;
-` + WORLD + REAL + fx.glsl + SHIP_SHADE + `void main(){
+` + WORLD + REAL + fx.glsl + STONE_GLSL + SHIP_SHADE + `void main(){
   vec3 up = normalize(v_P), nb = normalize(v_n), q = v_P, V = u_eye - v_P;
   float dist = length(V), near = 1.0 - u_far, rock = v_k.w, steep = 1.0 - dot(nb, up);
   V /= dist;
@@ -3617,7 +4117,13 @@ uniform vec4 u_land;
   vec3 n = normalize(AX_n + (nb - up * dot(nb, up)) * mix(1.2, 0.0, rock) * near);   // (close to, the lie of the land is told a little larger than life, as low light tells it)
   { float ny = dot(n, up); vec3 g = (n - up * ny) / max(ny, 0.05) * ${(MOON_WAS / MOON_TALL).toFixed(4)};   // (the slope here as it was drawn at MOON_WAS: the far Moon is shaded as it was then)
     n = normalize(mix(n, up + g / sqrt(1.0 + dot(g, g)) * 0.22, u_far)); }                    // (from far off it is a smooth ball, its relief only a soft shading where the light is low)
-  float mu0 = max(dot(n, u_sun), 0.0), mu = max(dot(n, V), 0.0), day = smoothstep(-0.03, 0.05, dot(up, u_sun));
+  ${MATERIALS ? `float detail = 1.0 - smoothstep(4.0, 15.0, dist);
+  vec2 ar = vec2(1.0);
+  if (detail > 0.0) {
+    ar = stoneDetail(v_P * 2.1, n, detail * (0.65 + 0.62 * rock));
+    alb *= mix(1.0, ar.x, detail);
+  }
+  ` : ""}float mu0 = max(dot(n, u_sun), 0.0), mu = max(dot(n, V), 0.0), day = smoothstep(-0.03, 0.05, dot(up, u_sun));
   float lunar = mix(mu0, min(2.0 * mu0 / (mu0 + mu + 0.001), 1.35), 0.45) * (1.0 + 0.5 * exp(-7.0 * sqrt(max(2.0 - 2.0 * dot(V, u_sun), 0.0))));
   float direct = lunar * AX_lit;
   // the land's own shadows: where the number its corners carry (how clear of the land the sun's ray is: see landClear) crosses nought, sharp to a pixel or two
@@ -3628,20 +4134,25 @@ ${BOUNCE ? `  vec3 sh = u_sun - up * dot(up, u_sun);   // (light thrown back int
   float bounce = ${BOUNCE.toFixed(3)} * (0.25 + 0.75 * clamp(-2.5 * dot(n, sh) / max(length(sh), 0.05), 0.0, 1.0)) * smoothstep(0.0, 0.25, dot(up, u_sun)) * (1.0 - smoothstep(0.0, 0.25, direct)) * mix(0.35, 1.0, land);
 ` : ""}  float sun = mix(direct + 0.04 * (0.3 + 0.7 * max(dot(up, u_sun), 0.0))${BOUNCE ? " + bounce" : ""}, pow(mu0, 0.62), u_far) * day;
   vec3 col = alb * (v_sun * sun + 0.012 + vec3(0.05, 0.075, 0.12) * max(dot(n, u_other), 0.0) * (0.5 + 0.5 * dot(u_other, -u_sun)) + lamp(v_P, n));   // (v_sun: the sun's light here — all of it, but in an eclipse)
-  float lit = smoothstep(0.0, 0.50, sun * max(v_sun.r, max(v_sun.g, v_sun.b))) * step(0.0, dot(up, u_eye - v_P));
+  ${MATERIALS ? `if (detail > 0.0) {
+    col += v_sun * glint(n, V, u_sun, ar.y, vec3(0.024)) * detail * min(1.0, direct * 3.0) * day;
+    col *= contactShade(v_P);
+  }
+  ` : ""}float lit = smoothstep(0.0, 0.50, sun * max(v_sun.r, max(v_sun.g, v_sun.b))) * step(0.0, dot(up, u_eye - v_P));
   gl_FragColor = vec4(show(col) * u_tint + u_glow, 1.0 - u_through * (1.0 - lit));
 }`;
-// Palms, banana, shrubs, broad crowns, conifers and stones: each a shape of the library (a_p, a_n, a_c, a_b, a_a: see
+// Palms, banana, shrubs, broad crowns, conifers and stones: each a shape of the library (a_p, a_n, a_c, a_a: see
 // leaf) drawn where one plant stands — a_i: its foot in the map, and its size; a_j: which way it is turned, how
 // light or dark its leaves are, one thing more (what colour its flowers, or how much snow lies on it), and a
-// number of its own. a_b: how far the wind carries a corner (a tree's sway: the whole plant bends from
-// its foot, more the higher up, and rocks), and how much it flutters besides.
+// number of its own. The w components of a_p, a_n and a_c carry sway, flutter and detail rank.
+// a_leaf is the UV and tile in the leaf atlas.
 // Every plant of a piece of ground stands, at its full size, from the moment that ground is built — well beyond the
 // horizon of a ship flying low — and none is held back by distance: so a tree is first seen as its top coming over
 // the curve of the world, and is never seen to grow out of the ground as the ship comes. From high up that far
 // ground is in sight as it is built: there its plants come in over a second, face by face, each face whole and in
 // its place from the moment it is there (u_born: see BORN), so that a wood does not appear all at once.
-const PLANT_VS = `attribute vec3 a_p; attribute vec3 a_n; attribute vec3 a_c; attribute vec3 a_b; attribute vec4 a_a; attribute vec4 a_i; attribute vec4 a_j; attribute vec3 a_n0; attribute vec3 a_c0; attribute vec3 a_e;
+const PLANT_VS = `attribute vec4 a_p, a_n, a_c, a_a, a_i, a_j;
+attribute vec3 a_leaf;
 uniform float u_born;       // how much of this piece of ground's plants is there yet: all of it, but for the first second after ground far off is built (see BORN)
 uniform vec4 u_form;        // the shape being drawn, at size 1: how far out from its stem it reaches, how high its leaves begin, how high it ends; and 1 if it is a tree that stands leafless where snow lies
 uniform float u_hush;       // how much of the leaves' mottle is hidden: none with the eye at rest, all of it with the eye moving (see FLOW, at the plants' draw)
@@ -3651,22 +4162,24 @@ varying vec3 v_c; varying vec4 v_t;
   vec3 foot = a_i.xyz, e, n, at = onGlobe(foot, e, n), up = normalize(at);
   float dist = length(at - u_eye);
   v_c = vec3(0.0); v_t = vec4(0.0); gl_Position = vec4(0.0, 0.0, 2.0, 1.0);    // (a corner that is not there: outside the view)
-  if (u_born < 1.0 && fract(sin(dot(a_n, vec3(12.9898, 78.233, 37.719)) + a_j.w * 91.7) * 43758.5453) > u_born) return;   // (a face has a moment of its own to be there from: the same at its three corners, which have one facing)
+  // All corners of a surface arrive together, even when they have different normals.
+  bool foliage = a_a.w > 3.5;
+  if (u_born < 1.0 && fract(sin(dot(a_c.rgb, vec3(12.9898, 78.233, 37.719)) + a_j.w * 91.7) * 43758.5453) > u_born) return;
   float ct = cos(a_j.x), st = sin(a_j.x), size = a_i.w;
-  // How much of itself it shows (see leaf): its detail grows from where it comes from, rank by rank, as the ship
-  // comes near; the plain form that stood for it draws in under it and darkens; its flowers ride out on it.
-  float lvl = clamp((u_near.x - dist) * u_near.y, 0.0, 1.0), dim = 1.0;
-  vec3 Q = a_p, nn = a_n, cc = a_c; float was = 0.0;  // (was: how much a corner of a morph still has of where it comes from)
-  if (a_a.w > 2.5 && a_a.w < 3.5) Q = mix(a_a.xyz, a_p, smoothstep(0.2, 0.4, lvl));
-  else if (a_b.z > 1.25) {                             // detail that is a morph of the plain form (see MORPH): there from the band's far edge, where it is the plain form itself — place, facing and colour — and its own by most of the way in
-    if (lvl <= 0.0) return;
-    float gr = clamp(lvl * 1.25, 0.0, 1.0); gr = gr * gr * (3.0 - 2.0 * gr); was = 1.0 - gr;
-    Q = mix(a_a.xyz, a_p, gr); nn = normalize(mix(a_n0, a_n, gr)); cc = mix(a_c0, a_c, gr);
+  // Small branches unfold from the stem. The finest sprays unfurl only
+  // inside the nearest band, easing in from zero area at its boundary.
+  float dim = 1.0, growth = 1.0;
+  vec3 Q = a_p.xyz, nn = a_n.xyz, cc = a_c.rgb;
+  if (a_c.w > 0.0) {
+    float level = (u_near.x - dist) * u_near.y;
+    float gr = a_c.w > 1.25 ? smoothstep(0.0, 0.8, level) : smoothstep(a_c.w - 0.2, 1.0, level);
+    if (gr <= 0.0) return;
+    Q = mix(a_a.xyz, Q, gr); growth = gr;
   }
-  else if (a_b.z < -1.5) { if (lvl > 0.0) return; }    // …and a plain form that its detail replaces corner for corner: not drawn where the detail is
-  else if (a_b.z > 0.0) { float gr = clamp((lvl - a_b.z) * 5.0 + 1.0, 0.0, 1.0); if (gr <= 0.0) return; Q = mix(a_a.xyz, a_p, gr * gr * (3.0 - 2.0 * gr)); }
-  else if (a_b.z < 0.0) { float in_ = smoothstep(0.25, 0.55, lvl); Q = mix(a_p, a_a.xyz, -a_b.z * in_); dim = 1.0 - 0.45 * in_; if (a_a.w > 4.5) Q = mix(Q, a_a.xyz, smoothstep(0.45, 0.62, lvl)); }   // (…and a lump that stood for a mass of leaf goes to nothing inside it, once the mass is full grown)
-  // The camera is never inside a plant, and none hides the ship where it stands. A plant the eye comes into is made
+  ${MATERIALS ? `// Break up repeated profiles without widening the camera bounds. All parts of a
+  // tree, including the plain and detailed crowns, share the same two instance seeds.
+  if (a_p.w > 0.0 || a_n.w > 0.0) Q.xz *= 1.0 - 0.19 * vec2(a_j.w, a_j.y);
+  ` : ""}// The camera is never inside a plant, and none hides the ship where it stands. A plant the eye comes into is made
   // smaller, whole (never a corner of it alone: it stays a tree, a smaller one), so that its crown stops just short of
   // the eye: by how near its stem the eye is against how far out it reaches (u_form), while the eye is at the height
   // its leaves stand (for the line below: the line, where it passes within the crown's reach of the stem); and any plant whose stem the eye all but touches (0.12 units; gone at 0.03) likewise. In flight
@@ -3683,11 +4196,8 @@ varying vec3 v_c; varying vec4 v_t;
     Q *= min(mix(1.0, clamp((d - 0.04) / reach, 0.0, 1.0), among), max(smoothstep(0.03, 0.12, d), over));
   }
   vec3 L = Q * size, N = vec3(nn.x * ct - nn.z * st, nn.y, nn.x * st + nn.z * ct);
-  // A mass of leaf is a closed lump: the side of it turned away from the eye is never seen, and is not drawn. Judged from
-  // the plant's middle, with room to spare, so that every corner of a face is judged alike; not when the eye is close in among its masses.
-  if (a_a.w > 4.5 && dist > 1.2 * a_i.w + 0.3 && dot(e * N.x + up * N.y + n * N.z, normalize(at + up * (0.25 * a_i.w) - u_eye)) > 0.30) return;
   vec3 P = foot + vec3(L.x * ct - L.z * st, L.y, L.x * st + L.z * ct), P0 = P;   // the corner's place in the map
-  float bend = a_b.x * size, flut = mix(a_b.y, a_e.z, was);   // (a corner of a morph: as much of a leaf as the plain form is where it comes from, then as it is itself)
+  float bend = a_p.w * size, flut = a_n.w * growth;
   float g = gust(foot.xz), rock = sin(u_time * 1.3 + foot.x * 3.1 + foot.z * 1.7);
   P.xz += WIND * (bend * (0.30 + 0.70 * g) * (0.86 + 0.14 * rock));
   P.xz += WIND * (flut * 0.010 * sin(u_time * 3.1 + P0.x * 40.0 + P0.z * 33.0) * (0.4 + 0.6 * g));
@@ -3703,33 +4213,55 @@ varying vec3 v_c; varying vec4 v_t;
   SUNC *= sunThrough(at) * ridgeShade(at) * shipShadeV(W);   // (the ship's own shadow: asked at this corner, not at the plant's foot)
   AMBC += lamp(W, e * N.x + up * N.y + n * N.z);     // (the ship's lamps)
   float facing = dot(e * N.x + up * N.y + n * N.z, LDIR);
-  float winter = u_form.w * smoothstep(0.25, 0.60, a_j.z) * step(0.05, flut);   // a leaf of a tree that stands leafless where snow lies, and how much lies there
-  if (winter > 0.0 && a_a.w > 4.5 && fract(sin(dot(a_n0, vec3(39.346, 11.135, 83.155)) + a_j.w * 91.0) * 24634.6345) < 0.38 * winter) return;   // (…and its crown airy: about three faces in eight of its masses are not there)
+  float winter = u_form.w * smoothstep(0.25, 0.60, a_j.z) * step(4.5, a_a.w);   // a leaf of a tree that stands leafless where snow lies, and how much lies there
   float through = pow(max(dot(view, LDIR), 0.0), 3.0) * flut * (1.0 - winter);  // leaves glow with the sun behind them
-  vec3 light = AMBC * (0.70 + 0.30 * N.y) + SUNC * (0.18 + 0.50 * abs(facing) + 0.35 * max(facing, 0.0) + 0.9 * through);
+  ${MATERIALS ? `// Thin-leaf scattering. Absorption scales with optical path through the leaf.
+  float level = Q.y / max(u_form.z, 0.01);
+  float thin = flut * (1.0 - winter) * min(1.0, 0.40 + level);
+  float path = 1.0 / (0.40 + abs(facing));
+  vec3 trans = exp(-vec3(0.89, 0.43, 1.46) * path);
+  vec3 sublight = trans * (0.23 * thin * max(-facing, 0.0) + 1.12 * through);
+  // Bases of the fronds are in each other's shade. The bark darkens beneath the crown and at the root.
+  if (a_a.w < -0.5) {
+    SUNC *= 0.46 + 0.50 * max(facing, 0.0);
+    dim *= 0.70 + 0.32 * smoothstep(0.0, 0.15, level) - 0.40 * smoothstep(0.52, 0.92, level);
+  } else if (flut > 0.05 && (a_a.w < 2.5 || a_a.w > 3.5)) {
+    // Cool the shaded inner crown, warm its tips. Accent the outer edge of the lower
+    // boughs as well as the top. Use the morphed position so this fades with its mesh.
+    float edge = dot(Q.xz, Q.xz) / max(0.0001, u_form.x * u_form.x);
+    float exposed = clamp(0.82 * level + 0.48 * edge + 0.19 * N.y - 0.13, 0.0, 1.0);
+    SUNC *= 0.56 + 0.62 * exposed;
+    AMBC *= mix(vec3(0.63, 0.75, 0.94), vec3(1.09, 1.06, 0.98), exposed);
+    cc *= mix(vec3(0.72, 0.93, 1.17), vec3(1.30, 1.06, 0.83), a_j.w);
+    cc *= mix(vec3(0.87, 0.97, 1.18), vec3(1.22, 1.05, 0.92), exposed);
+  }
+  dim *= 1.0 - 0.19 * step(0.05, flut) * (1.0 - smoothstep(0.06, 0.8, flut));
+  ` : ""}vec3 light = AMBC * (0.70 + 0.30 * N.y) + SUNC * (0.18 + 0.50 * abs(facing) + 0.35 * max(facing, 0.0) + ${MATERIALS ? "sublight" : "0.9 * through"});
   vec3 col = cc * dim;
-  if (a_a.w > 3.5 && a_a.w < 4.5) {   // snow lying on its needles: on this face or that, more of them the more lies, the upward ones first; thick at its top, thinning down it
-    float top = max(u_form.z, 0.01), lies = step(fract(sin(dot(a_n, vec3(12.9898, 78.233, 37.719)) + a_j.w * 37.0) * 43758.5453), a_j.z * (0.25 + 0.95 * max(a_n.y, 0.0)) * mix(0.40, 1.0, smoothstep(0.15, 0.85, a_p.y / top)));
-    if (was > 0.0) {                                                           // (a corner of a morph: as the snow lies on the plain form where it comes from — on that face, by the heights of its foot and its top (a_e), as far between them as the corner lies)
-      float h = fract(sin(dot(a_n0, vec3(12.9898, 78.233, 37.719)) + a_j.w * 37.0) * 43758.5453), k0 = a_j.z * (0.25 + 0.95 * max(a_n0.y, 0.0));
-      float lo = step(h, k0 * mix(0.40, 1.0, smoothstep(0.15, 0.85, a_e.x / top))), hi = step(h, k0 * mix(0.40, 1.0, smoothstep(0.15, 0.85, a_e.y / top)));
-      lies = mix(lies, mix(lo, hi, clamp((a_a.y - a_e.x) / max(a_e.y - a_e.x, 1e-4), 0.0, 1.0)), was);
-    }
-    col = mix(col, vec3(0.80, 0.84, 0.90), 0.8 * lies);
+  float snow = 0.0;
+  if (a_a.w > 3.5 && a_a.w < 4.5) {
+    // Snow rests on the upturned parts of the bough. Let it thin towards the
+    // swaying tips and lower limbs. Both facing and height follow the morph.
+    float depth = a_j.z * (0.50 + 0.32 * Q.y / max(u_form.z, 0.01) + 0.19 * a_j.w);
+    float lies = smoothstep(0.20, 0.95, depth * smoothstep(-0.08, 0.57, nn.y));
+    snow = (0.82 - 0.61 * flut) * lies;
+    col = mix(col, vec3(0.80, 0.84, 0.90), snow);
   }
   else if (a_a.w > 2.5 && a_a.w < 3.5) col *= a_j.z < 0.5 ? vec3(0.86, 0.04, 0.05) : a_j.z < 1.5 ? vec3(0.90, 0.26, 0.34) : a_j.z < 2.5 ? vec3(0.74, 0.035, 0.40) : a_j.z < 3.5 ? vec3(0.92, 0.36, 0.06) : vec3(0.90, 0.88, 0.80);   // its flowers: hibiscus red and pink; bougainvillea magenta and orange; plumeria white
   else if (flut > 0.05) {
     col *= 0.86 + 0.28 * a_j.y;                                                 // its leaves, lighter or darker than its neighbours'
     if (winter > 0.0) {                                                         // on snow: no leaves, its crown the pale haze of its frosted twigs, with snow lying on them as on the conifers' needles
       col = mix(col, vec3(0.185, 0.160, 0.160) * (0.80 + 0.40 * a_j.y) * dim, winter);
-      col = mix(col, vec3(0.80, 0.84, 0.90), 0.8 * winter * step(fract(sin(dot(a_n0, vec3(12.9898, 78.233, 37.719)) + a_j.w * 37.0) * 43758.5453), 0.15 + 0.80 * max(nn.y, 0.0)));
+      col = mix(col, vec3(0.80, 0.84, 0.90), 0.75 * winter * smoothstep(0.12, 0.88, nn.y));
     }
   }
   v_c = haze(show(col * light), W, rel);
-  { vec3 M = Q * a_i.w + vec3(7.0, 3.0, 5.0) * fract(foot.x * 3.7 + foot.z * 2.3), an = abs(nn);   // (where on the plant, for its leaves' mottle: no two plants' alike; seen along the axis the face most faces, so that no face has it edge on and in stripes)
+  if (foliage) v_t = vec4(a_leaf.xy / 252.0, a_leaf.z, 4.0 + winter - snow);
+  else { vec3 M = Q * a_i.w + vec3(7.0, 3.0, 5.0) * fract(foot.x * 3.7 + foot.z * 2.3), an = abs(nn);   // (where on the plant, for its leaves' mottle: no two plants' alike; seen along the axis the face most faces, so that no face has it edge on and in stripes)
     // …and how much of the mottle is seen: all of it with the eye at rest, none with the eye moving (a crown passing at cruise goes further in a frame than a fleck is wide: every pixel
     // of it would be another fleck each frame). One number for every leaf in the picture, so that it comes and goes as one, never crown by crown.
-    v_t = vec4(an.y >= an.x && an.y >= an.z ? M.xz : an.x >= an.z ? M.zy : M.xy, u_hush, flut); }
+    v_t = vec4(an.y >= an.x && an.y >= an.z ? M.xz : an.x >= an.z ? M.zy : M.xy, u_hush, flut);
+    ${MATERIALS ? "if (a_a.w < -0.5) v_t = vec4(dot(Q.xz, vec2(0.8, 0.6)), Q.y, u_hush, a_a.w);" : ""} }
   gl_Position = project(rel * u_cam);
 }`;
 // Grass: blades, leaning and rocking with the wind. Each is one of a sod's (see SOD),
@@ -3760,7 +4292,8 @@ uniform float u_slow;       // 1 about a ship standing or barely moving, when th
 varying vec3 v_c;
 ` + WORLD + HEAD + REAL + SHADOWS_VS + shipShadeV(6) + `uniform sampler2D u_earth, u_biome, u_detail, u_lights, u_waters; uniform float u_life, u_tint, u_lit, u_hue;
 #define ramp(a, b, x) clamp(((x) - (a)) / ((b) - (a)), 0.0, 1.0)
-` + LIGHTS_GLSL + RIVERS_GLSL + COUNTRY_GLSL + `void main(){
+` + LIGHTS_GLSL + RIVERS_GLSL + COUNTRY_GLSL + `${GRASS_SHADOW ? CROWN_LIGHT : ""}
+void main(){
   float size = a_o.z, t = a_c.y;
   vec2 own = vec2(hash(a_o.xy * 13.7 + 2.3 + 5.1 * u_pass), hash(a_o.yx * 9.1 + 7.9 + 3.3 * u_pass)), uv = fract(a_b.xy + own), rr = fract(a_c.zw + own.yx * 7.0);   // (every cell lays the sod its own way round)
   float tx = uv.x, tz = uv.y, lower = step(tx + tz, 1.0), turn = fract(a_b.w + own.x * 5.0);
@@ -3808,7 +4341,7 @@ ${VTEX ? `    // the real land: its colour as the ground's own shader has it the
   float grow = clamp((share - rank) / (${SWARD.band.toFixed(2)} * share + 1e-5), 0.0, 1.0);
   grow *= grow * (3.0 - 2.0 * grow);
   if (grow <= 0.0) return;
-  float widen = inversesqrt(clamp(fall * ${(1 - 0.5 * SWARD.band).toFixed(3)}, 0.04, 1.0)), sparse = smoothstep(0.30 * u_lod.w, 0.85 * u_lod.w, dist);
+  float widen = ${lightGrass ? "1.25 * " : ""}inversesqrt(clamp(fall * ${(1 - 0.5 * SWARD.band).toFixed(3)}, 0.04, 1.0)), sparse = smoothstep(0.30 * u_lod.w, 0.85 * u_lod.w, dist);
   vec3 view = vec3(dot(away, fe), dot(away, fu), dot(away, fn)) / dist;        // the way it is seen, along the map's own axes
   // Short grass or long: long grass is three times the length, gives more to the wind, rocks more slowly, and
   // some of it has run to seed and stands above the rest, straw at the head. A hedge is taller than either.
@@ -3880,6 +4413,7 @@ ${VTEX ? `    // the real land: its colour as the ground's own shader has it the
   ECL = sunLeft(root3);
   daylight(fu);
   SUNC *= sunThrough(root3) * ridgeShade(root3) * shipShadeV(root3);   // (the ship's own shadow: where the blade stands)
+  ${GRASS_SHADOW ? "shadeUnderTrees(root3);" : ""}
   AMBC += lamp(root3, fe * gn.x + fu * gn.y + fn * gn.z);   // (the ship's lamps: the light its ground has)
   float through = 0.8 * pow(max(dot(away / dist, LDIR), 0.0), 3.0);
   vec3 light = AMBC * (0.75 + 0.25 * gn.y) + SUNC * (0.22 + 0.9 * max(dot(fe * gn.x + fu * gn.y + fn * gn.z, LDIR), 0.0));   // the light its ground has
@@ -3889,40 +4423,87 @@ ${VTEX ? `    // the real land: its colour as the ground's own shader has it the
     light += SUNC * (rich * lowSun * (0.28 * facing * (0.35 + 0.65 * t) - 0.16 * lee));
     light *= 1.0 - 0.22 * rich * lowSun * lee * (1.0 - t);
   }
-  float up = t * (0.4 + 0.6 * t);
+  ${MATERIALS ? `// A low sun travels through a longer column of blades. The tuft tops remain translucent,
+  // with cooler occluded stems under them and a soft hollow in the sward beneath the resting ship.
+  float exposed = smoothstep(0.0, 1.0, t);
+  float veil = (1.0 - sparse) * (0.55 + 0.45 * thick);
+  float mass = veil * (1.0 - exposed) * (0.65 + 0.35 * (1.0 - tuft));
+  float field = 1.0 - smoothstep(0.14, 0.7, dot(LDIR, fu));
+  light *= 1.0 - vec3(0.72, 0.61, 0.48) * mass;
+  if (u_blowOn > 0.5) {
+    vec3 off = root3 - u_pressAt.xyz;
+    float contact = u_pressAt.w * (1.0 - smoothstep(0.001, 0.025, dot(off, off)));
+    light *= 1.0 - 0.48 * contact;
+    through *= 1.0 - 0.62 * contact;
+  }
+  float blocked = clamp(0.74 * (1.0 - tuft) + 0.36 * (1.0 - rr.y) + 0.18 * g, 0.0, 1.0);
+  through *= 1.0 - veil * (0.23 + 0.60 * blocked * field);
+  tip *= mix(vec3(1.0), vec3(0.92, 1.07, 1.04), veil);
+  ` : ""}float up = t * (0.4 + 0.6 * t);
   vec3 W = root3 + fe * (P.x - root.x) + fu * (P.y - root.y) + fn * (P.z - root.z), rel = W - u_eye;
   v_c = haze(show(mix(low, tip, up) * light + SUNC * (alb * 1.8 + vec3(0.06, 0.10, 0.0)) * (through * up * (0.35 + 0.12 * rich))), W, rel);
   gl_Position = project(rel * u_cam);
 }`;
-const FLAT_FS = `precision mediump float; varying vec3 v_c; void main(){ gl_FragColor = vec4(v_c, 1.0); }`;
-// Leaves are not one flat green: seen close, a face of leaf is mottled with light and shade, as today's are (it fades out with
-// distance before it is too fine to draw steadily). A crown's leafiness is in its shape — masses of leaf, each of many
-// small faces of their own greens, with leaves standing out of them and the limbs showing between — not in holes cut
-// in it: nothing is thrown away here. v_t: where on the face (the plant's own space, flattened along the axis the face
-// most faces), and how much of a leaf it is (0 for bark and stone).
+const FLAT_FS = `precision mediump float; varying vec3 v_c; void main(){ gl_FragColor = vec4(v_c, ${MATERIALS ? "0.0" : "1.0"}); }`;
+// Textured foliage is alpha-tested, writing normal scene depth for shadows,
+// fog and temporal reconstruction. A single filtered lookup is enough at all scales.
 const PLANT_FS = `precision highp float;
 varying vec3 v_c; varying vec4 v_t;
+uniform sampler2D u_sprays;
 ` + WORLD + `void main(){
   vec3 c = v_c;
-  if (v_t.w > 0.05) {
+  if (v_t.w > 2.5) {
+    float tile = floor(v_t.z + 0.5), winter = max(v_t.w - 4.0, 0.0), snow = max(4.0 - v_t.w, 0.0);
+    vec2 origin = vec2(mod(tile, 4.0), floor(tile * 0.25));
+    vec4 leaf = texture2D(u_sprays, (origin + v_t.xy) * 0.25);
+    // Round off a spray when it becomes smaller than its last individual mip.
+    vec2 q = 2.0 * v_t.xy - 1.0;
+    float cut = 0.34 + 0.29 * smoothstep(0.72, 1.33, dot(q, q));
+    if (leaf.a - winter * (leaf.a - leaf.b) * 0.76 < cut) discard;
+    vec3 ink = leaf.rgb / leaf.a;
+    float tone = 0.50 + ink.r;
+    vec3 hue = mix(vec3(0.80, 0.97, 1.14), vec3(1.19, 1.04, 0.82), ink.g);
+    hue = mix(hue, vec3(1.18, 0.75, 0.54), ink.b);
+    c *= mix(tone * hue, vec3(1.0), 0.73 * max(winter, snow));
+  } else
+  ${MATERIALS ? `if (v_t.w < -0.5) {
+    float close = (1.0 - smoothstep(0.8, 3.2, 1.0 / gl_FragCoord.w)) * (1.0 - v_t.z);
+    if (close > 0.0) {
+      vec2 p = v_t.xy;
+      float weather = noise(p * vec2(84.0, 31.0));
+      if (v_t.w < -2.5) { // horizontal flecks on pale birch
+        float fleck = noise(p * vec2(165.0, 468.0));
+        c *= 1.0 - close * (0.71 * smoothstep(0.66, 0.80, fleck) + 0.12 * weather);
+      } else {
+        float fibre = noise(p * vec2(440.0, 72.0));
+        float grain = 0.72 + 0.34 * smoothstep(0.24, 0.68, fibre) + 0.16 * weather;
+        if (v_t.w > -1.5) { // scars left by old palm fronds
+          float h = fract(p.y * 105.0 + 0.41 * weather + 0.15 * fibre);
+          float ridge = smoothstep(0.0, 0.09, h) * (1.0 - smoothstep(0.12, 0.33, h));
+          float dusk = smoothstep(0.64, 0.91, h) * (1.0 - smoothstep(0.91, 1.0, h));
+          grain = 0.81 + 0.22 * fibre + 0.16 * weather + 0.13 * ridge - 0.22 * dusk;
+        }
+        c *= mix(vec3(1.0), vec3(0.94, 0.90, 0.87) * grain, close);
+      }
+    }
+  } else if (v_t.w > 0.05) {
+    // Coarse clumps survive gentle motion. Fade the fine flecks first to avoid shimmer at speed.
+    float dist = 1.0 / gl_FragCoord.w;
+    float coarse = (1.0 - smoothstep(3.8, 8.0, dist)) * (1.0 - v_t.z * v_t.z);
+    if (coarse > 0.0) {
+      float clump = smoothstep(0.22, 0.78, noise(v_t.xy * 31.0));
+      float fine = (1.0 - smoothstep(1.6, 4.0, dist)) * (1.0 - v_t.z);
+      float speck = fine > 0.0 ? noise(v_t.xy * 122.0) : 0.5;
+      c *= 1.0 + 0.33 * coarse * (clump - 0.5) + 0.40 * fine * (speck - 0.5);
+    }
+  }` : `if (v_t.w > 0.05) {
     float close = (1.0 - smoothstep(3.0, 7.0, 1.0 / gl_FragCoord.w)) * (1.0 - v_t.z);   // (v_t.z: crossing the line of sight too fast for it: see PLANT_VS)
     if (close > 0.0) { vec2 q = v_t.xy * 70.0; c *= mix(1.0, 0.72 + 0.56 * (0.6 * noise(q) + 0.4 * noise(q * 2.7 + 9.0)), close); }
-  }
-  gl_FragColor = vec4(c, 1.0);
+  }`}
+  gl_FragColor = vec4(c, ${MATERIALS ? "0.0" : "1.0"});
 }`;
 function program(vs, fs, attribs){
-  const p = gl.createProgram();
-  for (const [type, src] of [[gl.VERTEX_SHADER, vs], [gl.FRAGMENT_SHADER, fs]]) {
-    const s = gl.createShader(type); gl.shaderSource(s, src); gl.compileShader(s);
-    if (!gl.getShaderParameter(s, gl.COMPILE_STATUS)) console.error("ship.js shader:", gl.getShaderInfoLog(s));
-    gl.attachShader(p, s);
-  }
-  attribs.forEach((a, i) => gl.bindAttribLocation(p, i, a));
-  gl.linkProgram(p);
-  if (!gl.getProgramParameter(p, gl.LINK_STATUS)) { console.error("ship.js link:", gl.getProgramInfoLog(p)); return null; }
-  const u = {};
-  for (let i = 0, n = gl.getProgramParameter(p, gl.ACTIVE_UNIFORMS); i < n; i++) { const name = gl.getActiveUniform(p, i).name; u[name.replace(/^u_/, "")] = gl.getUniformLocation(p, name); }
-  return { p, u };
+  return later(vs, fs, attribs).done(true);
 }
 // A program asked for in the middle of the flight: made without the frame waiting for it, where the browser can do
 // that (it nearly always can). done() gives it once it is made — undefined until then, null if it cannot be;
@@ -3933,12 +4514,19 @@ function later(vs, fs, attribs){
   for (const [type, src] of [[gl.VERTEX_SHADER, vs], [gl.FRAGMENT_SHADER, fs]]) { const sh = gl.createShader(type); gl.shaderSource(sh, src); gl.compileShader(sh); gl.attachShader(p, sh); parts.push(sh); }
   attribs.forEach((a, i) => gl.bindAttribLocation(p, i, a));
   gl.linkProgram(p);
+  let result;
   return { done(now){
+    // Paired programs can finish several frames apart. Only query the uniforms once.
+    if (result !== undefined) return result;
     if (PARALLEL && !now && !gl.getProgramParameter(p, PARALLEL.COMPLETION_STATUS_KHR)) return undefined;
-    if (!gl.getProgramParameter(p, gl.LINK_STATUS)) { console.error("ship.js link:", gl.getProgramInfoLog(p), parts.map(sh => gl.getShaderInfoLog(sh)).join("\n")); return null; }
+    const linked = gl.getProgramParameter(p, gl.LINK_STATUS);
+    if (!linked) console.error("ship.js link:", gl.getProgramInfoLog(p), parts.map(sh => gl.getShaderInfoLog(sh)).join("\n"));
+    for (const sh of parts) { gl.detachShader(p, sh); gl.deleteShader(sh); }
+    parts.length = 0;
+    if (!linked) { gl.deleteProgram(p); return result = null; }
     const u = {};
     for (let i = 0, n = gl.getProgramParameter(p, gl.ACTIVE_UNIFORMS); i < n; i++) { const name = gl.getActiveUniform(p, i).name; u[name.replace(/^u_/, "")] = gl.getUniformLocation(p, name); }
-    return { p, u };
+    return result = { p, u };
   } };
 }
 // The lamps' beam, where there is something in the air to show it: mist, cloud, dust, a thick air. Not a shape:
@@ -3998,30 +4586,33 @@ void main(){
             + 0.284444 * lit(u0 + 0.5 * du);
   gl_FragColor = vec4(vec3(1.0, 0.93, 0.80) * (0.5 * u_k.y * (1.0 - exp(-u_k.x * sum * du / H))), 1.0);   // (never more than a glow: what is behind it is still seen through it)
 }`;
-const shipProg = program(SHIP_VS, SHIP_FS, ["a_p", "a_n", "a_c"]);
-const seaProg = program(SEA_VS, SEA_FS, ["a_p"]);
-const landProg = program(LAND_VS, LAND_FS, ["a_p", "a_n", "a_d", "a_k"]);
+// Queue independent programs together before the first blocking query. A beam can finish
+// linking in the background while the ship flies in clear air.
+const beamJob = later(BEAM_VS, BEAM_FS, ["a_p"]);
+const [shipProg, seaProg, landProg, moonPlain, plantProg, grassProg] = [
+  later(SHIP_VS, SHIP_FS, ["a_p", "a_n", "a_c"]),
+  later(SEA_VS, SEA_FS, ["a_p"]),
+  later(LAND_VS, LAND_FS, ["a_p", "a_n", "a_d", "a_k"]),
+  later(MOON_VS, MOON_FS, ["a_p", "a_n", "a_d", "a_k"]),
+  later(PLANT_VS, PLANT_FS, ["a_p", "a_n", "a_c", "a_a", "a_leaf", "a_i", "a_j"]),
+  later(GRASS_VS, FLAT_FS, ["a_b", "a_c", "a_o", "a_h", "a_n", "a_k"]),
+].map(job => job.done(true));
+let moonProg = moonPlain;                             // the crater program takes its place on approach
 // The sea's and the ground's programs with the clouds' shadow as it is seen from height (see SHADOW_FROM), when this
 // frame is to be drawn by them; else null. deepIn: how far that shadow has come in since they were made.
-let deepAsked = null, deepSince = -1, deepLast = 0, deepIn = 0;
+const deepAsked = [
+  later(SEA_VS, SEA_FS.replace(SUN_THROUGH, () => SUN_THROUGH_DEEP), ["a_p"]),
+  later(LAND_VS, LAND_FS.replace(SUN_THROUGH, () => SUN_THROUGH_DEEP), ["a_p", "a_n", "a_d", "a_k"]),
+];
+let deepLast = 0, deepIn = 0;
 const deepProg = [undefined, undefined];
 function deepPair(){
   const now = performance.now();
-  if (deepSince < 0) deepSince = now;
-  if (!deepAsked) {
-    if (PARALLEL && now - deepSince < SHADOW_WAIT) return null;
-    deepAsked = [later(SEA_VS, SEA_FS.replace(SUN_THROUGH, () => SUN_THROUGH_DEEP), ["a_p"]), later(LAND_VS, LAND_FS.replace(SUN_THROUGH, () => SUN_THROUGH_DEEP), ["a_p", "a_n", "a_d", "a_k"])];
-  }
   for (let k = 0; k < 2; k++) if (deepProg[k] === undefined) deepProg[k] = deepAsked[k].done();
   if (!deepProg[0] || !deepProg[1]) return null;      // (not made yet; or one cannot be made, and the plain pair draws for good)
   deepIn = Math.min(1, deepIn + (deepLast ? Math.min(0.1, (now - deepLast) / 1000) : 0)); deepLast = now;
-  const deep = cam.alt - SEA > SHADOW_FROM ? deepProg : null;
-  return deep;
+  return cam.alt - SEA > SHADOW_FROM ? deepProg : null;
 }
-let moonProg = program(MOON_VS, MOON_FS, ["a_p", "a_n", "a_d", "a_k"]);   // (let: the real Moon's close-up program, with its craters, takes its place when the Moon comes near — see tendMoon)
-const plantProg = program(PLANT_VS, PLANT_FS, ["a_p", "a_n", "a_c", "a_b", "a_a", "a_i", "a_j", "a_n0", "a_c0", "a_e"]);
-const grassProg = program(GRASS_VS, FLAT_FS, ["a_b", "a_c", "a_o", "a_h", "a_n", "a_k"]);
-let beamProg = null;                                 // (the lamps' beams in the air: made when they are first wanted)
 const beamBuf = gl.createBuffer();
 gl.bindBuffer(gl.ARRAY_BUFFER, beamBuf); gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([0, 0, 1, 0, 0, 1, 1, 0, 1, 1, 0, 1]), gl.STATIC_DRAW);
 const INST = gl.getExtension("ANGLE_instanced_arrays");   // (one sod drawn for every cell of grass: without it there are no blades, only the ground's own picture of grass)
@@ -4035,16 +4626,20 @@ const BLOW = { t: -9, lift: 0, main: 0, press: 0, at: [0, 1e4, 0], ring: new Flo
 const LESS_MOTION = typeof matchMedia !== "undefined" && matchMedia("(prefers-reduced-motion: reduce)").matches;   // (the visitor has asked for less motion: the grass leans under the engines, no gust runs over it)
 const sodBuf = gl.createBuffer(); gl.bindBuffer(gl.ARRAY_BUFFER, sodBuf); gl.bufferData(gl.ARRAY_BUFFER, SOD, gl.STATIC_DRAW);
 if (!shipProg || !seaProg || !landProg || !moonProg || !plantProg || !grassProg) return;
+if (MATERIALS) { materialMaps(); probe = makeProbe(); }
 // The sea's cap: rings round the point under the eye (see SEA_VS), each vertex how far out and which way round.
-const seaBuf = gl.createBuffer(), seaN = (() => {
-  const v = [], SECT = 96, RINGS = 72, way = k => (k % SECT) * 2 * Math.PI / SECT;
-  for (let i = 0; i < RINGS; i++) for (let k = 0; k < SECT; k++) {
-    const t0 = i / RINGS, t1 = (i + 1) / RINGS, a0 = way(k), a1 = way(k + 1);
-    v.push(t0, a0, t1, a0, t1, a1, t0, a0, t1, a1, t0, a1);
+const seaBuf = gl.createBuffer(), seaIdx = gl.createBuffer(), seaN = (() => {
+  const SECT = 96, RINGS = 72, v = new Float32Array((RINGS + 1) * SECT * 2), idx = new Uint16Array(RINGS * SECT * 6);
+  for (let i = 0; i <= RINGS; i++) for (let k = 0; k < SECT; k++) {
+    const a = i * SECT + k, b = i * SECT + (k + 1) % SECT;
+    v[a * 2] = i / RINGS; v[a * 2 + 1] = k * 2 * Math.PI / SECT;
+    if (i < RINGS) idx.set([a, a + SECT, b + SECT, a, b + SECT, b], a * 6);
   }
   gl.bindBuffer(gl.ARRAY_BUFFER, seaBuf);
-  gl.bufferData(gl.ARRAY_BUFFER, new Float32Array(v), gl.STATIC_DRAW);
-  return v.length / 2;
+  gl.bufferData(gl.ARRAY_BUFFER, v, gl.STATIC_DRAW);
+  gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, seaIdx);
+  gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, idx, gl.STATIC_DRAW);
+  return idx.length;
 })();
 const turfTex = gl.createTexture();
 gl.activeTexture(gl.TEXTURE1);
@@ -4064,12 +4659,39 @@ gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
 gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
 gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, 1, 1, 0, gl.RGBA, gl.UNSIGNED_BYTE, new Uint8Array(4));   // all open sea, until the chart is drawn
 gl.activeTexture(gl.TEXTURE0);
-const meshBuf = gl.createBuffer();
-gl.bindBuffer(gl.ARRAY_BUFFER, meshBuf);
-gl.bufferData(gl.ARRAY_BUFFER, new Float32Array(mesh), gl.STATIC_DRAW);
-const trailGl = gl.createBuffer();
-gl.bindBuffer(gl.ARRAY_BUFFER, trailGl);
-gl.bufferData(gl.ARRAY_BUFFER, trailBuf.byteLength, gl.DYNAMIC_DRAW);
+// Keep the triangle list for heat.js. For drawing, share identical vertices between adjacent
+// triangles of the hull, preserving hard edges, seams, and every bit of the material attributes.
+const meshBuf = gl.createBuffer(), hullIdx = gl.createBuffer(), glowStart = (() => {
+  const v = new Float32Array(mesh), words = new Uint32Array(v.buffer), idx = new Uint16Array(OPAQUE);
+  // A table of indices, with an exact comparison on every hit. No per-corner strings at startup.
+  const byVertex = new Int32Array(OPAQUE * 2).fill(-1);
+  let count = 0;
+  for (let i = 0; i < OPAQUE; i++) {
+    const at = i * 10;
+    let h = 0;
+    for (let j = 0; j < 10; j++) h = Math.imul(h ^ words[at + j], 16777619);
+    let slot = (h >>> 0) % byVertex.length;
+    while (byVertex[slot] >= 0) {
+      const prev = byVertex[slot] * 10;
+      let j = 0;
+      while (j < 10 && words[at + j] === words[prev + j]) j++;
+      if (j === 10) break;
+      slot = (slot + 1) % byVertex.length;
+    }
+    if (byVertex[slot] < 0) { v.copyWithin(count * 10, at, at + 10); byVertex[slot] = count++; }
+    idx[i] = byVertex[slot];
+  }
+  v.copyWithin(count * 10, OPAQUE * 10);
+  gl.bindBuffer(gl.ARRAY_BUFFER, meshBuf);
+  gl.bufferData(gl.ARRAY_BUFFER, v.subarray(0, (count + GLOWS + FLAME) * 10), gl.STATIC_DRAW);
+  gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, hullIdx);
+  gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, idx, gl.STATIC_DRAW);
+  return count;
+})();
+function drawHull(){
+  gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, hullIdx);
+  gl.drawElements(gl.TRIANGLES, OPAQUE, gl.UNSIGNED_SHORT, 0);
+}
 const fineIdxBuf = gl.createBuffer();
 gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, fineIdxBuf);
 gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, fineIdx, gl.STATIC_DRAW);
@@ -4420,10 +5042,10 @@ function groundR(b, p){
   if (b.ball) return b.land ? b.R + b.land(into(b, p)) : b.R;   // (one of the other planets: its own ground — a smooth ball until that has come: see /planets.js)
   if (!real) return b.R;                               // (nor has any world, until it is known what its ground is)
   p = into(b, p);                                      // (in the world's own axes, which turn with it)
+  if (b === planet && real === 1) return b.R + Math.max(earthLand(p), 0);
   inMap(b, p);
   if (b === moon) { const x = inMap.x, z = inMap.z, f = inMap.f; return b.R - SEA + (moon.fx ? moonNear(f, x - faceX(f), z, p) : moonLand(p)) + rockAt(x, z, f); }
-  const isle = land(inMap.x, inMap.z) - SEA;
-  return b.R + (real === 1 ? Math.max(isle, earthLand(p), 0) : isle);
+  return b.R + (land(inMap.x, inMap.z) - SEA);
 }
 
 // The route it flies with no hand on it: west along its latitude, round the Earth and round again, low over the
@@ -4481,6 +5103,7 @@ const cam = { m: new Float32Array(9), pos: [0, 0, 0], alt: 0, focal: 1.0, local:
 let camAx = [[1, 0, 0], [0, 1, 0], [0, 0, 1]], camPos = [0, PLANET_R + 5, 0], dist = 0.75, camYaw = null;   // camYaw: how far round the ship the camera stands (null: wherever it wants to, at once)
 let camSide = 0, camTilt = 0, camFar = 1;           // (for tests, and for filming the game: stand the camera further round the ship, tip its boom up over the ship, draw it back — see sky.pilot.look. Nothing in the page asks for any of it)
 let camHeld = null;                                 // (the same: the camera left standing where it is, on the world it is by, turning to keep the ship in view — see sky.pilot.hold)
+let screenView = camAx;                             // the unjittered axes for picking and the readout
 let camView = camAx;                               // the axes it looks along: right, up, forward
 const trailAir = new Float32Array(TRAIL_N);         // how much air each point of the trails was laid in
 const camW = new Float32Array(9);                   // the camera's axes in the planet's, for the world's shaders
@@ -4696,7 +5319,7 @@ const ICE_HOLDS = 0.8;
 // function already; the sea is the sea.
 const meshCell = (f, x, z) => fineMeshAt(x, z) ? CELL / 2 : CELL;   // the mesh's cell at a place in the maps: a fifth of a unit, or a tenth where the ground is built finer (the small real islands: fineAt, where the build has it)
 const st = { real: -1, cell: 0, i: 0, j: 0, a: 0, b: 0, c: 0, d: 0, da: 0, db: 0, dc: 0, dd: 0, ma: 0, mb: 0, mc: 0, md: 0 }, stP = [0, 0, 0];
-const cornerH = (x, z) => Math.max(land(x, z) - SEA, earthLand(onGlobe(planet, x, SEA, z, stP)), 0);   // (as groundR has the Earth's ground, at a place given in the maps)
+const cornerH = (x, z) => Math.max(earthLand(onGlobe(planet, x, SEA, z, stP)), 0);   // (as groundR has the Earth's ground, at a place given in the maps)
 const cornerD = () => earthLand.was > 0 ? shownD(0.06 + 9 * earthLand.was, earthLand.was) : Math.max(-9, 14 * earthLand.was);   // (how far inland the corner cornerH has just answered for is drawn: as buildGround has the real ground's, and the real sea's)
 const cornerAlt = () => Math.fround(earthLand.alt);   // (…and its true height, as buildGround keeps it)
 function standR(b, p){                                // p: from the world's centre, in the world's axes (as groundR takes it)
@@ -5630,8 +6253,24 @@ function placeBuilt(){
   if (typeof coarseMade !== "undefined" && coarseMade < moonPieces.length) return false;   // (where the Moon is drawn from afar as a coarse ball: none of that is drawn until all of it is built — see tendLand — and a link that looks at the Moon from the Earth's sky has nothing else of it to wait for)
   return !!nearFrom && Math.hypot(c[0] - nearFrom[0], c[1] - nearFrom[1], c[2] - nearFrom[2]) <= 2 && !nearQueue.length && !pieces.some(p => !p.b.ball && p.far === undefined && awayOf(p) < NEAR_REACH + 30);
 }
+// Use the time waiting for terrain data to populate the same buffers that planting uses. Never
+// hold the loading screen for this, or a flight beginning away from Earth for a library it won't see.
+const warmKinds = Object.keys(MAKERS);
+let warmKind = 0, warmVariant = 0;
+function warmPlants(){
+  if (!INST || len(camPos) > PLANET_R + FAR_REACH) return;
+  if (!sprayMap) { prepareSprays(); return; }
+  if (warmKind === warmKinds.length) return;
+  const until = performance.now() + 2;
+  do {
+    const name = warmKinds[warmKind];
+    libShape(name, warmVariant++);
+    if (warmVariant === MAKERS[name][0]) { warmKind++; warmVariant = 0; }
+  } while (warmKind < warmKinds.length && performance.now() < until);
+}
 function stillLoading(){
   if (!loading) return false;
+  warmPlants();
   const waited = (performance.now() - pageBegan) / 1000;
   if (real === 1 && chart) for (let k = 0; k < 4 && chart; k++) tendChart(20000);     // (its chart is drawn now, while there is nothing else to do)
   let ground = lifeAsked >= 0;                        // (true: the ground is built already, and it is the pictures that are waited for)
@@ -5820,7 +6459,7 @@ function shipPicture(){
     gl.generateMipmap(gl.TEXTURE_2D);
     shipSh.fbo = gl.createFramebuffer(); gl.bindFramebuffer(gl.FRAMEBUFFER, shipSh.fbo); gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, shipSh.tex, 0);
     if (gl.checkFramebufferStatus(gl.FRAMEBUFFER) !== gl.FRAMEBUFFER_COMPLETE) shipSh.P = null;   // (it cannot be drawn into: no shadow)
-    gl.bindFramebuffer(gl.FRAMEBUFFER, null); gl.activeTexture(gl.TEXTURE0);
+    gl.bindFramebuffer(gl.FRAMEBUFFER, sky.framebuffer); gl.activeTexture(gl.TEXTURE0);
     if (!shipSh.P) return;
   }
   shipSh.ok = true;
@@ -5838,9 +6477,9 @@ function shipPicture(){
   gl.clearColor(0, 0, 0, 0); gl.clear(gl.COLOR_BUFFER_BIT);
   gl.useProgram(shipSh.P.p); gl.uniform4fv(shipSh.P.u.x, shipSh.x); gl.uniform4fv(shipSh.P.u.y, shipSh.y);
   gl.bindBuffer(gl.ARRAY_BUFFER, meshBuf); gl.enableVertexAttribArray(1); gl.vertexAttribPointer(1, 3, gl.FLOAT, false, 40, 0);
-  gl.drawArrays(gl.TRIANGLES, 0, OPAQUE);
+  drawHull();
   gl.disableVertexAttribArray(1);
-  gl.bindFramebuffer(gl.FRAMEBUFFER, null); gl.viewport(0, 0, cv.width, cv.height);
+  gl.bindFramebuffer(gl.FRAMEBUFFER, sky.framebuffer); gl.viewport(0, 0, cv.width, cv.height);
   gl.activeTexture(gl.TEXTURE0 + SHADE_UNIT); gl.bindTexture(gl.TEXTURE_2D, shipSh.tex); gl.generateMipmap(gl.TEXTURE_2D); gl.activeTexture(gl.TEXTURE0);
   if (blend) gl.enable(gl.BLEND); if (cull) gl.enable(gl.CULL_FACE);
   gl.useProgram(prog); gl.bindBuffer(gl.ARRAY_BUFFER, buf);
@@ -6042,6 +6681,15 @@ function step(dt){
     view = [cross(u, f), u, f];
   }
   cam.focal = lensSet(W, H);                            // the engines, and sheer speed, widen the view (and the deep-space drive: wider as it lights, and a little wider while it burns); out of the air it is narrower
+  screenView = view;
+  // A subpixel rotation of the render view samples every pass at the same
+  // place. Flight, picking and the HUD keep their steady camera.
+  if (sky.jitter) {
+    const units = 1 / (cam.focal * cv.height * sky.view.visH);
+    const f = norm(add(add(view[2], view[0], sky.jitter[0] * units), view[1], sky.jitter[1] * units));
+    const r = norm(cross(view[1], f));
+    view = [r, cross(f, r), f];
+  }
   // the local frame at the camera — east, up, north — in which the sky is drawn
   const cl = len(camPos), lu = camPos.map(v => v / cl), le = norm(cross(Math.abs(lu[1]) < 0.99 ? [0, 1, 0] : [1, 0, 0], lu)), ln = cross(lu, le), L = [le, lu, ln];
   for (let a = 0; a < 3; a++) for (let i = 0; i < 3; i++) { cam.m[a * 3 + i] = dot(view[a], L[i]); cam.local[a * 3 + i] = L[a][i]; camW[a * 3 + i] = view[a][i]; }
@@ -6082,7 +6730,7 @@ function step(dt){
   farPlane = Math.max(cl + PLANET_R + 20, len(toMoon) + MOON_R + 20, len(sub(sun.pos, camPos)) + 2.5 * sun.R);
   readout(); hudDraw();
   if (!catching) tendLand(tendChart(s.t < 0.5 ? 8000 : 20000) || (s.t < 0.05 && !placing));   // (the first frame has the page's own work to do — but under a link's veil the clock stands still, and its ground is built all the same)
-  if (!catching) { tendMoon(len(toMoon), s.t < 0.5); tendFine(tendLand.rich); }
+  if (!catching) { tendMoon(len(toMoon), loading || placing ? 10 : false); tendFine(tendLand.rich); }
   if (!apolloAsked && real === 1 && !catching && (len(toMoon) < MOON_R + 120 || AT_APOLLO)) { apolloAsked = true; fetchScript(SCRIPT_DIR + "moon-apollo.js").then(() => { if (window.moonApollo) window.moonApollo({ moon, kit: moonKit }); }).catch(() => {}); }   // (the Apollo landers: sent for the first time the ship comes near the real Moon — see moonKit)
 
   // how deep in cloud the ship is, for the fade into it
@@ -6267,6 +6915,7 @@ function moonShadow(L){
 const camB = new Float32Array(9);
 function scene(P, b){
   gl.useProgram(P.p);
+  if (MATERIALS) bindMaterial(P, b);
   lens(P, 1);
   const o = b === planet ? moon : planet, toSun = norm(sub(sun.pos, b.pos)), toO = norm(sub(o.pos, b.pos));
   // (all in the world's own axes, which for the moon turn with it)
@@ -6391,22 +7040,51 @@ function lampTell(gl, U, origin, turn, size, gain){
 }
 // The chunks of a world's ground that are in sight: seen, those built with everything on them; bare, the rest.
 const seen = [], bare = [], rough = [];              // (rough: the moon's chunks that have only their coarse ground yet — drawMoon draws them)
+// A sphere in the camera frustum. Use the actual lens and aspect, including an off-centre
+// horizon on embedded pages. Leave a little room at the edges for subpixel camera movement.
+function sphereTest(right, up, forward){
+  const sy = 2 * cam.focal * sky.view.visH, sx = sy * cv.height / cv.width, tilt = Math.abs(1 - 2 * sky.view.cy);
+  const edgeX = Math.hypot(1.01, sx), edgeY = Math.hypot(1.01 + tilt, sy);
+  return (dx, dy, dz, rad) => {
+    const z = dx * forward[0] + dy * forward[1] + dz * forward[2];
+    if (z < -rad) return false;
+    if (Math.abs(dx * right[0] + dy * right[1] + dz * right[2]) * sx > z + 0.01 * Math.abs(z) + rad * edgeX) return false;
+    return Math.abs(dx * up[0] + dy * up[1] + dz * up[2]) * sy <= z + (tilt + 0.01) * Math.abs(z) + rad * edgeY;
+  };
+}
 function gather(b){
   seen.length = bare.length = rough.length = 0;
-  const e = into(b, sub(camPos, b.pos)), re = len(e), f = into(b, camView[2]);
-  const reach = Math.cos(Math.min(Math.PI, Math.acos(Math.min(1, b.R / re)) + Math.acos(b.R / (b.R + (b.high || b.top))) + 0.75 * (b.ch || CH) / b.R)) * re * b.R;
-  for (const p of pieces) {
-    if (p.b !== b || !(p.far || p.coarse || (p.near && p.near.grid))) continue;
+  const e = into(b, sub(camPos, b.pos)), re = len(e);
+  const visible = sphereTest(into(b, camView[0]), into(b, camView[1]), into(b, camView[2]));
+  const ch = b.ch || CH, reach = Math.cos(Math.min(Math.PI, Math.acos(Math.min(1, b.R / re)) + Math.acos(b.R / (b.R + (b.high || b.top))) + 0.75 * ch / b.R)) * re * b.R;
+  // Two half-sides on the globe span at most ch, even at a cube seam. At height h the
+  // squared chord from the chunk centre grows by (1 + h/R), plus the squared height.
+  const rad = Math.sqrt(ch * ch * (1 + b.top / b.R) + b.top * b.top) + 1; // room for crowns and skirts
+  const onWorld = b === planet ? earthPieces : b === moon ? moonPieces : b.pieces;
+  for (const p of onWorld) {
+    if (!(p.far || p.coarse || (p.near && p.near.grid))) continue;
+    if (p.near && p.near.veg && p.near.born === undefined) p.near.born = awayOf(p) > BORN[0] ? s.t : -1e9;   // (the first frame they can be drawn, in sight or not)
     const m = p.mid, dx = m[0] - e[0], dy = m[1] - e[1], dz = m[2] - e[2];
     if (m[0] * e[0] + m[1] * e[1] + m[2] * e[2] < reach) continue;               // over the horizon
-    if (dx * f[0] + dy * f[1] + dz * f[2] < -(b.ch || CH)) continue;                       // behind the camera
+    if (!visible(dx, dy, dz, rad)) continue;
     if (p.near && p.near.grid) seen.push([p.near, Math.hypot(dx, dy, dz), p]); else if (p.far) bare.push(p); else if (coarseMade === moonPieces.length) rough.push(p);   // (none of the coarse ball is drawn until all of it is built)
   }
 }
 // Whether any of a world is in the frame.
 function inFrame(b){
-  const d = sub(b.pos, camPos), far = len(d), size = Math.asin(Math.min(1, (b.R + b.top + 8) / far));
-  return far < b.R + b.top + 8 || Math.acos(clamp(dot(d, camView[2]) / far, -1, 1)) < size + 1.15;
+  const d = sub(b.pos, camPos), rad = b.R + b.top + 8;
+  const visible = sphereTest(camView[0], camView[1], camView[2]);
+  if (!visible(d[0], d[1], d[2], rad)) return false;
+  if (b === moon) {
+    // Behind Earth: skip the whole lunar mesh only when even its padded disc fits inside
+    // a sphere a unit below sea level. Eclipse lighting is still calculated in step().
+    const far = len(d), re = len(camPos);
+    if (far - rad > re && re >= PLANET_R) {
+      const apart = Math.acos(clamp(-dot(d, camPos) / (far * re), -1, 1));
+      if (apart + Math.asin(rad / far) < Math.asin((PLANET_R - 1) / re)) return false;
+    }
+  }
+  return true;
 }
 let faceNow = -1;
 const onFace = (P, p) => { if (p.f !== faceNow) { faceNow = p.f; gl.uniformMatrix3fv(P.u.face, false, FACE_M[p.f]); gl.uniform1f(P.u.faceX, faceX(p.f)); if (P.u.axFace) p.b.fx.face(gl, P, p.f); } };
@@ -6454,6 +7132,97 @@ function alive(P){
 function lifeNow(){
   if (!life && real === 1 && window.earthLife) { try { life = gl.getParameter(gl.MAX_COMBINED_TEXTURE_IMAGE_UNITS) < 14 ? null : window.earthLife.make(gl, terra, [9, 10, 11, 12, 13], sky, { R: PLANET_R, up: EARTH_UP }); } catch (e) { life = null; } life = life || { ready: () => false, shade: () => false }; }
 }
+const canopyVS = WORLD + `attribute vec3 a_foot;
+attribute float a_radius;
+uniform vec3 u_crownX, u_crownY;
+uniform float u_born;
+varying float v_power;
+void main() {
+  vec3 e, n, at = onGlobe(a_foot, e, n);
+  vec2 q = vec2(dot(at, u_crownX), dot(at, u_crownY));
+  gl_Position = vec4(2.0 * q, 0.0, 1.0);
+  gl_PointSize = max(1.0, a_radius * ${(5 * CROWN_RES / CROWN_WIDTH).toFixed(1)});
+  v_power = smoothstep(0.045, 0.13, a_radius) * u_born;
+}`;
+const canopyFS = `precision mediump float;
+varying float v_power;
+uniform vec2 u_cast;
+void main() {
+  vec2 p = (gl_PointCoord - 0.5) * vec2(5.0, -5.0);
+  float contact = 1.0 - smoothstep(0.0, 1.18, length(p));
+  float leaf = 1.0 - smoothstep(0.25, 1.22, length(p - u_cast));
+  gl_FragColor = vec4(v_power * vec2(contact, 0.84 * leaf), 0.0, 0.0);
+}`;
+const canopy = { strength: 0, time: -1, prog: undefined, job: MATERIALS && INST ? later(canopyVS, canopyFS, ["a_foot", "a_radius"]) : null };
+function crownMap(eye, east, north) {
+  const c = canopy;
+  c.strength = 0;
+  if (!INST || !LIB.buf || c.prog === null || sky.quality.level === "performance") return;
+  const altitude = len(eye) - planet.R;
+  if (altitude > 11 || !seen.length) return;
+  c.strength = 1 - sstep(6, 11, altitude);
+  // The map is fixed to the ground between updates. Include off-camera
+  // trees so their shadows don't disappear when the camera turns.
+  if (c.x && s.t >= c.time && s.t - c.time < 0.18 && len(sub(eye,c.eye)) < 0.75) return;
+  if (!c.prog) {
+    c.prog = c.job.done();
+    if (!c.prog) { c.strength = 0; return; }
+    c.tex = gl.createTexture();
+    // Unit 2 held the chart for the sea pass. Leave the cloud buffer on 0.
+    gl.activeTexture(gl.TEXTURE2);
+    gl.bindTexture(gl.TEXTURE_2D, c.tex);
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, CROWN_RES, CROWN_RES, 0, gl.RGBA, gl.UNSIGNED_BYTE, null);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+    gl.activeTexture(gl.TEXTURE0);
+    c.fbo = gl.createFramebuffer();
+    gl.bindFramebuffer(gl.FRAMEBUFFER, c.fbo);
+    gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, c.tex, 0);
+    if (gl.checkFramebufferStatus(gl.FRAMEBUFFER) !== gl.FRAMEBUFFER_COMPLETE) {
+      gl.bindFramebuffer(gl.FRAMEBUFFER, sky.framebuffer);
+      gl.deleteFramebuffer(c.fbo); gl.deleteTexture(c.tex); gl.deleteProgram(c.prog.p);
+      c.prog = c.tex = null; c.strength = 0;
+      return;
+    }
+  }
+  c.eye = eye; c.time = s.t;
+  c.x = east.map(v => v / CROWN_WIDTH); c.y = north.map(v => v / CROWN_WIDTH);
+  const P = c.prog, u = P.u, sunDir = into(planet, norm(sub(sun.pos, planet.pos)));
+  gl.bindFramebuffer(gl.FRAMEBUFFER, c.fbo);
+  gl.viewport(0, 0, CROWN_RES, CROWN_RES);
+  gl.clearColor(0,0,0,0); gl.clear(gl.COLOR_BUFFER_BIT);
+  gl.disable(gl.DEPTH_TEST); gl.enable(gl.BLEND); gl.blendFunc(gl.ONE, gl.ONE);
+  gl.useProgram(P.p);
+  gl.uniform1f(u.R, planet.R); gl.uniform1f(u.sea, SEA);
+  gl.uniform3fv(u.crownX, c.x); gl.uniform3fv(u.crownY, c.y);
+  gl.uniform2f(u.cast, -1.15 * dot(east, sunDir), -1.15 * dot(north, sunDir));
+  gl.enableVertexAttribArray(0); gl.enableVertexAttribArray(1);
+  faceNow = -1;
+  for (const p of earthPieces) {
+    const g = p.near;
+    if (!g || !g.veg || p.d > CROWN_WIDTH + 4) continue;
+    onFace(P, p);
+    gl.uniform1f(u.born, Math.min(1, (s.t - g.born) / BORN[1]));
+    gl.bindBuffer(gl.ARRAY_BUFFER, g.veg);
+    gl.vertexAttribPointer(0, 3, gl.FLOAT, false, 32, 0);
+    gl.vertexAttribPointer(1, 1, gl.FLOAT, false, 4, g.vegN * 32);
+    gl.drawArrays(gl.POINTS, 0, g.vegN);
+  }
+  gl.disableVertexAttribArray(1); gl.disable(gl.BLEND); gl.enable(gl.DEPTH_TEST);
+  gl.bindFramebuffer(gl.FRAMEBUFFER, sky.framebuffer);
+  gl.viewport(0, 0, cv.width, cv.height);
+  faceNow = -1;
+}
+function bindCrowns(P) {
+  const c = canopy;
+  if (!P.u.crowns) return;
+  gl.activeTexture(gl.TEXTURE2); gl.bindTexture(gl.TEXTURE_2D, c.tex || turfTex); gl.activeTexture(gl.TEXTURE0);
+  gl.uniform1i(P.u.crowns, 2); gl.uniform1f(P.u.crownStrength, c.strength);
+  if (c.strength) {
+    gl.uniform3fv(P.u.crownX, c.x); gl.uniform3fv(P.u.crownY, c.y);
+  }
+}
 function drawPlanet(){
   lifeNow();
   const ce = into(planet, camPos), re = len(ce), up = ce.map(v => v / re), e1 = norm(cross(Math.abs(up[1]) < 0.99 ? [0, 1, 0] : [1, 0, 0], up)), e2 = cross(up, e1);
@@ -6471,22 +7240,26 @@ function drawPlanet(){
   gl.bindBuffer(gl.ARRAY_BUFFER, seaBuf);
   gl.enableVertexAttribArray(0);
   gl.vertexAttribPointer(0, 2, gl.FLOAT, false, 0, 0);
-  gl.drawArrays(gl.TRIANGLES, 0, seaN);
+  gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, seaIdx);
+  gl.drawElements(gl.TRIANGLES, seaN, gl.UNSIGNED_SHORT, 0);
   gather(planet);
+  if (!seen.length && !bare.length) return;         // from orbit or over open water, the sea cap and chart are the whole Earth
   // the islands' ground and their own shallows, which lie in the sea's surface and are drawn over it
-  scene(landP, planet); alive(landP);
+  if (MATERIALS) crownMap(ce, e1, e2);
+  scene(landP, planet); alive(landP); bindCrowns(landP);
   if (deep) gl.uniform1f(landP.u.deep, deepIn);
   gl.uniform1f(landP.u.reach, real === 1 ? FAR_REACH : 0);   // (the made-up planet's ground is built all over it)
   gl.enable(gl.POLYGON_OFFSET_FILL); gl.polygonOffset(-1, -3);
   grounds(landP);
   gl.disable(gl.POLYGON_OFFSET_FILL);
   // (whether a ball of plants or grass, so far from the eye and so big, is in the frame at all: what is not is not drawn)
-  const fw = into(planet, camView[2]), rt = into(planet, camView[0]), tp = into(planet, camView[1]), lensY = 2 * cam.focal * sky.view.visH, lensX = lensY * sky.cv.height / sky.cv.width, tilt = Math.abs(1 - 2 * sky.view.cy), edgeX = Math.hypot(1, lensX), edgeY = Math.hypot(1 + tilt, lensY);
-  const inFrameAt = (dx, dy, dz, rad) => { const z = dx * fw[0] + dy * fw[1] + dz * fw[2]; return z > -rad && Math.abs(dx * rt[0] + dy * rt[1] + dz * rt[2]) * lensX <= z + rad * edgeX && Math.abs(dx * tp[0] + dy * tp[1] + dz * tp[2]) * lensY <= z * (1 + tilt) + rad * edgeY; };
+  // A temporal sample offset is not camera motion and must not fade the leaf texture.
+  const fw = into(planet, screenView[2]), rt = into(planet, screenView[0]), tp = into(planet, screenView[1]);
+  const inFrameAt = sphereTest(rt, tp, fw);
   // What grows on them: for each chunk, each shape of the library that grows there, drawn once for all its plants
   // (all of them, at any distance: see PLANT_VS).
-  if (INST && LIB.buf) {
-    scene(plantProg, planet); alive(plantProg); faceNow = -1;
+  if (INST && LIB.buf && seen.length) {
+    scene(plantProg, planet); alive(plantProg); bindSprays(); faceNow = -1;
     gl.uniform2f(plantProg.u.near, DETAIL[0], 1 / (DETAIL[0] - DETAIL[1]));
     {                                                // The leaves' mottle and the eye's motion. How much the eye is moving: its speed over the ground, and its turning as that carries a crown three
       // units off across the sight; units a second, taken up within a tenth of a second. With the eye at rest all the mottle is seen; it goes as the eye gathers way (from 0.10, all gone by
@@ -6510,12 +7283,10 @@ function drawPlanet(){
     }
     gl.bindBuffer(gl.ARRAY_BUFFER, LIB.buf);
     for (let a = 1; a < 5; a++) gl.enableVertexAttribArray(a);
-    gl.vertexAttribPointer(0, 3, gl.FLOAT, false, 64, 0); gl.vertexAttribPointer(1, 3, gl.FLOAT, false, 64, 12); gl.vertexAttribPointer(2, 3, gl.FLOAT, false, 64, 24);
-    gl.vertexAttribPointer(3, 3, gl.FLOAT, false, 64, 36); gl.vertexAttribPointer(4, 4, gl.FLOAT, false, 64, 48);
-    gl.bindBuffer(gl.ARRAY_BUFFER, LIB.buf2); for (let a = 7; a < 10; a++) gl.enableVertexAttribArray(a);
-    gl.vertexAttribPointer(7, 3, gl.FLOAT, false, 36, 0); gl.vertexAttribPointer(8, 3, gl.FLOAT, false, 36, 12); gl.vertexAttribPointer(9, 3, gl.FLOAT, false, 36, 24);
+    for (let a = 0; a < 4; a++) gl.vertexAttribPointer(a, 4, gl.FLOAT, false, 64, a * 16);
+    gl.bindBuffer(gl.ARRAY_BUFFER, LIB.buf2);
+    gl.vertexAttribPointer(4, 3, gl.UNSIGNED_BYTE, false, 4, 0);
     for (let a = 5; a < 7; a++) { gl.enableVertexAttribArray(a); INST.vertexAttribDivisorANGLE(a, 1); }
-    for (const p of pieces) { const c = p.near; if (c && c.veg && c.born === undefined) c.born = awayOf(p) > BORN[0] ? s.t : -1e9; }   // (when a piece's plants begin to come in: the first frame they are there to be drawn, in sight or not; never, if the piece is near — see BORN)
     for (const [c, far, p] of seen) {
       if (!c.veg || !inFrameAt(c.vegMid[0] - ce[0], c.vegMid[1] - ce[1], c.vegMid[2] - ce[2], c.vegRad)) continue;   // (a chunk's plants: within its half-width of its middle, and no higher over the sea than the land stands)
       onFace(plantProg, p); gl.uniform1f(plantProg.u.born, Math.min(1, (s.t - c.born) / BORN[1]));
@@ -6549,11 +7320,11 @@ function drawPlanet(){
       }
     }
     for (let a = 5; a < 7; a++) INST.vertexAttribDivisorANGLE(a, 0);
-    for (let a = 6; a < 10; a++) gl.disableVertexAttribArray(a);
+    gl.disableVertexAttribArray(6);
   }
   // and the grass, where it is near enough to be seen as blades: block by block of each chunk, as much of the sod as the block's distance calls for
-  if (INST) {
-    scene(grassProg, planet); alive(grassProg); faceNow = -1;
+  if (INST && seen.length) {
+    scene(grassProg, planet); alive(grassProg); bindCrowns(grassProg); faceNow = -1;
     gl.uniform4f(grassProg.u.lod, SWARD.full, SWARD.power, SWARD.fade, SWARD.far);
     { const M = LEA; if (M.p) gl.uniform4f(grassProg.u.meadow, M.p[0], M.p[1], M.p[2], M.r); else gl.uniform4f(grassProg.u.meadow, 0, 0, 0, 0); gl.uniform1f(grassProg.u.pass, 0); }
     {                                                  // the engines' blow on it
@@ -6587,7 +7358,7 @@ function drawPlanet(){
     gl.vertexAttribPointer(0, 4, gl.FLOAT, false, 32, 0); gl.vertexAttribPointer(1, 4, gl.FLOAT, false, 32, 16);
     for (let a = 1; a < 6; a++) gl.enableVertexAttribArray(a);
     for (let a = 2; a < 6; a++) INST.vertexAttribDivisorANGLE(a, 1);
-    for (let pass = 0; pass < (LEA.p && LEA.twice ? 2 : 1); pass++) {       // (the second time round: a meadow's second sod, near it and near the eye)
+    for (let pass = 0; pass < (LEA.p && LEA.twice && !lightGrass ? 2 : 1); pass++) {       // (the second time round: a meadow's second sod, near it and near the eye)
     if (pass) gl.uniform1f(grassProg.u.pass, 1);
     for (const [c, far, p] of seen) {
       if (!c.grass || far > (pass ? 4.5 : SWARD.far) + 0.75 * CH) continue;
@@ -6841,17 +7612,35 @@ function drawFine(P, at, reach, box){                  // (at, reach: only the t
 // off that nothing is seen to change. If it cannot be made the Moon is drawn as it was.
 let shadeProg = null;                                 // the program that draws the boulders' shadows (made with moonClose)
 let moonIn = 0, moonJob = null, moonClose = null;     // 0: not begun; 1: being made; 2: in — or not to be had. moonClose: the program, once made
-const moonPlain = moonProg;
 function tendMoon(far, now){                          // far: how far off the Moon's middle is; now: all at once (the page is only beginning) — or, a number, so many milliseconds' worth at this call, the rest of it finished at once
   if (moonIn === 2) return;
   if (!moonIn) {
     if (!window.airless || real !== 1) { if (!loading) moonIn = 2; return; }   // (it did not come with the ground: not on this visit)
     if (far > 200 + 60 * MOON_GREW && s.target !== moon && s.pilot !== moon) return;
-    let steep = 0; const p = [0, 0, 0], q = [0, 0, 0], high = (x, z) => terra.moon.height((onGlobe(moon, x, SEA, z, q), q[0]), q[1], -q[2]) * MOON_UP;
-    moonIn = 1; moonJob = { P: null, maps: moonGrid(), fx: window.airless.field({ R: moon.R, wide: 2 * moon.half, seed: 1969, levels: 8, solid: 3, deep: 0.2, cells: 64 * MOON_GREW, chart: 64 * MOON_GREW, rocks: { cells: MOON_GREW }, age(f, u, v){
+    let steep = 0; const p = [0, 0, 0], q = [0, 0, 0], maps = moonGrid();
+    // These millions of slope samples are already in face coordinates. Read the same bilinear
+    // heights as terrain.js directly, keeping its face selection at cube seams.
+    const high = (f, x, z) => {
+      const local = x - faceX(f);
+      if (!maps || Math.abs(local) >= moon.half || Math.abs(z) >= moon.half) {
+        onGlobe(moon, x, SEA, z, q);
+        return terra.moon.height(q[0], q[1], -q[2]) * MOON_UP;
+      }
+      const m = maps.maps[f], H = maps.H, w = maps.w;
+      const s = m.s0 + m.sx * local + m.sz * z, t = m.t0 + m.tx * local + m.tz * z;
+      const i = s | 0, j = t | 0, o = j * w + m.o + i, u = s - i, v = t - j;
+      const a = H[o], b = H[o + 1], c = H[o + w], d = H[o + w + 1];
+      return (a + (b - a) * u + (c - a + (a - b - c + d) * u) * v) * MOON_UP;
+    };
+    moonIn = 1; moonJob = { P: null, maps, fx: window.airless.field({ R: moon.R, wide: 2 * moon.half, seed: 1969, levels: 8, solid: 3, deep: 0.2, cells: 64 * MOON_GREW, chart: 64 * MOON_GREW, rocks: { cells: MOON_GREW }, age(f, u, v){
       const x = faceX(f) + (u - 0.5) * 2 * moon.half, z = (v - 0.5) * 2 * moon.half; onGlobe(moon, x, SEA, z, p);
       let slope = 0;                                  // (the steepest the real ground is in this square, looked at in nine places)
-      for (let k = 0; k < 9; k++) { const sx = x + (k % 3 - 1) * 0.17, sz = z + ((k / 3 | 0) - 1) * 0.17; slope = Math.max(slope, Math.hypot(high(sx + 0.08, sz) - high(sx - 0.08, sz), high(sx, sz + 0.08) - high(sx, sz - 0.08)) / 0.16); }
+      for (let k = 0; k < 9; k++) {
+        const sx = x + (k % 3 - 1) * 0.17, sz = z + ((k / 3 | 0) - 1) * 0.17;
+        const dx = high(f, sx + 0.08, sz) - high(f, sx - 0.08, sz), dz = high(f, sx, sz + 0.08) - high(f, sx, sz - 0.08);
+        slope = Math.max(slope, dx * dx + dz * dz);
+      }
+      slope = Math.sqrt(slope) / 0.16;
       steep = slope;
       return (0.20 + 0.50 * sstep(0.38, 0.56, terra.moon.albedo(p[0], p[1], -p[2]))) * (1 - 0.47 * sstep(0.45, 1.3, slope * MOON_WAS / MOON_TALL));   // (slope: as steep as it was drawn at MOON_WAS, by which the steepness was judged. 0.47: it was 0.65 while the Moon stood MOON_WAS times tall, when such ground was a wall; at 3 it is a slope, which keeps more of its craters: half as many again, for a third of a millisecond a frame in the highlands. At 0 — every crater kept, as on a trial build — it is a millisecond)
     }, rocky: () => sstep(0.4, 1.1, steep * MOON_WAS / MOON_TALL) }) };   // (and boulders lie at the foot of what was steep ground when the Moon stood MOON_WAS times tall — the same places at any scale: asked of the same square, straight after. The craters, above, are thinned by the same steepness: they are the craters the Moon had at MOON_WAS, each where it was. Thinned only where the ground is steep as drawn, which at 3 is hardly anywhere, the highlands carry three times as many and cost a millisecond a frame more there.)
@@ -6869,7 +7658,10 @@ function tendMoon(far, now){                          // far: how far off the Mo
       // (The craters are ground: with them the Moon's ground is a little other than it was. That is from far off, as
       // a rule, where no one is standing on it; a ship that is — the page began there — is stood on the ground as it now is.)
       if (s.on === moon) { const d = sub(s.pos, moon.pos), k = (groundR(moon, d) + REST) / len(d); for (let i = 0; i < 3; i++) s.pos[i] = moon.pos[i] + d[i] * k; }
-      for (const pc of pieces) if (pc.b === moon && pc.near) { for (const buf of [pc.near.grid, pc.near.rocks, pc.near.cutBuf]) if (buf) gl.deleteBuffer(buf); pc.near = null; }   // (and any of its ground built close before now is built again, to lie as the fine ground will)
+      for (const pc of moonPieces) {                    // restart partially built normals too, so a chunk never mixes two surfaces
+        pc.brew = null;
+        if (pc.near) { for (const buf of [pc.near.grid, pc.near.rocks, pc.near.cutBuf]) if (buf) gl.deleteBuffer(buf); pc.near = null; }
+      }
       nearAge = 45;
     }
   } catch (e) { console.warn("Pocket Solar System: the Moon's craters could not be made.", e); }
@@ -7175,7 +7967,7 @@ function adoptPlanets(){
   if (planetsOk !== null || !window.planetsFx) return;
   try {
     const list = window.planetsFx.worlds({ sun, toSun: SUN_DIR, ecliptic: ECLIPTIC, pole: POLE, earthR: PLANET_R, earthG: planet.g });
-    planetsOk = window.planetsFx.init(gl, { gl, glsl: WORLD + HEAD, eclipse: ECLIPSE, lamp: { glsl: LAMP, tell: lampTell }, ship: { head: SHIP_HEAD, glsl: SHIP_SHADE, tell: shipTellAt }, later, faceX, onGlobe: (b, x, z, out) => onGlobe(b, x, SEA, z, out) }) !== false;
+    planetsOk = window.planetsFx.init(gl, { gl, glsl: WORLD + HEAD, stone: STONE_GLSL, eclipse: ECLIPSE, lamp: { glsl: LAMP, tell: lampTell }, ship: { head: SHIP_HEAD, glsl: SHIP_SHADE, tell: shipTellAt }, later, faceX, onGlobe: (b, x, z, out) => onGlobe(b, x, SEA, z, out) }) !== false;
     if (planetsOk) for (const b of list) { b.move(s.t); PLANETS.push(b); WORLDS.push(b); OTHERS.push(b); HAILS.push(b); }
   } catch (e) { planetsOk = false; }
   gl.activeTexture(gl.TEXTURE0);
@@ -7261,6 +8053,7 @@ function drawWorld(front){
   const moonNear = len(sub(moon.pos, camPos)) < len(camPos);
   gl.enable(gl.DEPTH_TEST); gl.depthMask(true);
   if (!front) {
+    if (MATERIALS) { shipLight(); refreshProbe(); }
     gl.clear(gl.DEPTH_BUFFER_BIT);
     for (const b of PLANETS) b.under = false;
     if (cam.sunFx > 0) { drawSun(); underSun(); drawPlanets(0, true); drawSunLight(); }   // (the sun; the planets beyond it; its light over them)
@@ -7293,14 +8086,30 @@ function feetClear(){
 }
 // The ship, its engine light and its trails, in front of the clouds.
 // (the ribbons of the trails, and an explosion's light: built each frame)
-const ribbon = new Float32Array(2 * (TRAIL_N + EASE_N - 1) * 2 * 12 * 10), ribbonGl = gl.createBuffer();   // (two trails; each at most its easing's points and every point of gas kept; two stretches drawn to each; twelve corners to a stretch)
+// Each point has a centre and two edges. Adjacent stretches share all three, with a gap in the
+// index list between engines. Only the changing positions and colours go to the GPU each frame.
+const RIBBON_POINTS = 2 * (2 * (TRAIL_N + EASE_N) - 1);
+const ribbon = new Float32Array(RIBBON_POINTS * 3 * 10), ribbonGl = gl.createBuffer(), ribbonIdx = gl.createBuffer();
 gl.bindBuffer(gl.ARRAY_BUFFER, ribbonGl);
 gl.bufferData(gl.ARRAY_BUFFER, ribbon.byteLength, gl.DYNAMIC_DRAW);
+{
+  const idx = new Uint16Array((RIBBON_POINTS - 1) * 12);
+  for (let i = 0; i < RIBBON_POINTS - 1; i++) {
+    const k = i * 3;
+    idx.set([k, k + 1, k + 4, k, k + 4, k + 3, k, k + 2, k + 5, k, k + 5, k + 3], i * 12);
+  }
+  gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, ribbonIdx);
+  gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, idx, gl.STATIC_DRAW);
+}
+function hasTrail(){
+  for (let i = 0; i < trailLive; i++) if (trailAir[i] || trailHot[i] || trailFar[i]) return true;
+  return false;
+}
 function draw(){
   if (loading) return;
   const P = shipProg;
   gl.useProgram(P.p);
-  shipLight();
+  if (MATERIALS) bindMaterial(P, null); else shipLight();
   const hot = heatNow();                               // (near the sun: how hot the hull is; and its light there is stronger, and redder)
   if (hot) for (let i = 0; i < 3; i++) sunc[i] *= hot.light[i];
   lens(P, (0.92 + 0.08 * Math.sin(s.t * 31)) * (1 + 0.9 * s.boost));
@@ -7327,18 +8136,20 @@ function draw(){
   const rot = [ax[0][0], ax[0][1], ax[0][2], ax[1][0], ax[1][1], ax[1][2], ax[2][0], ax[2][1], ax[2][2]];
   const feet = feetClear(), pos = toLocal(camView, add(sub(s.pos, camPos), feet[0], feet[1]));   // (lifted off any foot that would be under the ground: see feetClear)
   const place = () => { gl.uniformMatrix3fv(P.u.rot, false, rot); gl.uniform3f(P.u.pos, pos[0], pos[1] + s.drop, pos[2]); gl.uniform3f(P.u.scale, SCALE, SCALE, SCALE); };
-  if (!s.boom) { place(); bind(meshBuf); gl.drawArrays(gl.TRIANGLES, 0, OPAQUE); }
+  if (!s.boom) { place(); bind(meshBuf); drawHull(); }
   if (hot && hot.live) { fxLens(); try { window.heatFx.draw(gl, heatP); } catch (e) { heatOk = false; } gl.useProgram(P.p); }   // what the heat has it shed (it leaves the rest as it found it)
 
+  if (sky.framebuffer) gl.colorMask(true, true, true, false);   // retain motion and gloss under particles
   gl.enable(gl.BLEND); gl.depthMask(false);
   // trails, already in camera space. Each is a ribbon along where its engine's exhaust now is: rounded between the
   // points it is kept as, and turned to face the camera — the way across it carried on from point to point, so
   // that it neither flips nor twists where the trail is seen end on (as it is, from behind a turning ship).
-  if (trailLive > 2 && s.drop < 0.02 && !s.boom) {
-    let n = 0;
+  if (trailLive > 2 && s.drop < 0.02 && !s.boom && hasTrail()) {
+    let n = 0, split = 0;
     const frac = clamp(trailT / TRAIL_DT, 0, 1), lerpAt = (arr, a) => { const i = Math.min(Math.floor(a), TRAIL_N - 2); return arr[i] + (arr[i + 1] - arr[i]) * (a - i); };
     for (let e = 0; e < 2; e++) {
-      const raw = [], old = [], side = [], alpha = [], heat = [];
+      if (e === 1) split = n / 30;
+      const raw = [], old = [];
       for (let i = 0; i < trailLive; i++) {
         const q = toLocal(camView, [trailPts[e][3 * i] - camPos[0], trailPts[e][3 * i + 1] - camPos[1], trailPts[e][3 * i + 2] - camPos[2]]);
         if (q[2] < 0.10) {   // the trail ends short of the camera: at that depth itself, wherever between two of its points that falls, and its fade has taken it to nothing by then. (Ended at the last point short of it, it stopped in an edge; and with fewer than three points short of it, as at speed, none of it was drawn: gone for a frame each time a point came by.)
@@ -7370,16 +8181,15 @@ function draw(){
           if (sure < 1) pr = norm([prev[0] + (pr[0] - prev[0]) * sure, prev[1] + (pr[1] - prev[1]) * sure, prev[2] + (pr[2] - prev[2]) * sure]);
         }
         prev = pr;
-        side.push([pr[0] * w, pr[1] * w, pr[2] * w]);
-        alpha.push((0.16 * lerpAt(trailAir, a) + 0.50 * hot + 0.30 * drv) * (1 - Math.min(drv, 1) * (1 - sstep(0.2, 2.2, a))) * Math.pow(Math.max(1 - a / last, 0), 1.2) * sstep(0.25, 0.80 * pos[2], c[i][2]));   // gone before it reaches the camera
-        heat.push(hot + drv);                            // (hot is never more than 1: what is over is the drive's)
-      }
-      const put = (p, a, h) => { if (n + 10 > ribbon.length) return; const x = Math.max(h - 1, 0); h = Math.min(h, 1); ribbon.set([p[0], p[1], p[2], 0, 0, 0, 1.0, 0.86 - 0.22 * h + 0.10 * x, 0.72 - 0.38 * h + 0.16 * x, a], n); n += 10; };   // cool vapour; hot exhaust glows orange; the drive's, paler
-      for (let i = 0; i < live - 1; i++) for (const sg of [-1, 1]) {
-        const a0 = [c[i][0] + sg * side[i][0], c[i][1] + sg * side[i][1], c[i][2] + sg * side[i][2]];
-        const a1 = [c[i + 1][0] + sg * side[i + 1][0], c[i + 1][1] + sg * side[i + 1][1], c[i + 1][2] + sg * side[i + 1][2]];
-        put(c[i], alpha[i], heat[i]); put(a0, 0, heat[i]); put(a1, 0, heat[i + 1]);
-        put(c[i], alpha[i], heat[i]); put(a1, 0, heat[i + 1]); put(c[i + 1], alpha[i + 1], heat[i + 1]);
+        const alpha = (0.16 * lerpAt(trailAir, a) + 0.50 * hot + 0.30 * drv) * (1 - Math.min(drv, 1) * (1 - sstep(0.2, 2.2, a))) * Math.pow(Math.max(1 - a / last, 0), 1.2) * sstep(0.25, 0.80 * pos[2], c[i][2]);   // gone before it reaches the camera
+        const h = Math.min(hot + drv, 1), extra = Math.max(hot + drv - 1, 0);   // cool vapour; hot exhaust glows orange; the drive's, paler
+        for (let j = 0; j < 3; j++) {
+          const offset = j === 0 ? 0 : j === 1 ? -w : w;
+          for (let k = 0; k < 3; k++) ribbon[n++] = c[i][k] + offset * pr[k];
+          ribbon[n++] = 0; ribbon[n++] = 0; ribbon[n++] = 0;
+          ribbon[n++] = 1; ribbon[n++] = 0.86 - 0.22 * h + 0.10 * extra; ribbon[n++] = 0.72 - 0.38 * h + 0.16 * extra;
+          ribbon[n++] = j === 0 ? alpha : 0;
+        }
       }
     }
     gl.uniformMatrix3fv(P.u.rot, false, [1, 0, 0, 0, 1, 0, 0, 0, 1]);
@@ -7388,7 +8198,9 @@ function draw(){
     bind(ribbonGl);
     gl.bufferSubData(gl.ARRAY_BUFFER, 0, ribbon.subarray(0, n));
     gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
-    gl.drawArrays(gl.TRIANGLES, 0, n / 10);
+    gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, ribbonIdx);
+    if (split > 1) gl.drawElements(gl.TRIANGLES, (split - 1) * 12, gl.UNSIGNED_SHORT, 0);
+    if (n / 30 > split + 1) gl.drawElements(gl.TRIANGLES, (n / 30 - split - 1) * 12, gl.UNSIGNED_SHORT, split * 12 * 2);
   }
   // An explosion: a flash, a ball of fire that swells and thins, and sparks thrown out all ways, slowing and
   // falling; all of it light, drawn from nothing but the time since. Then nothing is left, and nothing else is drawn.
@@ -7415,6 +8227,7 @@ function draw(){
     gl.blendFunc(gl.SRC_ALPHA, gl.ONE);
     gl.drawArrays(gl.TRIANGLES, 0, n / 10);
     gl.disable(gl.BLEND); gl.depthMask(true); gl.disable(gl.DEPTH_TEST);
+    if (sky.framebuffer) gl.colorMask(true, true, true, true);
     gl.disableVertexAttribArray(1); gl.disableVertexAttribArray(2);
     return;
   }
@@ -7452,17 +8265,17 @@ function draw(){
   }
   // engine light: a pilot glow in each main nozzle, bright when it burns
   const glow = 0.92 + 0.08 * Math.sin(s.t * 31);
-  lens(P, glow * (0.30 * s.lit * (s.mains === undefined ? 1 : s.mains) + 1.6 * s.boost) * (deepFx ? deepFx.glow : 1));   // (standing on a world with its engines off: none. Shut down in flight: none. Under the deep-space drive: brighter)
+  const pilotGlow = glow * (0.30 * s.lit * (s.mains === undefined ? 1 : s.mains) + 1.6 * s.boost) * (deepFx ? deepFx.glow : 1);   // (standing on a world with its engines off: none. Shut down in flight: none. Under the deep-space drive: brighter)
   place(); bind(meshBuf);
   gl.blendFunc(gl.SRC_ALPHA, gl.ONE);
-  gl.drawArrays(gl.TRIANGLES, OPAQUE, GLOWS);
-  lens(P, glow * (1 + 0.9 * s.boost) * (deepFx ? deepFx.glow : 1));
+  if (pilotGlow > 0) { lens(P, pilotGlow); gl.drawArrays(gl.TRIANGLES, glowStart, GLOWS); }
+  if (s.boost > 0.02) lens(P, glow * (1 + 0.9 * s.boost) * (deepFx ? deepFx.glow : 1));
   // the main engines' flames, one behind each nozzle, as long as they are burning hard (and longer under the deep-space drive)
   if (s.boost > 0.02) for (const x of [-0.262, 0.262]) {
     const o = toLocal(camView, toWorld(s.shipAx, [x * SCALE, -0.012 * SCALE, -0.875 * SCALE]));
     gl.uniform3f(P.u.pos, pos[0] + o[0], pos[1] + o[1] + s.drop, pos[2] + o[2]);
     gl.uniform3f(P.u.scale, SCALE * (deepFx ? deepFx.fat : 1), SCALE * (deepFx ? deepFx.fat : 1), SCALE * s.boost * (2.3 + 0.35 * Math.sin(s.t * 53 + x * 9)) * (deepFx ? deepFx.flame : 1));
-    gl.drawArrays(gl.TRIANGLES, OPAQUE + GLOWS, FLAME);
+    gl.drawArrays(gl.TRIANGLES, glowStart + GLOWS, FLAME);
   }
   lens(P, glow * (1 + 0.9 * s.boost));
   // The retro boosters at the nose and the lift engines at the wingtips: a jet from each nozzle, as long as it is
@@ -7489,7 +8302,7 @@ function draw(){
     gl.uniformMatrix3fv(P.u.rot, false, [cx[0], cx[1], cx[2], cy[0], cy[1], cy[2], cz[0], cz[1], cz[2]]);
     gl.uniform3f(P.u.pos, pos[0] + o[0], pos[1] + o[1] + s.drop, pos[2] + o[2]);
     gl.uniform3f(P.u.scale, SCALE * j[7], SCALE * j[7], SCALE * j[6] * (0.80 + 0.10 * Math.sin(s.t * 47 + j[0] * 31)));
-    gl.drawArrays(gl.TRIANGLES, OPAQUE + GLOWS, FLAME);
+    gl.drawArrays(gl.TRIANGLES, glowStart + GLOWS, FLAME);
   }
   if (deepFx && deepFx.live && !s.boom) { fxLens(); for (let i = 0; i < 3; i++) driveP.eye[i] = s.pos[i] - camPos[i]; driveP.ax = s.shipAx; try { window.driveFx.draw(gl, driveP); } catch (e) { driveOk = false; } gl.useProgram(P.p); }   // the deep-space drive: the flash and the blast as it lights, the plume while it burns, the light at the nose
   // the lamps themselves: a small bright point at each side of the nose, and a little glow round it, as they come up
@@ -7519,8 +8332,7 @@ function draw(){
   // at the lamps' own depth — so the ship, which is nearer than its lamps, and any ground nearer still, hide it.
   const murk = lampGlow > 0.004 ? lampMurk() : 0, L = murk > 0.004 ? lampsNow() : null;
   if (L) {
-    if (!beamProg) beamProg = program(BEAM_VS, BEAM_FS, ["a_p"]);
-    const B = beamProg, to = toLocal(camView, L.to), mid = toLocal(camView, sub(L.at, camPos));
+    const B = beamJob.done(), to = toLocal(camView, L.to), mid = toLocal(camView, sub(L.at, camPos));
     if (B && mid[2] > nearPlane * 1.5) {
       // the part of the picture it can be in: round the lamps, and round the beam as far as any of it is seen (all of the picture, if that goes behind the eye)
       const v = sky.view, asp = sky.cv.width / sky.cv.height, px = 2 * cam.focal * v.visH / asp, py = 2 * cam.focal * v.visH, pz = 1 - 2 * v.cy;
@@ -7550,6 +8362,7 @@ function draw(){
   }
   gl.disable(gl.BLEND); gl.depthMask(true); gl.disable(gl.DEPTH_TEST);
   gl.disableVertexAttribArray(1); gl.disableVertexAttribArray(2);
+  if (sky.framebuffer) gl.colorMask(true, true, true, true);
 }
 
 // ── Controls ──
@@ -7757,7 +8570,7 @@ cv.addEventListener("contextmenu", e => { if (s.ptr || s.stick) e.preventDefault
 let cvBox = null;
 addEventListener("resize", () => { cvBox = null; });
 function onScreen(p){
-  const c = toLocal(camView, sub(p, camPos)), v = sky.view, asp = cv.width / cv.height, box = cvBox || (cvBox = cv.getBoundingClientRect());
+  const c = toLocal(screenView, sub(p, camPos)), v = sky.view, asp = cv.width / cv.height, box = cvBox || (cvBox = cv.getBoundingClientRect());
   const z = Math.max(Math.abs(c[2]), 1e-6), sx = 2 * cam.focal * v.visH / asp, sy = 2 * cam.focal * v.visH;
   onScreen.x = box.left + (c[0] * sx / z + 1) * 0.5 * box.width; onScreen.y = box.top + (1 - (c[1] * sy / z + 1 - 2 * v.cy)) * 0.5 * box.height;
   onScreen.k = sy / z * 0.5 * box.height;
@@ -7767,7 +8580,7 @@ function onScreen(p){
 // (a world too small in the view to hit is given a little room round it).
 function worldAt(x, y, raw){
   const v = sky.view, asp = cv.width / cv.height, box = cvBox || (cvBox = cv.getBoundingClientRect()), sy = 2 * cam.focal * v.visH, sx = sy / asp;
-  const ray = norm(toWorld(camView, [((x - box.left) / box.width * 2 - 1) / sx, 2 * (v.cy - (y - box.top) / box.height) / sy, 1]));
+  const ray = norm(toWorld(screenView, [((x - box.left) / box.width * 2 - 1) / sx, 2 * (v.cy - (y - box.top) / box.height) / sy, 1]));
   let best = null, near = 1e9;
   for (const b of HAILS) {
     if (!offered(b)) continue;                         // (not there to be clicked: it must not take a click meant for what is behind it)
