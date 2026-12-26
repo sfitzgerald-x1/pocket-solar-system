@@ -127,6 +127,16 @@ const GROUND = `  // close to, the ground's own slopes take the picture's place 
   vec3 gn = normalize(v_n), q = v_P;
   float close = u_near.x / (1.0 + 0.02 * dot(v_P - u_eye * u_R, v_P - u_eye * u_R)), steep = 1.0 - dot(gn, d), grain = 1.0, pit = 1.0;   // (the grain is seen from a few units off, no further: and is not worked out where it is not seen)
   n = normalize(mix(n, normalize(d + (gn - d * dot(gn, d)) * 1.5), u_near.x * u_near.y));   // (told a little larger than life, as low light tells it)
+#ifdef SURFACE_MAP
+  if (close > 0.2) {
+    float detail = smoothstep(0.2, 0.5, close);
+    vec2 ar = stoneDetail(q * 1.6, n, detail * 1.15);
+    grain = mix(1.0, 0.65 * ar.x + 0.35 * (1.0 + 0.22 * noise3(q * 9.0)), detail);
+    // Rock and ice lose the specular lobe under Venus's opaque cloud.
+    if (kind != 3.0) grain += glint(n, V, L, ar.y, vec3(0.032)).r * detail;
+    grain *= contactShade(q);
+  }
+#else
   if (close > 0.2) {                                      // (within some fourteen units; all of it within seven)
     vec3 e1 = normalize(cross(d, vec3(0.31, 0.83, 0.46))), e2 = cross(d, e1); float w = smoothstep(0.2, 0.5, close);
     float a0 = noise3(q * 5.0), ax = noise3((q + e1 * 0.05) * 5.0), ay = noise3((q + e2 * 0.05) * 5.0);
@@ -134,6 +144,7 @@ const GROUND = `  // close to, the ground's own slopes take the picture's place 
     n = normalize(n - w * (e1 * (ax - a0) + e2 * (ay - a0)) * GRAIN);
     grain = 1.0 + w * (0.14 * (noise3(q * 13.0) - 0.5) + (close > 0.5 ? 0.10 * smoothstep(0.5, 0.7, close) * (noise3(q * 47.0) - 0.5) : 0.0));
   }
+#endif
 #ifdef CRATERS
   // its small craters (/airless.js works in the world's own axes: these pictures', with z for -z)
   vec3 M = vec3(1.0, 1.0, -1.0);
@@ -149,6 +160,7 @@ const GROUND = `  // close to, the ground's own slopes take the picture's place 
 // (S.craters.soft: how much of a crater's tilt and shadow, and of its tone, is drawn — all of it on a world with no air; less where wind and dust have softened them.)
 const groundFs = (gl, fx, hot, ship) => { const fine = fx && !!gl.getExtension("OES_standard_derivatives");
   return (ship ? ship.head : "") + (fine ? "#extension GL_OES_standard_derivatives : enable\n" : "") + "precision highp float;\n#define GROUND\n#define GRAIN 0.7\n" + (ship ? "#define SHIP\n" + ship.glsl + "\n" : "")
+    + (tools.stone ? "#define SURFACE_MAP\n" + tools.stone : "")
     + (fx ? "#define CRATERS u_soft\n#define PX " + (fine ? "axPx(v_w.xz)" : "(length(v_P - u_geye * u_R) * 0.0016 / max(facing, 0.2))") + "\nuniform vec2 u_soft; uniform mat3 u_face;\n" : "")
     + (fx ? "uniform float u_R;\n" + (fx.skip ? fx.glsl.replace(/^ *axLevel\(64\.0,[^\n]*\n/m, "") : fx.glsl).replace("float fine = AX_px * cells / u_axWide.x,", "float fine = AX_px * cells / u_axWide.x * " + (fx.coarse || 1).toFixed(2) + ",") + (fine ? "float axPx(vec2 m){ vec2 mx = dFdx(m), my = dFdy(m); return sqrt(max(dot(mx, mx), dot(my, my))); }\n" : "") : "")
     + A.body().replace("//GROUND\n", GROUND).replace("void main(){", (hot ? LAVA_FN : "") + "void main(){").replace("//LAVA1\n", hot ? LAVA1 : "").replace("//LAVA2\n", hot ? LAVA2 : "").replace(/\bu_(sun|eye|tex|k|m|v|px)\b/g, "u_g$1").replace(fx ? "uniform float u_R;         // the ball's radius, units" : "\u0000", ""); };

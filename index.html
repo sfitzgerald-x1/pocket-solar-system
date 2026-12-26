@@ -43,12 +43,31 @@
     font: 500 11px/1.6 ui-monospace, SFMono-Regular, Menlo, monospace; letter-spacing: .12em; text-transform: uppercase; color: #f4f6fa;
   }
   .credits button:hover { border-color: #ffb060; color: #ffb060; }
+  #graphics-open { right: 100px; }
+  #graphics-open svg { display: none; }
+  #graphics { width: min(436px, calc(100vw - 32px)); color-scheme: dark; }
+  #graphics h2 { margin-bottom: 4px; }
+  #graphics form { margin-top: 15px; text-align: left; }
+  #graphics-status { font: 11px/1.6 ui-monospace, monospace; letter-spacing: .08em; color: #ffbd75; text-transform: uppercase; }
+  #graphics label { display: flex; align-items: center; cursor: pointer; gap: 12px; padding: 10px 8px; border-radius: 6px; }
+  #graphics label:hover { background: #ffffff0a; }
+  #graphics label:has(:checked) { background: #ffffff10; }
+  #graphics input { flex: none; margin: 0; accent-color: #ffb060; width: 16px; height: 16px; }
+  #graphics strong { display: block; font: 500 12px/1.6 ui-monospace, monospace; color: #fff; text-transform: uppercase; letter-spacing: .08em; }
+  #graphics small { display: block; font-size: 14px; line-height: 1.35; color: #bdc5d1; }
+  #graphics .blur-option { margin: 10px 0 0; padding-top: 14px; border-radius: 0; border-top: 1px solid #ffffff20; background: none; }
+  #graphics label:has(:disabled) { opacity: .55; cursor: default; }
+  #graphics .actions { display: flex; justify-content: flex-end; gap: 10px; margin-top: 18px; }
+  #graphics button[type=submit] { color: #ffbd75; border-color: #ffb06088; }
+  #graphics button[type=submit]:hover { background: #ffb06016; }
   @media (max-width: 640px) {
     .credits { padding: 22px 20px 18px; font-size: 14.5px; }
   }
   /* On a phone the Credits control is not shown: upright it crowds the readout, and held sideways there is no room for it. */
   @media (max-width: 640px), (pointer: coarse) and (max-height: 500px) {
-    .credits-open { display: none; }
+    #credits-open, #graphics-open span { display: none; }
+    #graphics-open { top: max(4px, env(safe-area-inset-top)); right: max(6px, env(safe-area-inset-right)); padding: 12px; }
+    #graphics-open svg { display: block; filter: drop-shadow(0 1px 2px #000); }
   }
   /* A short, wide screen (a phone held sideways). */
   @media (max-height: 500px) and (orientation: landscape) {
@@ -60,6 +79,24 @@
 <canvas id="c" data-ship data-stars></canvas>
 <h1 class="sr-only">Pocket Solar System</h1>
 <button type="button" class="credits-open" id="credits-open" aria-haspopup="dialog">Credits</button>
+<button type="button" class="credits-open" id="graphics-open" aria-label="Graphics" aria-haspopup="dialog" hidden>
+  <span>Graphics</span>
+  <svg aria-hidden="true" width="18" height="18" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round">
+    <path d="M2 5h8m5 0h3M2 15h3m5 0h8"/><circle cx="12.5" cy="5" r="2.5"/><circle cx="7.5" cy="15" r="2.5"/>
+  </svg>
+</button>
+<dialog class="credits" id="graphics" aria-labelledby="graphics-title">
+  <h2 id="graphics-title">Graphics</h2>
+  <div id="graphics-status"></div>
+  <form method="dialog">
+    <label><input type="radio" name="quality" value="auto"><span><strong>Auto</strong><small>Adjust effects as you fly at a fixed resolution.</small></span></label>
+    <label><input type="radio" name="quality" value="cinematic"><span><strong>Cinematic</strong><small>Fine cloud detail, light shafts, reflections and soft shadows.</small></span></label>
+    <label><input type="radio" name="quality" value="balanced"><span><strong>Balanced</strong><small>Detailed surfaces, smooth edges and soft bloom.</small></span></label>
+    <label><input type="radio" name="quality" value="performance"><span><strong>Performance</strong><small>Simpler lighting and foliage for slower devices.</small></span></label>
+    <label class="blur-option"><input type="checkbox" name="blur"><span><strong>Motion blur</strong><small>For Cinematic effects. Follows your reduced motion setting.</small></span></label>
+    <div class="actions"><button type="button">Cancel</button><button type="submit">Apply</button></div>
+  </form>
+</dialog>
 <dialog class="credits" id="credits" aria-labelledby="credits-title">
   <h2 id="credits-title">Credits</h2>
   <dl>
@@ -105,6 +142,7 @@
   <p>Pocket Solar System. Copyright 2026 Scott Fitzgerald. <a href="LICENSE.md">Licence</a></p>
   <form method="dialog"><button autofocus>Close</button></form>
 </dialog>
+<script src="render.js"></script>
 <script src="sky.js"></script>
 <script src="sky-flight.js"></script>
 <script src="ship.js"></script>
@@ -118,6 +156,55 @@
   open.addEventListener("click", function () { if (!dlg.open) { dlg.showModal(); dlg.scrollTop = 0; } });   // (focus goes to Close at the foot; the list still opens at its head)
   dlg.addEventListener("click", function (e) { if (e.target === dlg) dlg.close(); });   // a click on the backdrop
   dlg.addEventListener("close", function () { open.blur(); });
+})();
+</script>
+<script>
+(function () {
+  const open = document.getElementById("graphics-open"), dlg = document.getElementById("graphics");
+  const renderer = window.flightRenderer;
+  if (!renderer || !dlg.showModal || !window.sky) return;
+  const form = dlg.querySelector("form"), fields = form.elements, quality = renderer.quality;
+  const apply = form.querySelector("[type=submit]"), reduce = matchMedia("(prefers-reduced-motion: reduce)");
+  open.hidden = false;
+  // Keep menu keys out of flight controls. Allow releases of flight keys that
+  // were already down when the menu opened, so a thrust key cannot stick.
+  for (const target of [open, dlg]) {
+    target.addEventListener("keydown", e => e.stopPropagation());
+    target.addEventListener("keypress", e => e.stopPropagation());
+  }
+  function update(){
+    apply.textContent = fields.quality.value === quality.preference ? "Apply" : "Apply & restart";
+    fields.blur.disabled = reduce.matches || !["auto", "cinematic"].includes(fields.quality.value);
+  }
+  open.addEventListener("click", () => {
+    fields.quality.value = quality.preference;
+    fields.blur.checked = quality.blur;
+    const active = quality.post || quality.level === "performance" ? quality.level : "Direct rendering";
+    document.getElementById("graphics-status").textContent = active + "  ·  " + sky.cv.width + " × " + sky.cv.height;
+    update();
+    dlg.showModal();
+    dlg.scrollTop = 0;
+  });
+  form.addEventListener("change", update);
+  form.querySelector("[type=button]").addEventListener("click", () => dlg.close());
+  form.addEventListener("submit", e => {
+    e.preventDefault();
+    const value = fields.quality.value, blur = fields.blur.checked;
+    const url = new URL(location.href);
+    try {
+      localStorage.setItem(renderer.key, value);
+      localStorage.setItem(renderer.key + ".blur", blur ? "on" : "off");
+      url.searchParams.delete("quality"); url.searchParams.delete("blur");
+    } catch (_) {
+      url.searchParams.set("quality", value); url.searchParams.set("blur", blur ? "on" : "off");
+    }
+    quality.blur = blur;
+    dlg.close();
+    if (url.href !== location.href) history.replaceState(null, "", url);
+    if (value !== quality.preference) location.reload();
+  });
+  dlg.addEventListener("click", e => { if (e.target === dlg) dlg.close(); });
+  dlg.addEventListener("close", () => open.blur());
 })();
 </script>
 </body>
